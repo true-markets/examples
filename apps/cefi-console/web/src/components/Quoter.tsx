@@ -516,7 +516,9 @@ function DeskBar({
       </Button>
       {stale && <span className="text-[11px] text-sell">· lost contact with the quoter, showing the last status</span>}
       <div className="ml-auto flex items-center gap-3 max-md:ml-0 max-md:basis-full max-md:flex-wrap max-md:border-t max-md:border-line max-md:pt-2">
-        <span className="num text-xs">
+        {/* On a phone the label shares the first line with the buttons, and the figures wrap below. */}
+        {showsRateLimit(d) ? <span className={cx(barLabel, "mr-auto md:hidden")}>Rate limit</span> : <span className="mr-auto md:hidden" />}
+        <span className="num text-xs max-md:order-last max-md:basis-full">
           <RateLimitItem d={d} />
         </span>
         {d.books.some((b) => !b.enabled) && (
@@ -2049,11 +2051,14 @@ function ActivityBar({ d, open, onToggle }: { d: QuoterDeskStatus; open: boolean
 // minute, against ORDER_RATE_LIMIT and ORDER_RATE_LIMIT_PER_MIN, and the busiest second in the last
 // minute. Then the times the quoter hit the exchange's rate limit anyway (each one paused every
 // book) and the requests refused.
+const rateLimitHits = (d: QuoterDeskStatus) => d.totals.reduce((n, x) => n + (x.stats.rateLimitPauses ?? 0), 0);
+const showsRateLimit = (d: QuoterDeskStatus) => !!d.rateLimit || rateLimitHits(d) > 0;
+
 function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
-  const hits = d.totals.reduce((n, x) => n + (x.stats.rateLimitPauses ?? 0), 0);
+  const hits = rateLimitHits(d);
   const refused = d.totals.reduce((n, x) => n + (x.stats.rateLimited ?? 0), 0);
   const rl = d.rateLimit;
-  if (!rl && !hits) return null;
+  if (!showsRateLimit(d)) return null;
   const paused = rl?.pausedForMs ?? 0;
   const perSec = rl?.perSec ?? 0;
   const perMin = rl?.perMin ?? 0;
@@ -2066,7 +2071,7 @@ function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
         "Hits are times the exchange rejected requests for its rate limit anyway; each one pauses every book's new orders and modifies for 1s, doubling up to 30s while it keeps happening."
       }
     >
-      <span className={cx(barLabel, "max-md:basis-full")}>Rate limit</span>
+      <span className={cx(barLabel, "max-md:hidden")}>Rate limit</span>
       {rl?.used !== undefined && (
         <>
           <Usage used={rl.used} limit={perSec} unit="s" />
