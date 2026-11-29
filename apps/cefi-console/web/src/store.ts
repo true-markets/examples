@@ -5,7 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { FillRow, OrderRow } from "../../shared/api.ts";
 import { OrderBook } from "../../shared/book.ts";
-import { fromDropcopy, mergeOrder } from "../../shared/orders.ts";
+import { fromDropcopy, isOpen, mergeOrder } from "../../shared/orders.ts";
 import { fills, orders, toFillRecord, toOrderRecord } from "./db.ts";
 import type { DropcopyOrder, EbboData, InstrumentData, ServerMessage, TradeData } from "../../shared/wire.ts";
 
@@ -48,6 +48,8 @@ class Store {
   private versions: Record<Slice, number> = { orders: 0, fills: 0, market: 0, conn: 0 };
   private dirty = new Set<Slice>();
   private dirtyOrders = new Set<string>();
+  // Orders the drop copy has mentioned since it (re)subscribed, until its snapshot completes.
+  private dropcopySeen: Set<string> | null = null;
   private listeners = new Set<() => void>();
   private scheduled = false;
   // Symbols whose books we subscribe to; a snapshot for any other (one you just switched away
@@ -136,7 +138,12 @@ class Store {
     this.conn.lastMessageAt = Date.now();
     switch (msg.channel) {
       case "DROPCOPY":
-        if (msg.update !== "SNAPSHOT_COMPLETE") this.applyOrder(msg.data);
+        if (msg.update === "SNAPSHOT_COMPLETE") this.endDropcopySnapshot();
+        else {
+          if (msg.update === "SNAPSHOT") this.dropcopySeen ??= new Set();
+          this.dropcopySeen?.add(msg.data.order_id);
+          this.applyOrder(msg.data);
+        }
         return;
       case "DEPTH": {
         if (msg.update === "SNAPSHOT_COMPLETE") return;
@@ -181,6 +188,29 @@ class Store {
       default:
         return;
     }
+  }
+
+  // Called when the WebSocket connects: the drop copy is about to send its snapshot again.
+  beginDropcopySnapshot(): void {
+    this.dropcopySeen = new Set();
+  }
+
+  // The drop copy's snapshot lists every open order. One still open here that it left out (and
+  // that no update mentioned since) finished while the line was down, usually a quote the quoter
+  // pulled; without this it would stay open next to its replacement until a reload. It's marked
+  // canceled with its old timestamp, so the REST re-read after a reconnect can still correct it to
+  // filled.
+  private endDropcopySnapshot(): void {
+    const seen = this.dropcopySeen ?? new Set<string>();
+    this.dropcopySeen = null;
+    let closed = false;
+    for (const [id, o] of this.orders) {
+      if (seen.has(id) || !isOpen(o.status)) continue;
+      this.orders.set(id, { ...o, status: "CANCELED" });
+      this.dirtyOrders.add(id);
+      closed = true;
+    }
+    if (closed) this.changed("orders");
   }
 
   private applyOrder(o: DropcopyOrder): void {
