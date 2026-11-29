@@ -232,15 +232,39 @@ function BookCard({ r, onOpen }: { r: QuotingRow; onOpen: (symbol: string) => vo
         <Spread bps={r.quoteSpreadBps ?? undefined} px={r.quoteSpread} />
       </div>
       <Track r={r} />
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
+      {/* Equal columns either side, so each bar's zero sits under the middle of the track. */}
+      <div className="grid grid-cols-[5rem_1fr_5rem] items-center gap-x-2 gap-y-1">
         <span className="text-faint" title={SKEW_TITLE}>
           skew
         </span>
-        <Skew r={r} />
-        <span className="text-faint" title={TAKE_TITLE}>
-          take
+        {r.skewLean === null ? (
+          <span className="col-span-2 text-[11px] text-faint" title="No inventory skew set">
+            off
+          </span>
+        ) : (
+          <>
+            <span className="flex" title={skewTitle(r)}>
+              <SkewBar r={r} />
+            </span>
+            <SkewText r={r} />
+          </>
+        )}
+        <span className="flex items-center justify-between">
+          <span className="text-faint" title={TAKE_TITLE}>
+            take
+          </span>
+          {r.take && <TakeLabel g={r.take.sell} side="sell" />}
         </span>
-        <Take r={r} />
+        {r.take ? (
+          <>
+            <TakeBar sell={r.take.sell} buy={r.take.buy} />
+            <TakeLabel g={r.take.buy} side="buy" />
+          </>
+        ) : (
+          <span className="col-span-2">
+            <Dash />
+          </span>
+        )}
       </div>
     </div>
   );
@@ -304,19 +328,29 @@ function Skew({ r }: { r: QuotingRow }) {
         off
       </span>
     );
-  // Positive skew lowers the mid, so it draws to the left.
-  const l = -r.skewLean;
-  const none = Math.abs(r.skewBps) < 0.05;
-  const text = none ? "none" : `${r.skewBps > 0 ? "↓" : "↑"} ${Math.abs(r.skewBps).toFixed(1)} bps`;
   return (
-    <span
-      className="flex w-full items-center gap-2"
-      title={`Mid shaded ${r.skewBps === 0 ? "nowhere" : `${r.skewBps > 0 ? "down" : "up"} ${Math.abs(r.skewBps).toFixed(2)} bps`}: ${Math.round(Math.abs(r.skewLean) * 100)}% of the ${r.skewMaxBps} bps cap`}
-    >
-      <Halves left={l < 0 ? -l : 0} right={l > 0 ? l : 0} leftClass="bg-accent" rightClass="bg-accent" />
-      <span className={cx("num w-16 shrink-0 text-right text-[11px] whitespace-nowrap", none ? "text-faint" : "text-muted")}>{text}</span>
+    <span className="flex w-full items-center gap-2" title={skewTitle(r)}>
+      <SkewBar r={r} />
+      <SkewText r={r} />
     </span>
   );
+}
+
+function skewTitle(r: QuotingRow) {
+  const where = r.skewBps === 0 ? "nowhere" : `${r.skewBps > 0 ? "down" : "up"} ${Math.abs(r.skewBps).toFixed(2)} bps`;
+  return `Mid shaded ${where}: ${Math.round(Math.abs(r.skewLean ?? 0) * 100)}% of the ${r.skewMaxBps} bps cap`;
+}
+
+function SkewBar({ r }: { r: QuotingRow }) {
+  // Positive skew lowers the mid, so it draws to the left.
+  const l = -(r.skewLean ?? 0);
+  return <Halves left={l < 0 ? -l : 0} right={l > 0 ? l : 0} leftClass="bg-accent" rightClass="bg-accent" />;
+}
+
+function SkewText({ r }: { r: QuotingRow }) {
+  const none = Math.abs(r.skewBps) < 0.05;
+  const text = none ? "none" : `${r.skewBps > 0 ? "↓" : "↑"} ${Math.abs(r.skewBps).toFixed(1)} bps`;
+  return <span className={cx("num w-16 shrink-0 justify-self-end text-right text-[11px] whitespace-nowrap", none ? "text-faint" : "text-muted")}>{text}</span>;
 }
 
 // How close each side is to a take: sell on the left, buy on the right.
@@ -326,17 +360,23 @@ function Take({ r }: { r: QuotingRow }) {
   return (
     <span className="flex w-full items-center gap-1.5">
       <TakeLabel g={sell} side="sell" />
-      <span className="flex min-w-16 flex-1" title={`${sideTitle("Sell", sell)}\n${sideTitle("Buy", buy)}`}>
-        <Halves
-          left={sell.enabled ? Math.min(1, sell.closeness) : 0}
-          right={buy.enabled ? Math.min(1, buy.closeness) : 0}
-          leftClass={fill(sell, "bg-sell")}
-          rightClass={fill(buy, "bg-buy")}
-          leftOff={!sell.enabled}
-          rightOff={!buy.enabled}
-        />
-      </span>
+      <TakeBar sell={sell} buy={buy} />
       <TakeLabel g={buy} side="buy" />
+    </span>
+  );
+}
+
+function TakeBar({ sell, buy }: { sell: TakeGauge; buy: TakeGauge }) {
+  return (
+    <span className="flex min-w-16 flex-1" title={`${sideTitle("Sell", sell)}\n${sideTitle("Buy", buy)}`}>
+      <Halves
+        left={sell.enabled ? Math.min(1, sell.closeness) : 0}
+        right={buy.enabled ? Math.min(1, buy.closeness) : 0}
+        leftClass={fill(sell, "bg-sell")}
+        rightClass={fill(buy, "bg-buy")}
+        leftOff={!sell.enabled}
+        rightOff={!buy.enabled}
+      />
     </span>
   );
 }
