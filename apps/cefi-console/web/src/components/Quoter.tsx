@@ -35,6 +35,7 @@ import type {
   QuoterReject,
   QuoterDeskStatus,
   QuoterTakeSide,
+  QuoterEvent,
   QuoterFees,
   QuoterFeeRates,
   QuoterTrade,
@@ -1867,15 +1868,6 @@ export function validate(spec: QuoterParamSpec, raw: string): string | undefined
 // ---------- events ----------
 
 function EventsPanel({ s }: { s: QuoterStatus }) {
-  const tone: Record<string, string> = {
-    fill: "text-buy",
-    take: "text-accent",
-    reject: "text-sell",
-    warn: "text-accent",
-    param: "text-info",
-    info: "text-muted",
-  };
-  const events = [...s.events].reverse().slice(0, 100);
   const { data: session } = useSession();
   const [tab, setTab] = useStoredChoice<"events" | "trades">("cefi-console:quoter-book-pane", "events", ["events", "trades"]);
   const trades = useQuoterTrades(!!session?.quoter);
@@ -1909,17 +1901,84 @@ function EventsPanel({ s }: { s: QuoterStatus }) {
     );
   return (
     <Panel title={tabs} className="h-full">
-      <div className="h-full overflow-y-auto px-3 py-1.5">
-        {events.length === 0 && <Empty>No events yet</Empty>}
-        {events.map((e, i) => (
-          <div key={`${e.time}-${i}`} className="flex gap-3 py-0.5 text-xs">
-            <span className="num shrink-0 text-faint">{new Date(e.time).toLocaleTimeString()}</span>
-            <span className={cx("w-12 shrink-0 text-[10px] font-semibold uppercase tracking-wide", tone[e.kind])}>{e.kind}</span>
-            <span className="min-w-0 break-words">{e.message}</span>
-          </div>
-        ))}
-      </div>
+      <EventsTable events={s.events} />
     </Panel>
+  );
+}
+
+const EVENT_TONE: Record<string, string> = {
+  fill: "text-buy",
+  take: "text-accent",
+  reject: "text-sell",
+  warn: "text-accent",
+  param: "text-info",
+  info: "text-muted",
+};
+
+interface EventRow {
+  id: string;
+  timeMs: number;
+  kind: string;
+  message: string;
+}
+
+const eventHelper = createColumnHelper<EventRow>();
+
+// One book's recent events (what the quoter keeps per book), newest first, filterable by kind,
+// time and text.
+function EventsTable({ events }: { events: QuoterEvent[] }) {
+  const [filters, setFilters] = useState<ColumnFiltersState>([]);
+  const rows = useMemo<EventRow[]>(
+    () => events.map((e, i) => ({ id: `${e.time}:${i}`, timeMs: Date.parse(e.time), kind: e.kind, message: e.message })),
+    [events],
+  );
+  const columns = useMemo(
+    () => [
+      eventHelper.accessor("timeMs", {
+        id: "time",
+        header: "Time",
+        size: 96,
+        meta: { label: "Time", filter: { kind: "since" } } satisfies ColMeta,
+        cell: (c) => (
+          <span className="text-faint" title={new Date(c.getValue()).toLocaleString()}>
+            {new Date(c.getValue()).toLocaleTimeString()}
+          </span>
+        ),
+      }),
+      eventHelper.accessor("kind", {
+        id: "kind",
+        header: "Kind",
+        size: 72,
+        meta: { label: "Kind", filter: { kind: "multi" } } satisfies ColMeta,
+        cell: (c) => <span className={cx("text-[10px] font-semibold uppercase tracking-wide", EVENT_TONE[c.getValue()])}>{c.getValue()}</span>,
+      }),
+      eventHelper.accessor("message", {
+        id: "message",
+        header: "Message",
+        size: 520,
+        meta: { label: "Message", filter: { kind: "text" } } satisfies ColMeta,
+        cell: (c) => <span title={c.getValue()}>{c.getValue()}</span>,
+      }),
+    ],
+    [],
+  );
+  const facets = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of rows) m.set(r.kind, (m.get(r.kind) ?? 0) + 1);
+    return { kind: [...m].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count) };
+  }, [rows]);
+  return (
+    <DataTable<EventRow>
+      id="quoter-book-events"
+      data={rows}
+      columns={columns as ColumnDef<EventRow, unknown>[]}
+      getRowId={(r) => r.id}
+      defaultSorting={[{ id: "time", desc: true }]}
+      filters={filters}
+      onFiltersChange={setFilters}
+      facets={facets}
+      empty="No events yet"
+    />
   );
 }
 
