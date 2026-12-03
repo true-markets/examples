@@ -1166,7 +1166,7 @@ func (e *Engine) executeTake(ctx context.Context, d *takeDecision, quotes []Orde
 }
 
 // haltRelog is how often a halt that lasts is logged again.
-const haltRelog = 10 * time.Minute
+const haltRelog = 10 * time.Second
 
 var haltFigures = regexp.MustCompile(`-?\d[\d.,]*`)
 
