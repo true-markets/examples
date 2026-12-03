@@ -132,7 +132,10 @@ func loadConfig() (Config, error) {
 			TakeEdgeBps:         getFloat("TAKE_EDGE_BPS", 25),
 			TakeFlattenFloorBps: getFloat("TAKE_FLATTEN_FLOOR_BPS", 2),
 			TakeCoolDownMs:      getInt("TAKE_COOL_DOWN_MS", 3000),
+			OverrideFees:        getBool("OVERRIDE_FEES", false),
+			MakerFeeBps:         getFloat("MAKER_FEE_BPS", 0),
 			TakerFeeBps:         getFloat("TAKER_FEE_BPS", 0),
+			SetterFeeBps:        getFloat("SETTER_FEE_BPS", 0),
 		},
 	}
 	// Live when there's a key to use, paper when there isn't; QUOTER_MODE overrides.

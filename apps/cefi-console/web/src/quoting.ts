@@ -7,7 +7,8 @@ import type { QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterTakeSide }
 export interface TakeGauge {
   kind: QuoterTakeSide["kind"];
   enabled: boolean;
-  edgeBps: number | null;
+  edgeBps: number | null; // after the taker fee
+  feeBps: number; // the taker fee
   thresholdBps: number;
   // Edge over what a take needs, 0 to 1: 1 is there. Over 1 is past it.
   closeness: number;
@@ -63,6 +64,7 @@ export function gauge(t: QuoterTakeSide): TakeGauge {
     kind: t.kind,
     enabled: t.enabled,
     edgeBps: edge,
+    feeBps: t.feeBps ?? 0,
     thresholdBps: t.thresholdBps,
     closeness,
     shortBps: edge === null ? null : t.thresholdBps - edge,

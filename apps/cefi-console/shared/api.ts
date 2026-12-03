@@ -276,6 +276,21 @@ export interface QuoterTarget {
   level: number;
   price: string;
   qty: string;
+  setter?: boolean; // at this price it would set the best bid or ask, so a fill pays the setter fee
+}
+
+// Fee rates in bps of notional; negative is a rebate.
+export interface QuoterFeeRates {
+  makerBps: number;
+  takerBps: number;
+  setterBps: number;
+}
+
+// The rates a book prices with. source: the account's rates read from the exchange, the book's
+// own parameters by choice (override), or its parameters because the exchange's aren't read yet.
+export interface QuoterFees extends QuoterFeeRates {
+  source: "exchange" | "override" | "parameters";
+  exchange: (QuoterFeeRates & { setterFromMaker?: boolean; readAt: string }) | null;
 }
 
 export interface QuoterEvent {
@@ -408,6 +423,7 @@ export interface QuoterStatus {
   events: QuoterEvent[];
   warnings: string[];
   taking: QuoterTakeView | null;
+  fees?: QuoterFees;
   blend?: QuoterBlendView;
 }
 
@@ -418,7 +434,8 @@ export interface QuoterTakeSide {
   enabled: boolean;
   price: string | null;
   qty: string; // shown there by other people
-  edgeBps: number | null; // net, over the skewed mid
+  edgeBps: number | null; // net, over the skewed mid, after the taker fee
+  feeBps?: number; // the taker fee taken off edgeBps
   thresholdBps: number;
   size: string; // what a take would send now
   blocker?: string; // why it isn't taking; absent means it would

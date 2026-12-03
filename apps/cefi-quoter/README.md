@@ -139,7 +139,19 @@ Resting quotes alone can jam a book. A move fills one side up to the max positio
 - **Profit taker (on by default).** While long, it sells into the best bid; while short, it buys the best ask, when that price beats the skewed mid by enough. "Enough" starts at `TAKE_EDGE_BPS` and falls toward `TAKE_FLATTEN_FLOOR_BPS` as the position nears the max position change: a full book gets out readily, a nearly flat one waits for a good price. It never closes below what the position cost, after the taker fee. Getting flat isn't worth booking a loss, so an underwater position is left for the ladder's quotes to work off.
 - **Takeout (off by default).** It crosses to build a position when the book sits at least `TAKE_EDGE_BPS` past fair value, betting the dislocation closes. Past half the max position change it needs more edge and takes less, and it stops at 90%, so there's always room left for the ladder and for getting out.
 
-All take edges are measured against the skewed mid, net of `TAKER_FEE_BPS`. They count only other people's orders: if our own quote is the best price, it's subtracted, so a take never trades with ourselves. A take is sized to the least of what the book shows, `TAKE_MAX_SIZE`, the room under the max position change (a profit take stops at flat) and what's free. It reserves its funds from the shared ledger like any order. If a profit take has the edge but the book's own quotes on that side hold everything, it cancels the outermost quote first and takes on the next cycle. One take is in flight at a time, at most one per `TAKE_COOL_DOWN_MS`. Takes show on the Quoter screen's Activity card and in the event feed.
+All take edges are measured against the skewed mid, net of the taker fee (see Fees below): with a 25 bps take edge and a 5 bps taker fee, a takeout needs the book 30 bps past fair value. The Quoter screen shows each side's edge after the fee, and the fee itself. They count only other people's orders: if our own quote is the best price, it's subtracted, so a take never trades with ourselves. A take is sized to the least of what the book shows, `TAKE_MAX_SIZE`, the room under the max position change (a profit take stops at flat) and what's free. It reserves its funds from the shared ledger like any order. If a profit take has the edge but the book's own quotes on that side hold everything, it cancels the outermost quote first and takes on the next cycle. One take is in flight at a time, at most one per `TAKE_COOL_DOWN_MS`. Takes show on the Quoter screen's Activity card and in the event feed.
+
+### Fees
+
+CeFi charges three rates, in bps of notional (negative is a rebate): **taker** on an order that crosses the spread, **maker** on a resting order that fills, and **setter** on a resting order that filled while it was the order that set the best bid or ask (entered strictly better than every other order on its side; Rulebook 2.14.2). The quoter reads the account's rates from `GET /v1/cefi/clients/fees` at start and every 5 minutes. It reads `setter_fee_bps` when the exchange returns one; until then setters are charged the maker rate, as the rulebook says.
+
+They price like this:
+
+- **Quotes.** Every level sits Spread plus the maker fee from the mid, so Spread is your edge after the fee.
+- **Setter rebate.** When the setter fee is below the maker fee, the first level may move in by up to the difference, to one tick better than everyone else's best price, as the rebate makes up the edge. It only moves as far as it needs to: if its normal price already sets the best, it stays there and the rebate is extra. The Ladder card marks such a target "set". Deeper levels don't move.
+- **Takes.** Every take's edge is counted after the taker fee, and a profit take must clear the position's cost plus the fee.
+
+Each book can override the exchange's rates: turn on **Override exchange fees** in its parameters and set **Maker fee**, **Taker fee** and **Setter fee**. Those parameters also price a book until the exchange's rates are first read. The Fees heading in Parameters shows what the book prices with now and what the exchange last reported. `OVERRIDE_FEES`, `MAKER_FEE_BPS`, `TAKER_FEE_BPS` and `SETTER_FEE_BPS` set the starting values. In paper mode the "exchange" reports `PAPER_MAKER_FEE_BPS` and `PAPER_TAKER_FEE_BPS`.
 
 In paper mode the exchange's best bid and offer are the reference's, with its sizes, so takes fill against the live Coinbase or Hyperliquid book. Because that's the same book the quoter prices from, takes are rare there unless you lower the take edge. Live, they fire when the CeFi book moves away from the reference.
 
@@ -289,7 +301,10 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `TAKE_FLATTEN_FLOOR_BPS` | 2 | The least edge a profit take accepts, reached at the max position change |
 | `TAKE_MAX_SIZE` | 20 | Largest single take, in `SIZE_UNIT` |
 | `TAKE_COOL_DOWN_MS` | 3000 | Least time between two takes on a book |
-| `TAKER_FEE_BPS` | 0 | Your taker fee. Every take edge is counted after it; the published CeFi schedule is 0 |
+| `OVERRIDE_FEES` | false | Price with the fee parameters below instead of the account's rates from the exchange |
+| `MAKER_FEE_BPS` | 0 | Maker fee, until the exchange's is read or when overriding. Every level's spread is counted after it |
+| `TAKER_FEE_BPS` | 0 | Taker fee, likewise. Every take edge is counted after it |
+| `SETTER_FEE_BPS` | 0 | Setter fee, likewise. Negative is a rebate, which lets the first level sit tighter to set the best price |
 
 Sizes in USDC are the easy default: one set of numbers works on any book, from BTC to a $270 tokenized stock, and a $10 level stays $10 as the price moves. The exchange still sizes orders in the base asset, so each level is rounded down to the book's lot: $2.18 of GOOGLC at $272 is 0.008, which the 0.001 lot leaves as 0.007 ($1.91). Each book has its own **Sizes in** switch at the top of its parameters on the Quoter screen; flipping it converts that book's sizes at the current reference price. Books saved before this setting existed keep their sizes in the base asset.
 

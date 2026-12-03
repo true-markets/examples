@@ -91,6 +91,10 @@ type Desk struct {
 	// feesReadAt is when the account's fills were last read for their fees. Only the desk loop
 	// touches it.
 	feesReadAt time.Time
+	// feeRatesDue is when the account's fee rates are next read. Only the desk loop touches it.
+	feeRatesDue time.Time
+	// exchangeFees is the account's fee rates as last read, nil until then. Under mu.
+	exchangeFees *ExchangeFees
 	// resyncAt is when each book last asked for a fresh DEPTH snapshot. Only OnMarket touches it.
 	resyncAt map[string]time.Time
 	log      *slog.Logger
@@ -216,6 +220,10 @@ func (d *Desk) Add(ctx context.Context, symbol string, blend *reference.BlendCon
 		return Market{}, fmt.Errorf("%s is already added", symbol)
 	}
 	d.ledger.Register(book, l.BaseAssetID, l.QuoteAssetID)
+	if d.exchangeFees != nil {
+		x := *d.exchangeFees
+		e.exchangeFees = &x // a book added later prices with the rates already read
+	}
 	db := &deskBook{engine: e, blend: cfg, flagged: map[string]string{}, since: time.Now()}
 	d.restoreBookLocked(db, symbol)
 	d.books[symbol] = db
@@ -550,6 +558,7 @@ func (d *Desk) Run(ctx context.Context) {
 	for {
 		d.maybeReadBalances(ctx)
 		d.maybeReadFees(ctx)
+		d.maybeReadFeeRates(ctx)
 		if time.Since(lastSave) >= stateEvery {
 			d.SaveState(false)
 			lastSave = time.Now()

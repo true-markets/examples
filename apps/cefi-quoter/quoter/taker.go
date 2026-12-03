@@ -73,6 +73,7 @@ type TakeSide struct {
 	Price        *decimal.Decimal `json:"price"`        // the best price on the other side, or nil if empty
 	Qty          decimal.Decimal  `json:"qty"`          // shown there by other people (ours excluded)
 	EdgeBps      *float64         `json:"edgeBps"`      // net edge over the skewed mid, after the fee
+	FeeBps       float64          `json:"feeBps"`       // the taker fee taken off EdgeBps
 	ThresholdBps float64          `json:"thresholdBps"` // what it needs
 	Size         decimal.Decimal  `json:"size"`         // what a take would send now
 	// Blocker is why it isn't taking ("" means it would): off, nothing to take, no edge, below
@@ -115,7 +116,7 @@ const blockedNoFunds = "no funds (pulls a quote first)"
 func evaluateSide(in takeInput, side Side, price *decimal.Decimal, extQty decimal.Decimal) TakeSide {
 	p := in.Params
 	flatten := isFlatten(side, in.Position)
-	ts := TakeSide{Side: side, Kind: Takeout, Enabled: p.Takeout, Price: price, Qty: extQty, ThresholdBps: takeThreshold(p, side, in.Position)}
+	ts := TakeSide{Side: side, Kind: Takeout, Enabled: p.Takeout, Price: price, Qty: extQty, ThresholdBps: takeThreshold(p, side, in.Position), FeeBps: p.TakerFeeBps}
 	if flatten {
 		ts.Kind, ts.Enabled = ProfitTake, p.ProfitTaker
 	}

@@ -35,6 +35,8 @@ import type {
   QuoterReject,
   QuoterDeskStatus,
   QuoterTakeSide,
+  QuoterFees,
+  QuoterFeeRates,
   QuoterTrade,
   QuoterTradeSummary,
   QuoterOrder,
@@ -1440,11 +1442,13 @@ function LadderPanel({ s, stacked }: { s: QuoterStatus; stacked?: boolean }) {
                     <td className="px-2 py-1.5 text-right text-faint">
                       {r.bidTarget && fmtPrice(r.bidTarget.price)}
                       {r.bidTarget && <MidOffset price={r.bidTarget.price} mid={mid} />}
+                      {r.bidTarget?.setter && <SetterMark />}
                     </td>
                     <td className="px-2 py-1.5 text-center text-muted">{r.level}</td>
                     <td className="px-2 py-1.5 text-faint">
                       {r.askTarget && fmtPrice(r.askTarget.price)}
                       {r.askTarget && <MidOffset price={r.askTarget.price} mid={mid} />}
+                      {r.askTarget?.setter && <SetterMark />}
                     </td>
                     <td className="px-2 py-1.5 text-sell">
                       {r.ask ? <OrderPrice o={r.ask} /> : "—"}
@@ -1727,6 +1731,7 @@ function ParamsPanel({ symbol, s }: { symbol: string; s: QuoterStatus }) {
             const unit = unitLabel(spec);
             return (
               <Fragment key={spec.key}>
+                {spec.key === "overrideFees" && <FeesHeader fees={s.fees} override={draft.overrideFees === "true"} />}
                 {spec.key === "profitTaker" && (
                   <div className="bg-raised/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">Taking</div>
                 )}
@@ -1784,6 +1789,51 @@ function ParamsPanel({ symbol, s }: { symbol: string; s: QuoterStatus }) {
         </Help>
       </div>
     </Panel>
+  );
+}
+
+// Marks a target that would set the best bid or ask, so a fill pays the setter fee.
+function SetterMark() {
+  return (
+    <span className="ml-1 text-[10px] text-accent" title="Sets the best price here: a fill pays the setter fee">
+      set
+    </span>
+  );
+}
+
+// The Fees section's heading: the rates the book prices with now and where they come from, and the
+// account's rates as the exchange last reported them, so an override can be checked against them.
+function FeesHeader({ fees, override }: { fees: QuoterFees | undefined; override: boolean }) {
+  const rates = (r: QuoterFeeRates) => `maker ${r.makerBps} · taker ${r.takerBps} · setter ${r.setterBps} bps`;
+  const x = fees?.exchange;
+  return (
+    <div className="bg-raised/40 px-3 py-1.5">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Fees</div>
+      {fees && (
+        <div className="num text-[11px] text-faint">
+          Pricing with {rates(fees)},{" "}
+          {fees.source === "exchange"
+            ? "the account's rates"
+            : fees.source === "override"
+              ? "this book's override"
+              : "these parameters until the exchange's rates are read"}
+        </div>
+      )}
+      {x && (
+        <div className="num text-[11px] text-faint" title={`read ${new Date(x.readAt).toLocaleTimeString()}`}>
+          Exchange: {rates(x)}
+          {x.setterFromMaker && " (no setter rate yet: setters pay the maker rate)"}
+        </div>
+      )}
+      <Help>
+        <div className="text-[11px] leading-snug text-faint">
+          {override
+            ? "The maker, taker and setter fees below price this book instead of the exchange's."
+            : "The fees below only price this book while the exchange's rates are unknown. Turn on the override to use them instead."}{" "}
+          Negative is a rebate. Spread and Take edge are both your edge after fees.
+        </div>
+      </Help>
+    </div>
   );
 }
 
@@ -2266,13 +2316,21 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
         </span>
       </div>
       <div className="mt-1 flex items-center gap-2">
-        <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-raised" title={`edge ${edge?.toFixed(1) ?? "—"} of ${need.toFixed(1)} bps needed`}>
+        <span
+          className="h-1.5 flex-1 overflow-hidden rounded-full bg-raised"
+          title={`edge ${edge?.toFixed(1) ?? "—"}${t.feeBps ? ` after the ${t.feeBps} bps taker fee` : ""} of ${need.toFixed(1)} bps needed`}
+        >
           <span className={cx("block h-full rounded-full", ready ? "bg-buy" : fill >= 1 ? "bg-accent" : "bg-info")} style={{ width: `${fill * 100}%` }} />
         </span>
         <span className="whitespace-nowrap text-[11px]">
           {bps(edge)} <span className="text-faint">/ {need.toFixed(1)} bps</span>
         </span>
       </div>
+      {!!t.feeBps && edge !== null && (
+        <div className="text-[10px] text-faint">
+          {(edge + t.feeBps).toFixed(1)} past fair − {t.feeBps} bps taker fee
+        </div>
+      )}
       <div className={cx("mt-0.5 text-[11px]", ready ? "text-buy" : "text-faint")}>
         {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
       </div>

@@ -76,37 +76,39 @@ type Engine struct {
 	book   *Book
 	wake   chan struct{}
 
-	mu          sync.Mutex
-	params      Params
-	enabled     bool
-	started     time.Time
-	since       time.Time // when the position started counting: the first start, or the last reset
-	ref         *reference.Tick
-	refProblem  string // why the blended reference has no price, if it hasn't
-	bestBid     *decimal.Decimal
-	bestAsk     *decimal.Decimal
-	bestBidQty  decimal.Decimal
-	bestAskQty  decimal.Decimal
-	ebboAt      time.Time
-	depth       *depthBook // the exchange's book, for what closing the position would fetch
-	lastTake    time.Time
-	takeView    *TakeView
-	journal     *Journal
-	conns       map[string]*ConnState
-	budgetBase  decimal.Decimal
-	budgetQuote decimal.Decimal
-	pos         position
-	stats       Stats
-	events      []Event
-	cooldown    map[string]time.Time
-	needResync  bool
-	resyncAt    time.Time
-	lastSend    time.Time
-	orphans     []string
-	lastLadder  Ladder
-	lastHalt    string
-	bandRejects []time.Time // price-band rejects in the last minute, for the band reject limit
-	rejects     []Reject    // the latest rejects and failed requests, oldest first
+	mu         sync.Mutex
+	params     Params
+	enabled    bool
+	started    time.Time
+	since      time.Time // when the position started counting: the first start, or the last reset
+	ref        *reference.Tick
+	refProblem string // why the blended reference has no price, if it hasn't
+	bestBid    *decimal.Decimal
+	bestAsk    *decimal.Decimal
+	bestBidQty decimal.Decimal
+	bestAskQty decimal.Decimal
+	ebboAt     time.Time
+	depth      *depthBook // the exchange's book, for what closing the position would fetch
+	// exchangeFees is the account's fee rates as last read from the exchange, nil until then.
+	exchangeFees *ExchangeFees
+	lastTake     time.Time
+	takeView     *TakeView
+	journal      *Journal
+	conns        map[string]*ConnState
+	budgetBase   decimal.Decimal
+	budgetQuote  decimal.Decimal
+	pos          position
+	stats        Stats
+	events       []Event
+	cooldown     map[string]time.Time
+	needResync   bool
+	resyncAt     time.Time
+	lastSend     time.Time
+	orphans      []string
+	lastLadder   Ladder
+	lastHalt     string
+	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
+	rejects      []Reject    // the latest rejects and failed requests, oldest first
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -531,13 +533,53 @@ func (e *Engine) ladderLocked(p Params) Ladder {
 	p = p.InBase(e.ref.Mid) // sizes set in the quote currency become base at this price
 	e.budgetQuote = e.ledger.Budget(e.book, e.market.QuoteAssetID, p.MaxQuoteAlloc).Mul(feeHeadroom)
 	e.budgetBase = e.ledger.Budget(e.book, e.market.BaseAssetID, p.MaxBaseAlloc)
+	orders := e.book.Snapshot()
 	return BuildLadder(LadderInput{
 		Reference:   e.ref.Mid,
 		Params:      p,
 		Position:    e.pos.qty,
 		BudgetQuote: e.budgetQuote,
 		BudgetBase:  e.budgetBase,
+		Fees:        e.feesLocked(p).FeeRates,
+		OtherBid:    e.otherBestLocked(Buy, orders),
+		OtherAsk:    e.otherBestLocked(Sell, orders),
 	})
+}
+
+// otherBestLocked is the best price other people show on one side, our own resting quotes left
+// out: from the full book when it's in, else from the best bid and ask, which only tell it when
+// someone other than us is at the best price.
+func (e *Engine) otherBestLocked(side Side, orders []Order) OtherBest {
+	own := map[string]decimal.Decimal{}
+	for _, o := range orders {
+		if !o.Take && o.Side == side {
+			k := o.EffectivePrice().String()
+			own[k] = own[k].Add(o.EffectiveLeaves())
+		}
+	}
+	if e.depth.ok {
+		for _, l := range e.depth.levels(side) {
+			if l.qty.GreaterThan(own[l.price.String()]) {
+				price := l.price
+				return OtherBest{Price: &price, Known: true}
+			}
+		}
+		return OtherBest{Known: true}
+	}
+	best, qty := e.bestBid, e.bestBidQty
+	if side == Sell {
+		best, qty = e.bestAsk, e.bestAskQty
+	}
+	switch {
+	case e.ebboAt.IsZero():
+		return OtherBest{}
+	case best == nil:
+		return OtherBest{Known: true}
+	case qty.GreaterThan(own[best.String()]):
+		price := *best
+		return OtherBest{Price: &price, Known: true}
+	}
+	return OtherBest{}
 }
 
 // haltReasonLocked says why the quoter shouldn't send new quotes right now ("" if it should),
@@ -1018,8 +1060,11 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 		}
 		return decimal.Max(qty, decimal.Zero)
 	}
+	// Takes pay the taker fee in use (the exchange's, or the book's override).
+	tp := set.InBase(e.ref.Mid)
+	tp.TakerFeeBps = e.feesLocked(set).TakerBps
 	view, d := evaluateTakes(takeInput{
-		Params:    set.InBase(e.ref.Mid),
+		Params:    tp,
 		Mid:       mid,
 		Position:  e.pos.qty,
 		AvgCost:   e.pos.avgCost,

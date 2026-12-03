@@ -403,7 +403,8 @@ function TakeLabel({ g, side }: { g: TakeGauge; side: "sell" | "buy" }) {
 
 function sideTitle(name: string, g: TakeGauge) {
   if (!g.enabled) return `${name}: the ${g.kind} is off`;
-  const edge = g.edgeBps === null ? "nothing to take" : `edge ${g.edgeBps.toFixed(1)} of the ${g.thresholdBps} bps needed`;
+  const fee = g.feeBps ? ` after the ${g.feeBps} bps taker fee` : "";
+  const edge = g.edgeBps === null ? "nothing to take" : `edge ${g.edgeBps.toFixed(1)}${fee} of the ${g.thresholdBps} bps needed`;
   const short = g.shortBps !== null && g.shortBps > 0 ? `, ${g.shortBps.toFixed(1)} bps short` : "";
   return `${name} (${g.kind}): ${edge}${short}; ${g.would ? "would take now" : `not taking: ${g.blocker}`}`;
 }
