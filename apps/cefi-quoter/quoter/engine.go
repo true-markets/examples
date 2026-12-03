@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -107,6 +108,8 @@ type Engine struct {
 	orphans      []string
 	lastLadder   Ladder
 	lastHalt     string
+	lastHaltLog  time.Time   // when the halt was last logged
+	haltSince    time.Time   // when the current halt began
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
 }
@@ -468,14 +471,18 @@ func (e *Engine) cycle(ctx context.Context) {
 	e.takeView = view
 
 	halt, pull := e.haltReasonLocked()
-	// Logged when the reason changes, not every cycle: "(1.2s)" ticking up isn't a new reason.
-	if kind, _, _ := strings.Cut(halt, " ("); kind != e.lastHalt {
-		if halt != "" {
-			e.log.Info("not quoting", "reason", halt)
-		} else {
+	// Logged when the reason changes, not every cycle: a figure in it moving ("571 bps", "(1.2s)")
+	// isn't a new reason. A halt that lasts is logged again every haltRelog, with its figures now.
+	if kind := haltKind(halt); kind != e.lastHalt || (halt != "" && time.Since(e.lastHaltLog) >= haltRelog) {
+		if halt == "" {
 			e.log.Info("quoting")
+		} else if kind == e.lastHalt {
+			e.log.Info("still not quoting", "reason", halt, "since", e.haltSince.Format(time.RFC3339))
+		} else {
+			e.log.Info("not quoting", "reason", halt)
+			e.haltSince = time.Now()
 		}
-		e.lastHalt = kind
+		e.lastHalt, e.lastHaltLog = kind, time.Now()
 	}
 	if halt != "" {
 		e.mu.Unlock()
@@ -1156,4 +1163,15 @@ func (e *Engine) executeTake(ctx context.Context, d *takeDecision, quotes []Orde
 		e.book.SetOrderID(o.ExternalID, id)
 	}
 	e.after(Step{Kind: Create, Side: d.Side, Level: TakeLevel, Price: o.Price, Qty: o.Qty}, o.ExternalID, err)
+}
+
+// haltRelog is how often a halt that lasts is logged again.
+const haltRelog = 10 * time.Minute
+
+var haltFigures = regexp.MustCompile(`-?\d[\d.,]*`)
+
+// haltKind is a halt reason without its figures, so the same halt with a number that moves each
+// cycle ("571 bps above", "(1.2s)") reads as the same halt.
+func haltKind(halt string) string {
+	return haltFigures.ReplaceAllString(halt, "#")
 }

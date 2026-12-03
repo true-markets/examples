@@ -116,3 +116,15 @@ func TestTakeoutNeedsTheEdgePlusTheTakerFee(t *testing.T) {
 		t.Fatalf("30 bps gross is 25 net: want a takeout, got %+v", got)
 	}
 }
+
+func TestHaltKindIgnoresFigures(t *testing.T) {
+	a := "reference guard: the book's best bid is 571 bps above the reference; check the reference for a corporate action or multiplier"
+	b := "reference guard: the book's best bid is 560 bps above the reference; check the reference for a corporate action or multiplier"
+	c := "reference guard: the book's best ask is 560 bps below the reference; check the reference for a corporate action or multiplier"
+	if haltKind(a) != haltKind(b) {
+		t.Fatal("the same halt with a different figure read as a new one")
+	}
+	if haltKind(b) == haltKind(c) || haltKind("reference stale (1.2s)") != haltKind("reference stale (13.75s)") || haltKind("") != "" {
+		t.Fatal("halt kinds")
+	}
+}
