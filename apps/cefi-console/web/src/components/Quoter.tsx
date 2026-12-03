@@ -652,29 +652,33 @@ function AddBook({ d, onAdded }: { d: QuoterDeskStatus; onAdded: (s: string) => 
   const [editing, setEditing] = useState(false);
   const listing = d.available.find((l) => l.symbol === symbol);
   if (d.available.length === 0) return null;
+  // The reference editor has a form of its own (Add source), so it sits beside this form, not in
+  // it: a form inside a form makes its submit button submit the outer one and reload the page.
   return (
-    <form
-      className="space-y-1.5 border-t border-line px-3 py-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (symbol) setEditing(true);
-      }}
-    >
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Add a book</div>
-      <div className="flex gap-1.5">
-        <select className={cx(inputClass, "min-w-0 flex-1")} value={symbol} onChange={(e) => setSymbol(e.target.value)} aria-label="Book to add">
-          <option value="">Choose…</option>
-          {d.available.map((l) => (
-            <option key={l.symbol} value={l.symbol}>
-              {l.symbol}
-            </option>
-          ))}
-        </select>
-        <Button tone="primary" type="submit" disabled={!symbol || add.isPending}>
-          <Plus size={12} /> Add…
-        </Button>
-      </div>
-      <Help>{listing && <p className="text-[11px] text-faint">Next: choose its reference price sources, with a live preview.</p>}</Help>
+    <>
+      <form
+        className="space-y-1.5 border-t border-line px-3 py-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (symbol) setEditing(true);
+        }}
+      >
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Add a book</div>
+        <div className="flex gap-1.5">
+          <select className={cx(inputClass, "min-w-0 flex-1")} value={symbol} onChange={(e) => setSymbol(e.target.value)} aria-label="Book to add">
+            <option value="">Choose…</option>
+            {d.available.map((l) => (
+              <option key={l.symbol} value={l.symbol}>
+                {l.symbol}
+              </option>
+            ))}
+          </select>
+          <Button tone="primary" type="submit" disabled={!symbol || add.isPending}>
+            <Plus size={12} /> Add…
+          </Button>
+        </div>
+        <Help>{listing && <p className="text-[11px] text-faint">Next: choose its reference price sources, with a live preview.</p>}</Help>
+      </form>
       {editing && listing && (
         <ReferenceEditor
           symbol={listing.symbol}
@@ -697,7 +701,7 @@ function AddBook({ d, onAdded }: { d: QuoterDeskStatus; onAdded: (s: string) => 
           }
         />
       )}
-    </form>
+    </>
   );
 }
 
