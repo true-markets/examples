@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -53,7 +54,10 @@ type DeskConfig struct {
 	OrderRatePerMin int
 	Defaults        Params // for books added without their own settings
 	Catalog         []Listing
-	Venue           Venue
+	// RefreshCatalog lists the books on offer again, so instruments the exchange lists after the
+	// start can be added without a restart. Optional; without it the catalog stays as it started.
+	RefreshCatalog func(ctx context.Context) ([]Listing, error)
+	Venue          Venue
 	// NewTransport makes the order transport for one book.
 	NewTransport func(Market) Transport
 	// CheckReference fails if a reference source doesn't exist. Optional.
@@ -98,9 +102,14 @@ type Desk struct {
 	// resyncAt is when each book last asked for a fresh DEPTH snapshot. Only OnMarket touches it.
 	resyncAt map[string]time.Time
 	log      *slog.Logger
-	catalog  map[string]Listing
-	names    map[string]string // asset id -> symbol
-	started  time.Time
+	// catalog is the books on offer and names the asset symbols, refreshed by maybeRefreshCatalog.
+	// Under catMu.
+	catMu       sync.RWMutex
+	catalog     map[string]Listing
+	catalogList []Listing         // in the exchange's order, for Available
+	names       map[string]string // asset id -> symbol
+	catalogDue  time.Time         // when the catalog is next re-read; only the desk loop touches it
+	started     time.Time
 
 	mu           sync.Mutex
 	ctx          context.Context
@@ -146,14 +155,8 @@ func NewDesk(cfg DeskConfig) *Desk {
 		latest:       map[string]reference.Tick{},
 		checked:      map[string]time.Time{},
 	}
-	for _, l := range cfg.Catalog {
-		d.catalog[l.Symbol] = l
-		d.names[l.BaseAssetID] = l.BaseSymbol
-		d.names[l.QuoteAssetID] = l.QuoteSymbol
-		if IsUSD(l.QuoteSymbol) {
-			d.ledger.SetFeeAsset(l.QuoteAssetID)
-		}
-	}
+	d.setCatalog(cfg.Catalog)
+	d.catalogDue = time.Now().Add(catalogEvery)
 	for _, c := range []string{ConnDropCopy, ConnMarket, ConnReference} {
 		d.conns[c] = &ConnState{Since: time.Now(), Reason: "connecting"}
 	}
@@ -183,7 +186,7 @@ func (d *Desk) Rejects(limit int) []Reject {
 // Add starts managing a book, stopped (or quoting, if enabled). blend nil uses the listing's
 // default reference; params nil uses the desk's defaults.
 func (d *Desk) Add(ctx context.Context, symbol string, blend *reference.BlendConfig, params *Params, enabled bool) (Market, error) {
-	l, ok := d.catalog[symbol]
+	l, ok := d.listingOrRefresh(ctx, symbol)
 	if !ok {
 		return Market{}, fmt.Errorf("%s is not a book on %s", symbol, d.cfg.Environment)
 	}
@@ -301,7 +304,7 @@ func (d *Desk) subscribe(cfg reference.BlendConfig) {
 // SetBlend changes a book's reference: its sources, weights and multipliers. It takes effect on
 // the next tick, quoting or not.
 func (d *Desk) SetBlend(ctx context.Context, symbol string, blend reference.BlendConfig) (Market, error) {
-	l, ok := d.catalog[symbol]
+	l, ok := d.listing(symbol)
 	if !ok || d.Engine(symbol) == nil {
 		return Market{}, fmt.Errorf("%s isn't added", symbol)
 	}
@@ -353,7 +356,7 @@ type Preview struct {
 // first preview may show them waiting; ask again in a second or two. Sources stay subscribed
 // until the quoter restarts.
 func (d *Desk) Preview(ctx context.Context, symbol string, blend reference.BlendConfig) (Preview, error) {
-	l, ok := d.catalog[symbol]
+	l, ok := d.listing(symbol)
 	if !ok {
 		return Preview{}, fmt.Errorf("%s is not a book on %s", symbol, d.cfg.Environment)
 	}
@@ -400,7 +403,7 @@ func (d *Desk) Preview(ctx context.Context, symbol string, blend reference.Blend
 
 // SuggestSources lists the reference sources found for a book's underlying.
 func (d *Desk) SuggestSources(ctx context.Context, symbol string) ([]reference.Source, error) {
-	l, ok := d.catalog[symbol]
+	l, ok := d.listing(symbol)
 	if !ok {
 		return nil, fmt.Errorf("%s is not a book on %s", symbol, d.cfg.Environment)
 	}
@@ -559,6 +562,7 @@ func (d *Desk) Run(ctx context.Context) {
 		d.maybeReadBalances(ctx)
 		d.maybeReadFees(ctx)
 		d.maybeReadFeeRates(ctx)
+		d.maybeRefreshCatalog(ctx)
 		if time.Since(lastSave) >= stateEvery {
 			d.SaveState(false)
 			lastSave = time.Now()
@@ -602,7 +606,7 @@ func (d *Desk) maybeReadBalances(ctx context.Context) {
 	}
 	if first {
 		var parts []string
-		for _, a := range d.ledger.Snapshot(d.names) {
+		for _, a := range d.ledger.Snapshot(d.assetNames()) {
 			if a.Symbol != "" {
 				parts = append(parts, a.Free.String()+" "+a.Symbol)
 			}
@@ -911,7 +915,7 @@ func (d *Desk) Status() DeskStatus {
 		}
 		s.Connections[ConnOrders] = &ConnState{Up: up, Reason: reason}
 	}
-	s.Balances = d.ledger.Snapshot(d.names)
+	s.Balances = d.ledger.Snapshot(d.assetNames())
 	s.RateLimit = d.pacer.Status()
 	// Value each asset in the quote currency: the quote is 1, a base asset is priced by any book's
 	// reference mid.
@@ -939,7 +943,10 @@ func (d *Desk) Status() DeskStatus {
 		s.Books = append(s.Books, e.Summary())
 		added[e.market.Symbol] = true
 	}
-	for _, l := range d.cfg.Catalog {
+	d.catMu.RLock()
+	catalog := d.catalogList
+	d.catMu.RUnlock()
+	for _, l := range catalog {
 		if !added[l.Symbol] {
 			s.Available = append(s.Available, l)
 		}
@@ -1029,4 +1036,97 @@ func sharedFundsWarnings(books []Summary) []string {
 		}
 	}
 	return out
+}
+
+// catalogEvery is how often the books on offer are re-read; catalogRetry is how soon after a
+// failed read.
+const (
+	catalogEvery = 5 * time.Minute
+	catalogRetry = time.Minute
+)
+
+// setCatalog replaces the books on offer. A book already added keeps its listing even if the
+// exchange stops listing it, so it can still be managed and removed.
+func (d *Desk) setCatalog(listings []Listing) {
+	added := map[string]bool{}
+	for _, e := range d.engines() {
+		added[e.market.Symbol] = true
+	}
+	d.catMu.Lock()
+	defer d.catMu.Unlock()
+	next := make(map[string]Listing, len(listings))
+	list := make([]Listing, 0, len(listings))
+	for _, l := range listings {
+		next[l.Symbol] = l
+		list = append(list, l)
+		d.names[l.BaseAssetID] = l.BaseSymbol
+		d.names[l.QuoteAssetID] = l.QuoteSymbol
+		if IsUSD(l.QuoteSymbol) {
+			d.ledger.SetFeeAsset(l.QuoteAssetID)
+		}
+	}
+	for sym, l := range d.catalog {
+		if _, ok := next[sym]; !ok && added[sym] {
+			next[sym] = l
+		}
+	}
+	d.catalog, d.catalogList = next, list
+}
+
+// listing is the book on offer under symbol.
+func (d *Desk) listing(symbol string) (Listing, bool) {
+	d.catMu.RLock()
+	defer d.catMu.RUnlock()
+	l, ok := d.catalog[symbol]
+	return l, ok
+}
+
+// listingOrRefresh is listing, re-reading the catalog first if symbol isn't in it: a book the
+// exchange has just listed can be added straight away.
+func (d *Desk) listingOrRefresh(ctx context.Context, symbol string) (Listing, bool) {
+	if l, ok := d.listing(symbol); ok || d.cfg.RefreshCatalog == nil {
+		return l, ok
+	}
+	d.refreshCatalog(ctx)
+	return d.listing(symbol)
+}
+
+// assetNames is a copy of asset id -> symbol.
+func (d *Desk) assetNames() map[string]string {
+	d.catMu.RLock()
+	defer d.catMu.RUnlock()
+	return maps.Clone(d.names)
+}
+
+// maybeRefreshCatalog re-reads the books on offer when it's due.
+func (d *Desk) maybeRefreshCatalog(ctx context.Context) {
+	if d.cfg.RefreshCatalog == nil || time.Now().Before(d.catalogDue) {
+		return
+	}
+	d.catalogDue = time.Now().Add(catalogRetry)
+	if d.refreshCatalog(ctx) {
+		d.catalogDue = time.Now().Add(catalogEvery)
+	}
+}
+
+// refreshCatalog reads the books on offer and logs any new ones. It reports whether the read worked.
+func (d *Desk) refreshCatalog(ctx context.Context) bool {
+	listings, err := d.cfg.RefreshCatalog(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.log.Warn("re-reading the books on offer failed; keeping the last list", "err", err)
+		}
+		return false
+	}
+	var added []string
+	for _, l := range listings {
+		if _, ok := d.listing(l.Symbol); !ok {
+			added = append(added, l.Symbol)
+		}
+	}
+	d.setCatalog(listings)
+	if len(added) > 0 {
+		d.log.Info("new books on offer", "books", strings.Join(added, ", "))
+	}
+	return true
 }

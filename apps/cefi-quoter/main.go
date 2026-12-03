@@ -51,6 +51,9 @@ type venue struct {
 	onTick func(symbol string, t reference.Tick)
 	// done is closed once the venue's connections have shut down.
 	done chan struct{}
+	// listBooks re-reads the books on offer from the exchange. Nil where the list can't change
+	// (paper mode).
+	listBooks func(ctx context.Context) ([]quoter.Listing, error)
 }
 
 func run() error {
@@ -145,6 +148,15 @@ func run() error {
 		catalogURL = tm.Environments[cfg.Environment].Catalog
 	}
 	dc.Catalog = stockReferences(ctx, catalogURL, dc.Catalog, log)
+	if v.listBooks != nil {
+		dc.RefreshCatalog = func(ctx context.Context) ([]quoter.Listing, error) {
+			l, err := v.listBooks(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return stockReferences(ctx, catalogURL, l, log), nil
+		}
+	}
 	dc.Log = log
 	dc.Save = func(b map[string]quoter.BookConfig, s quoter.Settings) error { return saveBooks(cfg.BooksFile, b, s) }
 	dc.SaveState = func(s quoter.State) error {
@@ -293,7 +305,7 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 		return nil, fmt.Errorf("canceling orders from an earlier run: %w", err)
 	}
 
-	v := &venue{done: make(chan struct{})}
+	v := &venue{done: make(chan struct{}), listBooks: func(ctx context.Context) ([]quoter.Listing, error) { return listBooks(ctx, rest) }}
 	v.desk = quoter.DeskConfig{
 		Mode: "live", Environment: cfg.Environment, ClientID: clientID, Transport: cfg.Transport,
 		Catalog: catalog, Venue: rest,

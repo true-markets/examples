@@ -61,7 +61,7 @@ A **Trading | Quoter** switch appears in the header. The Quoter screen has:
 2. Move it into `.secrets/` (gitignored). With a key there, the quoter runs live.
 3. Allocate the funds you want quoted to CeFi. The console's Balances panel does this.
 4. Set `TM_ENV` (`uat` or `production`).
-5. Start it and add books on the Quoter screen. The list is every active instrument on the exchange. Give each book a `quoteSize` that clears the exchange's $1 minimum at its price (the screen warns when it doesn't), and when several books share a quote asset, a `maxQuoteAlloc` each (see below).
+5. Start it and add books on the Quoter screen. The list is every active instrument on the exchange, re-read every 5 minutes, so a book the exchange lists later shows up without a restart (adding one by symbol through the API reads the list again right away). Give each book a `quoteSize` that clears the exchange's $1 minimum at its price (the screen warns when it doesn't), and when several books share a quote asset, a `maxQuoteAlloc` each (see below).
 6. Check each preview ladder, then press **Start quoting**.
 
 On start-up it cancels any orders an earlier run left on any book (recognized by the `cq` prefix on their client order ids), so a crash never leaves quotes it can't see.
