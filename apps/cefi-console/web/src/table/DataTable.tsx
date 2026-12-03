@@ -34,6 +34,8 @@ export interface ColMeta {
   fixed?: "left" | "right";
   // Off until you turn it on in the column menu.
   hidden?: boolean;
+  // Takes the table's spare width (a message or description); other columns keep the width they're set to.
+  grow?: boolean;
 }
 
 const metaOf = <T,>(c: ColumnDef<T, unknown>) => (c.meta ?? { label: idOf(c) }) as ColMeta;
@@ -232,6 +234,7 @@ export function DataTable<T>(p: DataTableProps<T>) {
   });
 
   const rows = table.getRowModel().rows;
+  const grows = table.getVisibleLeafColumns().some((c) => metaOf(c.columnDef).grow);
   const matched = table.getFilteredRowModel().rows.length;
   const openCol = openFilter && p.columns.find((c) => idOf(c) === openFilter.id);
   const headerSlot = useContext(PanelHeaderSlot);
@@ -285,14 +288,17 @@ export function DataTable<T>(p: DataTableProps<T>) {
                   const sorted = h.column.getIsSorted();
                   const canMove = !meta.fixed;
                   const filtered = meta.filter && isActive(meta.filter.kind, h.column.getFilterValue() as FilterValue);
-                  // The empty column that takes up spare width sits just before the right-pinned ones.
-                  const fillerBefore = meta.fixed === "right" && hg.headers[i - 1] && metaOf(hg.headers[i - 1]!.column.columnDef).fixed !== "right";
+                  // The empty column that takes up spare width sits just before the right-pinned ones,
+                  // or last when there are none, so every column keeps the width it's set to.
+                  // A column that grows takes it instead.
+                  const fillerBefore = !grows && meta.fixed === "right" && hg.headers[i - 1] && metaOf(hg.headers[i - 1]!.column.columnDef).fixed !== "right";
+                  const fillerAfter = !grows && i === hg.headers.length - 1 && meta.fixed !== "right";
                   return [
                     fillerBefore ? <th key="filler" className="border-b border-line" /> : null,
                     <th
                       key={h.id}
                       title={meta.title}
-                      style={{ width: h.getSize() }}
+                      style={{ width: meta.grow ? undefined : h.getSize() }}
                       className={cx(
                         "group relative h-8 border-b border-line px-2 text-[10px] font-semibold tracking-wider whitespace-nowrap text-faint uppercase select-none",
                         meta.align === "right" ? "text-right" : "text-left",
@@ -353,6 +359,7 @@ export function DataTable<T>(p: DataTableProps<T>) {
                         />
                       )}
                     </th>,
+                    fillerAfter ? <th key="filler" className="border-b border-line" /> : null,
                   ];
                 })}
               </tr>
@@ -369,7 +376,8 @@ export function DataTable<T>(p: DataTableProps<T>) {
               >
                 {row.getVisibleCells().map((cell, i, cells) => {
                   const meta = metaOf(cell.column.columnDef);
-                  const fillerBefore = meta.fixed === "right" && cells[i - 1] && metaOf(cells[i - 1]!.column.columnDef).fixed !== "right";
+                  const fillerBefore = !grows && meta.fixed === "right" && cells[i - 1] && metaOf(cells[i - 1]!.column.columnDef).fixed !== "right";
+                  const fillerAfter = !grows && i === cells.length - 1 && meta.fixed !== "right";
                   return [
                     fillerBefore ? <td key="filler" className="border-b border-line/60" /> : null,
                     <td
@@ -382,6 +390,7 @@ export function DataTable<T>(p: DataTableProps<T>) {
                     >
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
                     </td>,
+                    fillerAfter ? <td key="filler" className="border-b border-line/60" /> : null,
                   ];
                 })}
               </Row>

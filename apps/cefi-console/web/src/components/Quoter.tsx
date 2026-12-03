@@ -1956,7 +1956,7 @@ function EventsTable({ events }: { events: QuoterEvent[] }) {
         id: "message",
         header: "Message",
         size: 520,
-        meta: { label: "Message", filter: { kind: "text" } } satisfies ColMeta,
+        meta: { label: "Message", filter: { kind: "text" }, grow: true } satisfies ColMeta,
         cell: (c) => <span title={c.getValue()}>{c.getValue()}</span>,
       }),
     ],
