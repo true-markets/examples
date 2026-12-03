@@ -154,7 +154,8 @@ func priceAt(side Side, mid decimal.Decimal, offsetBps float64) decimal.Decimal 
 // level can sit closer to the mid by the difference and still make Spread after fees. It moves in
 // only as far as it needs to: one tick better than everyone else's best, and never past the
 // tighter price. If the normal price already sets the best, it stays there and the rebate is
-// extra edge.
+// extra edge. When setting costs more than the maker fee, a level that would set sits at Spread
+// plus the setter fee instead, so it still makes Spread after whichever fee it pays.
 func setterPrice(side Side, mid, normal decimal.Decimal, spread float64, fees FeeRates, other OtherBest) (decimal.Decimal, bool) {
 	if !other.Known {
 		return normal, false
@@ -171,6 +172,12 @@ func setterPrice(side Side, mid, normal decimal.Decimal, spread float64, fees Fe
 	}
 	normalPx, _ := format(normal, one)
 	if other.Price == nil || better(normalPx, *other.Price) {
+		// It sets the best price, so it fills at the setter rate: when that's dearer than the
+		// maker rate, sit far enough out to keep Spread after it.
+		if fees.SetterBps > fees.MakerBps {
+			wide, _ := format(priceAt(side, mid, spread+fees.SetterBps), one)
+			return wide, other.Price == nil || better(wide, *other.Price)
+		}
 		return normal, true
 	}
 	if fees.SetterBps >= fees.MakerBps {

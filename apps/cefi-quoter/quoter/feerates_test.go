@@ -81,6 +81,19 @@ func TestSetterRebateTightensTheFirstLevel(t *testing.T) {
 		}
 	}
 
+	// Setting dearer than making: an L0 that would set sits out at 10 + 3 bps (49935), whether
+	// or not that still sets.
+	dear := FeeRates{MakerBps: 0, TakerBps: 5, SetterBps: 3}
+	for _, c := range []struct {
+		bid    OtherBest
+		price  string
+		setter bool
+	}{{other("49940"), "49935", false}, {other("49930"), "49935", true}, {OtherBest{Known: true}, "49935", true}, {other("49955"), "49950", false}} {
+		if b := at(dear, c.bid, unknown).Bids[0]; !b.Price.Equal(d(c.price)) || b.Setter != c.setter {
+			t.Errorf("setter dearer, other best %v: bid %s setter %v, want %s %v", c.bid.Price, b.Price, b.Setter, c.price, c.setter)
+		}
+	}
+
 	// The ask mirrors it: 8 bps out is 50040, so stepping under 50045 is paid for.
 	l := at(rebate, unknown, other("50045"))
 	if a := l.Asks[0]; !a.Price.Equal(d("50044.9")) || !a.Setter {

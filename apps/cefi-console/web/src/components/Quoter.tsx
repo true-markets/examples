@@ -383,13 +383,13 @@ function smallUsd(v: number): string {
   return "$" + a.toFixed(a >= 0.01 ? 3 : 4);
 }
 
-// A fee as what it cost: −$0.004 in red, or — while it isn't known.
+// A fee as what it cost: −$0.004 in red, a rebate +$0.004 in green, or — while it isn't known.
 function feeUsd(v: string | number | null | undefined, title?: string) {
   if (v === null || v === undefined) return <span className="text-faint">—</span>;
   const n = Number(v);
   return (
-    <span className={n > 0 ? "text-sell" : ""} title={title}>
-      {n > 0 ? "−" : ""}
+    <span className={n > 0 ? "text-sell" : n < 0 ? "text-buy" : ""} title={title}>
+      {n > 0 ? "−" : n < 0 ? "+" : ""}
       {smallUsd(n)}
     </span>
   );
@@ -1569,7 +1569,7 @@ function LadderSpread({ s }: { s: QuoterStatus }) {
   return (
     <span
       className="num text-[11px] text-muted"
-      title={`${fromTargets ? "What the ladder would quote" : "The ladder's resting best bid and ask"}: ${fmtPrice(bid)} / ${fmtPrice(ask)}`}
+      title={`${fromTargets ? "What the ladder would quote" : "The ladder's resting best bid and ask"}: ${fmtPrice(bid)} / ${fmtPrice(ask)}. Bid to ask, so it includes the maker fee on each side; the Spread parameter is each side's edge after it`}
     >
       Spread <span className="text-ink">{first}</span> · <span className="text-faint">{second}</span>
       {fromTargets && <span className="text-faint"> (target)</span>}
@@ -2426,10 +2426,17 @@ interface TradeRow {
   net: number | null;
   markouts: (number | null)[];
   kept: number | null;
+  // Kept after the fee: the last mark-out less the fee, over edge at fill; null until the fee is in.
+  netKept: number | null;
 }
 
-// Edge at fill less fees, in dollars or bps; null until both are in.
+// A fee as it counts toward PnL: negative is paid, positive a rebate.
+const feeAsPnl = (v: number | null | undefined) => (v === null || v === undefined ? null : -v);
+
+// Edge at fill less fees, in dollars or bps; null until both are in. The quoter works it out over
+// the trades that have both; an older one sends only the separate totals.
 function netEdge(b: QuoterTradeSummary, usd: boolean): number | null {
+  if (b.netEdgeBps !== undefined) return usd ? (b.netEdgePnl ?? null) : b.netEdgeBps;
   if (usd) return b.edgePnl === null || b.fees === undefined ? null : b.edgePnl - b.fees;
   return b.edgeBps === null || b.feeBps === undefined || b.feeBps === null ? null : b.edgeBps - b.feeBps;
 }
@@ -2561,7 +2568,8 @@ function SummaryTable({
         } satisfies ColMeta,
         cell: (c) => money(c.getValue(), units),
       }),
-      summaryHelper.accessor((b) => (usd ? (b.fees ?? null) : (b.feeBps ?? null)), {
+      // As it counts toward PnL, like the cells: negative is paid, so a filter reads what's shown.
+      summaryHelper.accessor((b) => feeAsPnl(usd ? b.fees : b.feeBps), {
         id: "fees",
         header: `Fees ${usd ? "$" : "bps"}`,
         size: 90,
@@ -2577,7 +2585,7 @@ function SummaryTable({
           const waiting = c.row.original.feesPending ?? 0;
           return (
             <span title={waiting ? `${waiting} trade${waiting === 1 ? "" : "s"} still waiting for the fee` : undefined}>
-              {v === null ? <span className="text-faint">—</span> : money(-v, units)}
+              {v === null ? <span className="text-faint">—</span> : money(v, units)}
               {waiting > 0 && <span className="text-faint">…</span>}
             </span>
           );
@@ -2621,6 +2629,21 @@ function SummaryTable({
           cell: (c) => pct(c.getValue()),
         }),
       ),
+      ...hz.map((h, i) =>
+        summaryHelper.accessor((b) => b.netRetention?.[i] ?? null, {
+          id: `nk${h}`,
+          header: `Net kept +${h}s`,
+          size: 112,
+          sortingFn: nullsLast(`nk${h}`),
+          meta: {
+            label: `Net kept +${h}s`,
+            align: "right",
+            title: `Mark-out at +${h}s less fees, over edge at fill, over the trades whose fee is in`,
+            filter: { kind: "range", scale: 100, unit: "%" },
+          } satisfies ColMeta,
+          cell: (c) => pct(c.getValue()),
+        }),
+      ),
       summaryHelper.accessor((b) => b.markedPnl[b.markedPnl.length - 1] ?? null, {
         id: "pnl",
         header: `PnL +${lastH}s`,
@@ -2645,6 +2668,7 @@ function SummaryTable({
   const data = useMemo(() => byBook.map((b) => ({ ...b })), [byBook, units]); // eslint-disable-line react-hooks/exhaustive-deps
   const totalPnl = total.markedPnl[total.markedPnl.length - 1];
   const totalKept = total.retention[total.retention.length - 1];
+  const totalNetKept = total.netRetention?.[total.netRetention.length - 1];
   return (
     <Panel title="Edge retention by book" className="h-full">
       <div className="flex h-full flex-col">
@@ -2675,6 +2699,9 @@ function SummaryTable({
                   kept +{lastH}s {pct(totalKept)}
                 </span>
                 <span>
+                  net kept +{lastH}s {pct(totalNetKept ?? null)}
+                </span>
+                <span>
                   PnL +{lastH}s {totalPnl === null || totalPnl === undefined ? <span className="text-faint">—</span> : signedUsd(totalPnl)}
                 </span>
               </span>
@@ -2686,8 +2713,9 @@ function SummaryTable({
           <p className="shrink-0 border-t border-line px-3 py-2 text-[11px] leading-relaxed text-faint">
             Edge at fill is how far each fill was from fair value (the reference mid) in your favor. The mark-outs measure the same thing {hz.join(" and ")}{" "}
             seconds later. A maker gets filled exactly when the market moves through its quote, so the mid often keeps going: a fill that looked good can mark
-            out at a loss. Kept is the mark-out over the edge at fill. 100% means the edge held, below 0 means the market took it all and more. That loss is
-            adverse selection, and it's what your spread has to pay for.
+            out at a loss. Kept is the mark-out over the edge at fill. 100% means the edge held, below 0 means the market took it all and more. Net kept takes
+            each fill's fee off the mark-out first (a rebate adds to it), so it's what you kept after fees. That loss is adverse selection, and it's what your
+            spread has to pay for.
           </p>
         </Help>
       </div>
@@ -2731,6 +2759,10 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           markouts: t.markouts.map(shown),
           // Not over an edge under 1 bps: -8 over +0.2 reads as -4000%, which says nothing.
           kept: priced && last !== null && last !== undefined && t.edgeBps >= 1 ? last / t.edgeBps : null,
+          netKept:
+            priced && last !== null && last !== undefined && t.edgeBps >= 1 && t.feeBps !== null && t.feeBps !== undefined
+              ? (last - t.feeBps) / t.edgeBps
+              : null,
         };
       }),
     [trades, usd],
@@ -2822,7 +2854,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         } satisfies ColMeta,
         cell: (c) => money(c.getValue(), units),
       }),
-      tradeHelper.accessor("fee", {
+      tradeHelper.accessor((t) => feeAsPnl(t.fee), {
         id: "fee",
         header: `Fee ${usd ? "$" : "bps"}`,
         size: 80,
@@ -2831,7 +2863,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           label: "Fee",
           align: "right",
           title:
-            "What the exchange charged, and whether the fill was maker or taker. It turns up a few seconds after the fill, once the quoter reads the account's fills",
+            "What the exchange charged (negative) or paid as a rebate (positive), and whether the fill was maker, taker or setter. It turns up a few seconds after the fill, once the quoter reads the account's fills",
           filter: { kind: "range", unit: usd ? "$" : undefined },
         } satisfies ColMeta,
         cell: (c) => {
@@ -2888,6 +2920,19 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           label: "Kept",
           align: "right",
           title: "The last mark-out over the edge at fill",
+          filter: { kind: "range", scale: 100, unit: "%" },
+        } satisfies ColMeta,
+        cell: (c) => pct(c.getValue()),
+      }),
+      tradeHelper.accessor("netKept", {
+        id: "netKept",
+        header: "Net kept",
+        size: 84,
+        sortingFn: nullsLast("netKept"),
+        meta: {
+          label: "Net kept",
+          align: "right",
+          title: "The last mark-out less the fee, over the edge at fill: what you kept after fees",
           filter: { kind: "range", scale: 100, unit: "%" },
         } satisfies ColMeta,
         cell: (c) => pct(c.getValue()),

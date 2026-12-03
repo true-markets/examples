@@ -308,7 +308,8 @@ function ExitCell({ r }: { r: OpenPnlRow }) {
 
 function Fees({ v }: { v: number | null }) {
   if (v === null) return <Dash />;
-  return <span className={v > 0 ? "text-sell" : ""}>{v > 0 ? "−" + fmtMoney(v) : fmtMoney(v)}</span>;
+  // A rebate (negative fees) adds to PnL, so it reads +$ in green.
+  return <span className={v > 0 ? "text-sell" : v < 0 ? "text-buy" : ""}>{v > 0 ? "−" + fmtMoney(v) : v < 0 ? "+" + fmtMoney(-v) : fmtMoney(v)}</span>;
 }
 
 // The inventory against the max position change, as a two-sided bar, with how much further it may go

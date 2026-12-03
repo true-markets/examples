@@ -289,8 +289,15 @@ type TradeSummary struct {
 	EdgePnl   *float64        `json:"edgePnl"` // edge at fill in quote currency, summed
 	Markouts  []*float64      `json:"markouts"`
 	Retention []*float64      `json:"retention"` // mark-out over edge at fill, per horizon
-	Marked    []int           `json:"marked"`    // trades counted in each mark-out
-	MarkedPnl []*float64      `json:"markedPnl"` // mark-out in quote currency, summed
+	// NetRetention is Retention after fees: mark-out less the fee, over edge at fill. It counts
+	// only trades whose fee is in.
+	NetRetention []*float64 `json:"netRetention"`
+	// NetEdgeBps and NetEdgePnl are edge at fill less the fee, over the trades that have both: a
+	// fill still waiting for its fee, or one with no fair value, is left out of both sides.
+	NetEdgeBps *float64   `json:"netEdgeBps"`
+	NetEdgePnl *float64   `json:"netEdgePnl"`
+	Marked     []int      `json:"marked"`    // trades counted in each mark-out
+	MarkedPnl  []*float64 `json:"markedPnl"` // mark-out in quote currency, summed
 	// Fees is what the exchange charged for the trades whose fee is known, in quote currency;
 	// FeeBps is the notional-weighted rate over them. FeesPending counts trades still waiting.
 	Fees        float64        `json:"fees"`
@@ -337,10 +344,11 @@ func (j *Journal) Report(limit int) TradesReport {
 func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 	n := len(horizons)
 	s := TradeSummary{Symbol: symbol, Trades: len(trades), ByKind: map[string]int{}, Horizons: horizons,
-		Markouts: make([]*float64, n), Retention: make([]*float64, n), Marked: make([]int, n), MarkedPnl: make([]*float64, n)}
+		Markouts: make([]*float64, n), Retention: make([]*float64, n), NetRetention: make([]*float64, n), Marked: make([]int, n), MarkedPnl: make([]*float64, n)}
 	var edgeW, w float64
 	markW, markN, edgeAtMark, pnl := make([]float64, n), make([]float64, n), make([]float64, n), make([]float64, n)
-	var feeW float64
+	netW, netEdgeW, netN := make([]float64, n), make([]float64, n), make([]float64, n) // trades with both a mark-out and a fee
+	var feeW, netW0, netN0 float64
 	for _, t := range trades {
 		s.ByKind[t.Kind]++
 		s.Notional = s.Notional.Add(t.Notional)
@@ -356,6 +364,10 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 		notional := t.Notional.InexactFloat64()
 		edgeW += t.EdgeBps * notional
 		w += notional
+		if t.FeeBps != nil {
+			netW0 += (t.EdgeBps - *t.FeeBps) * notional
+			netN0 += notional
+		}
 		for i, m := range t.Markouts {
 			if m == nil {
 				continue
@@ -365,11 +377,20 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 			markN[i] += notional
 			edgeAtMark[i] += t.EdgeBps * notional
 			pnl[i] += *m / 10_000 * notional
+			if t.FeeBps != nil {
+				netW[i] += (*m - *t.FeeBps) * notional
+				netEdgeW[i] += t.EdgeBps * notional
+				netN[i] += notional
+			}
 		}
 	}
 	if feeW > 0 {
 		v := s.Fees / feeW * 10_000
 		s.FeeBps = &v
+	}
+	if netN0 > 0 {
+		v, p := netW0/netN0, netW0/10_000
+		s.NetEdgeBps, s.NetEdgePnl = &v, &p
 	}
 	if w > 0 {
 		v, p := edgeW/w, edgeW/10_000
@@ -384,6 +405,10 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 		if e >= minRetentionEdgeBps {
 			r := m / e
 			s.Retention[i] = &r
+		}
+		if netN[i] > 0 && netEdgeW[i]/netN[i] >= minRetentionEdgeBps {
+			r := netW[i] / netEdgeW[i]
+			s.NetRetention[i] = &r
 		}
 	}
 	return s

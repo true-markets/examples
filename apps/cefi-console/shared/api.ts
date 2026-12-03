@@ -517,6 +517,11 @@ export interface QuoterTradeSummary {
   feesPending?: number; // trades still waiting for their fee
   markouts: (number | null)[];
   retention: (number | null)[];
+  // retention after fees: mark-out less the fee, over edge at fill, over trades whose fee is in. Older quoters don't send it.
+  netRetention?: (number | null)[];
+  // Edge at fill less fees, over the trades with both. Older quoters don't send them.
+  netEdgeBps?: number | null;
+  netEdgePnl?: number | null;
   marked: number[];
   markedPnl: (number | null)[];
   byKind: Record<string, number>;

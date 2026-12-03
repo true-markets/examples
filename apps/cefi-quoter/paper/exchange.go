@@ -99,7 +99,6 @@ func (x *Exchange) chargeLocked(o *order, qty decimal.Decimal, taker bool) {
 	}
 }
 
-// Trades lists the paper fills, newest first, with their fees: GET /orders/trade.
 // ClientFees reports the paper account's rates, as GET /clients/fees does live. Paper charges
 // every resting fill the maker rate, so setters are charged it too.
 func (x *Exchange) ClientFees(context.Context) (*tm.ClientFees, error) {
@@ -108,6 +107,7 @@ func (x *Exchange) ClientFees(context.Context) (*tm.ClientFees, error) {
 	return &tm.ClientFees{ClientID: "paper", MakerFeeBps: x.MakerFeeBps.String(), TakerFeeBps: x.TakerFeeBps.String()}, nil
 }
 
+// Trades lists the paper fills, newest first, with their fees: GET /orders/trade.
 func (x *Exchange) Trades(_ context.Context, max int) ([]tm.TradeFill, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
