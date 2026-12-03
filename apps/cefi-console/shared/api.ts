@@ -288,9 +288,11 @@ export interface QuoterFeeRates {
 
 // The rates a book prices with. source: the account's rates read from the exchange, the book's
 // own parameters by choice (override), or its parameters because the exchange's aren't read yet.
+export type QuoterExchangeFees = QuoterFeeRates & { setterFromMaker?: boolean; readAt: string };
+
 export interface QuoterFees extends QuoterFeeRates {
   source: "exchange" | "override" | "parameters";
-  exchange: (QuoterFeeRates & { setterFromMaker?: boolean; readAt: string }) | null;
+  exchange: QuoterExchangeFees | null;
 }
 
 export interface QuoterEvent {
@@ -621,4 +623,8 @@ export interface QuoterDeskStatus {
   // The request pacer every book shares. Older quoters don't send it.
   // used / usedMin: new orders and modifies in the last second / minute; peak: the most in any second over the last minute.
   rateLimit?: { perSec: number; perMin?: number; used?: number; usedMin?: number; peak?: number; pausedForMs: number; lastAt: string | null };
+  // The account's fee rates as the exchange last returned them (GET /clients/fees); missing until read,
+  // and from older quoters. feesError is why the last read failed.
+  fees?: QuoterExchangeFees;
+  feesError?: string;
 }

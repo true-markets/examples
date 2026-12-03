@@ -99,6 +99,8 @@ type Desk struct {
 	feeRatesDue time.Time
 	// exchangeFees is the account's fee rates as last read, nil until then. Under mu.
 	exchangeFees *ExchangeFees
+	// feesErr is why the last read of the fee rates failed, empty once one works. Under mu.
+	feesErr string
 	// resyncAt is when each book last asked for a fresh DEPTH snapshot. Only OnMarket touches it.
 	resyncAt map[string]time.Time
 	log      *slog.Logger
@@ -881,6 +883,10 @@ type DeskStatus struct {
 	Trades TradeSummary `json:"trades"`
 	// RateLimit is the pacer shared by every book; the counts are in each book's Stats.
 	RateLimit RateLimitStatus `json:"rateLimit"`
+	// Fees is the account's fee rates as the exchange last returned them (GET /clients/fees), nil
+	// until read; FeesError is why the last read failed.
+	Fees      *ExchangeFees `json:"fees,omitempty"`
+	FeesError string        `json:"feesError,omitempty"`
 }
 
 // Totals is every book on one quote currency, added up.
@@ -906,6 +912,11 @@ func (d *Desk) Status() DeskStatus {
 		c := *v
 		s.Connections[k] = &c
 	}
+	if d.exchangeFees != nil {
+		x := *d.exchangeFees
+		s.Fees = &x
+	}
+	s.FeesError = d.feesErr
 	d.mu.Unlock()
 	engines := d.engines()
 	if len(engines) > 0 && engines[0].tx != nil {

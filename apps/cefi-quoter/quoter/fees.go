@@ -2,6 +2,7 @@ package quoter
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -115,18 +116,25 @@ func (d *Desk) maybeReadFeeRates(ctx context.Context) {
 	if err != nil {
 		if ctx.Err() == nil {
 			d.log.Warn("reading the account's fee rates failed; books price with their fee parameters until it works", "err", err)
+			d.mu.Lock()
+			d.feesErr = err.Error()
+			d.mu.Unlock()
 		}
 		return
 	}
 	x, ok := parseClientFees(c)
 	if !ok {
 		d.log.Warn("the exchange's fee rates aren't numbers", "maker", c.MakerFeeBps, "taker", c.TakerFeeBps, "setter", c.SetterFeeBps)
+		d.mu.Lock()
+		d.feesErr = fmt.Sprintf("rates that aren't numbers: maker %q, taker %q, setter %q", c.MakerFeeBps, c.TakerFeeBps, c.SetterFeeBps)
+		d.mu.Unlock()
 		return
 	}
 	d.feeRatesDue = time.Now().Add(feeRatesEvery)
 	d.mu.Lock()
 	changed := d.exchangeFees == nil || d.exchangeFees.FeeRates != x.FeeRates
 	d.exchangeFees = &x
+	d.feesErr = ""
 	d.mu.Unlock()
 	if changed {
 		d.log.Info("fee rates read", "makerBps", x.MakerBps, "takerBps", x.TakerBps, "setterBps", x.SetterBps, "setterFromMaker", x.SetterFromMaker)
