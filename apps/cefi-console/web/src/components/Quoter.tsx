@@ -71,7 +71,7 @@ import { useUi } from "../ui-state.tsx";
 import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
-import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, usd as fmtUsd } from "../format.ts";
+import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
 import { kindFacets, matchesKind } from "../trade-kinds.ts";
 import { Button, cx, Empty, inputClass, Modal, Panel, StatusBadge, SymbolLink } from "./ui.tsx";
 
@@ -377,13 +377,6 @@ function useStoredChoice<T extends string>(key: string, fallback: T, allowed: re
 type Units = "bps" | "usd";
 const ShowUnits = createContext<Units>("bps");
 const useUnits = () => useContext(ShowUnits);
-
-// Dollars with enough decimals for a few bps of a small order: $0.0032, $0.512, $12.40.
-function smallUsd(v: number): string {
-  const a = Math.abs(v);
-  if (a === 0 || a >= 1) return fmtUsd(a);
-  return "$" + a.toFixed(a >= 0.01 ? 3 : 4);
-}
 
 // A fee as what it cost: −$0.004 in red, a rebate +$0.004 in green, or — while it isn't known.
 function feeUsd(v: string | number | null | undefined, title?: string) {
@@ -2619,6 +2612,8 @@ interface TradeRow {
   // The fee in the same unit, as a cost (positive); null while it isn't known yet. pending: the
   // quoter is still waiting to read it.
   fee: number | null;
+  // The fee in dollars whatever the unit switch shows, as a cost (positive): what was paid.
+  feeUsd: number | null;
   feePending: boolean;
   liquidity: string | undefined;
   // Edge at fill less the fee; null without both.
@@ -2969,6 +2964,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           benchmark: t.benchmark,
           edge,
           fee,
+          feeUsd: t.fee === null || t.fee === undefined ? null : Number(t.fee),
           // The quoter reads fees for an hour after each fill; an older quoter never does.
           feePending: fee === null && !!t.orderId && Date.now() - Date.parse(t.time) < 3_600_000,
           liquidity: t.liquidity,
@@ -3113,6 +3109,31 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
               <span className="text-faint">—</span>
             );
           return <span title={t.liquidity?.toLowerCase()}>{money(-t.fee, units)}</span>;
+        },
+      }),
+      // What the fee came to in dollars, whichever unit the switch shows the rest in.
+      tradeHelper.accessor((t) => feeAsPnl(t.feeUsd), {
+        id: "feeUsd",
+        header: "Fee paid",
+        size: 84,
+        sortingFn: nullsLast("feeUsd"),
+        meta: {
+          label: "Fee paid",
+          align: "right",
+          title: "The fee in dollars: what this fill actually cost (or a rebate paid you)",
+          filter: { kind: "range", unit: "$" },
+        } satisfies ColMeta,
+        cell: (c) => {
+          const t = c.row.original;
+          if (t.feeUsd === null)
+            return t.feePending ? (
+              <span className="text-faint" title="Read from the account's fills a few seconds after the fill">
+                …
+              </span>
+            ) : (
+              <span className="text-faint">—</span>
+            );
+          return feeUsd(t.feeUsd);
         },
       }),
       tradeHelper.accessor("net", {

@@ -3,7 +3,7 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@ta
 import { useMemo, useState } from "react";
 import { useFillHistory } from "../api.ts";
 import { fillsCollection, type FillRecord } from "../db.ts";
-import { dateTime, nsToMs, price, qty, time, usd, when } from "../format.ts";
+import { dateTime, nsToMs, price, qty, smallUsd, time, usd, when } from "../format.ts";
 import { store, useFills, useMarket, type TapeTrade } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import type { Facet } from "../table/FilterEditor.tsx";
@@ -117,6 +117,19 @@ function Fills({ symbol }: { symbol?: string }) {
             const v = c.row.original.feePnlBpsN;
             if (v === null) return <span className="text-faint">—</span>;
             return <span className={cx("num", v < 0 ? "text-sell" : v > 0 ? "text-buy" : "text-muted")}>{(v > 0 ? "+" : "") + v.toFixed(1)}</span>;
+          },
+        }),
+        // What the fee came to: the rate times this fill's notional.
+        fcol.accessor("feePnlN", {
+          id: "feeUsd",
+          header: "Fee $",
+          size: 80,
+          sortUndefined: "last",
+          meta: fm({ label: "Fee $", align: "right", title: "What this fill's fee came to in dollars: negative paid, positive a rebate", filter: { kind: "range", field: "feePnlN", unit: "$" } }),
+          cell: (c) => {
+            const v = c.row.original.feePnlN;
+            if (v === null) return <span className="text-faint">—</span>;
+            return <span className={cx("num", v < 0 ? "text-sell" : v > 0 ? "text-buy" : "text-muted")}>{(v > 0 ? "+" : v < 0 ? "−" : "") + smallUsd(v)}</span>;
           },
         }),
         fcol.accessor("orderId", {
