@@ -73,7 +73,7 @@ import { Stack } from "./Balances.tsx";
 import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
 import { kindFacets, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
-import { Button, cx, Empty, inputClass, Modal, Panel, StatusBadge, SymbolLink } from "./ui.tsx";
+import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
 
 // The management screen for a running cefi-quoter (apps/cefi-quoter). One quoter runs every book,
 // all drawing on one shared view of the account's balances. Everything here comes from the
@@ -573,27 +573,70 @@ function ConfirmStart({ title, body, onClose, onConfirm }: { title: string; body
   );
 }
 
+// How the Books list can be ordered.
+export const BOOK_SORTS = {
+  symbol: "Symbol",
+  "pnl-desc": "PnL, best first",
+  "pnl-asc": "PnL, worst first",
+  exposure: "Largest position",
+  state: "Not quoting first",
+} as const;
+export type BookSort = keyof typeof BOOK_SORTS;
+
+const stateOrder: Record<QuoterBookSummary["state"], number> = { stopped: 0, waiting: 1, quoting: 2 };
+// The position's value at the reference, either way.
+const exposure = (b: QuoterBookSummary) => Math.abs(Number(b.position) * Number(b.reference ?? 0));
+
+export function sortBooks(books: QuoterBookSummary[], by: BookSort): QuoterBookSummary[] {
+  const sym = (a: QuoterBookSummary, b: QuoterBookSummary) => a.market.symbol.localeCompare(b.market.symbol);
+  const cmp: Record<BookSort, (a: QuoterBookSummary, b: QuoterBookSummary) => number> = {
+    symbol: sym,
+    "pnl-desc": (a, b) => netPnl(b) - netPnl(a) || sym(a, b),
+    "pnl-asc": (a, b) => netPnl(a) - netPnl(b) || sym(a, b),
+    exposure: (a, b) => exposure(b) - exposure(a) || sym(a, b),
+    state: (a, b) => stateOrder[a.state] - stateOrder[b.state] || sym(a, b),
+  };
+  return [...books].sort(cmp[by]);
+}
+
 function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?: string; onSelect: (s: string) => void }) {
   const quoting = d.books.filter((b) => b.state === "quoting").length;
   const orders = d.books.reduce((n, b) => n + b.orders, 0);
+  const [sort, setSort] = useStoredChoice<BookSort>("cefi-console:books-sort", "symbol", Object.keys(BOOK_SORTS) as BookSort[]);
+  const books = sortBooks(d.books, sort);
   return (
     <Panel
       title="Books"
       className="h-full"
       actions={
         d.books.length > 0 && (
-          <span className="num text-[11px] text-muted" title="Books quoting now, and the orders they have resting">
-            <span className={quoting === d.books.length ? "text-ink" : "text-accent"}>
-              {quoting}/{d.books.length}
-            </span>{" "}
-            quoting · <span className="text-ink">{orders}</span> orders
+          <span className="flex items-center gap-2">
+            <select
+              className={cx(selectClass, "h-6 text-[11px]")}
+              value={sort}
+              onChange={(e) => setSort(e.target.value as BookSort)}
+              aria-label="Sort the books"
+              title="Sort the books"
+            >
+              {Object.entries(BOOK_SORTS).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <span className="num text-[11px] whitespace-nowrap text-muted" title="Books quoting now, and the orders they have resting">
+              <span className={quoting === d.books.length ? "text-ink" : "text-accent"}>
+                {quoting}/{d.books.length}
+              </span>{" "}
+              quoting · <span className="text-ink">{orders}</span> orders
+            </span>
           </span>
         )
       }
     >
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1 divide-y divide-line/60 overflow-y-auto">
-          {d.books.map((b) => (
+          {books.map((b) => (
             <BookRow key={b.market.symbol} b={b} active={b.market.symbol === selected} onSelect={() => onSelect(b.market.symbol)} />
           ))}
           {d.books.length === 0 && <Empty>None yet</Empty>}
@@ -634,10 +677,17 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
           <BudgetUse held={b.heldBase} budget={b.budgetBase} />
         </span>
         {b.stats.rejects > 0 && (
-          <span className="ml-auto text-sell" title="Rejects since the book started or its counts were last reset. Trades › Rejects shows each one">
+          <span className="text-sell" title="Rejects since the book started or its counts were last reset. Trades › Rejects shows each one">
             {b.stats.rejects} rejects
           </span>
         )}
+        <span
+          className="ml-auto whitespace-nowrap"
+          title={`Realized: on what's been bought and sold back, before fees. Open: the rest marked to the reference.${b.fees === undefined ? "" : ` Fees: ${signedUsd(-Number(b.fees))}.`}`}
+        >
+          <span className="text-faint">real</span> {signedUsd(Number(b.realizedPnl))} <span className="text-faint">· open</span>{" "}
+          {signedUsd(Number(b.unrealizedPnl))}
+        </span>
       </div>
       {b.reason && b.state === "waiting" && <div className="mt-0.5 truncate text-[11px] text-accent">{b.reason}</div>}
     </button>
