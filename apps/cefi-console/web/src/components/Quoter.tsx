@@ -2439,9 +2439,17 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
 
 // ---------- DeFi top-up ----------
 
-// Where the book stands against the top-up: how short it is against the trigger (the bar), the free
-// pre-check, what a quote now would ask for, and what's in the way. Then the last DeFi quote and what
-// it decided, and the top-up in progress.
+// Decimals for a computed DeFi price: the book's own tick, read off its best ask (or the reference),
+// so 663.766955989 shows as 663.767 next to an ask of 671.983.
+function priceDigits(s: QuoterStatus): number {
+  const p = s.bestAsk ?? s.bestBid ?? s.reference?.mid;
+  const dot = p?.indexOf(".") ?? -1;
+  return p && dot >= 0 ? Math.min(6, Math.max(2, p.length - dot - 1)) : 2;
+}
+
+// Where the book stands against the top-up, laid out like a Taking side: how short it is against
+// the trigger (the bar), the free pre-check, what a quote now would ask for, the last DeFi quote's
+// edge against what it needs, and one status line.
 function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const base = s.market.baseSymbol;
   const short = v.shortPct;
@@ -2449,54 +2457,74 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const ready = v.enabled && !v.blocker;
   const minEdge = Number(s.params.topUpMinEdgeBps ?? 0);
   const refCheck = Number(s.params.topUpRefCheckBps ?? 0);
+  const digits = priceDigits(s);
   return (
     <Card title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>} plain>
       {!v.available ? (
         <div className="text-faint">needs an API key (or paper mode): top-ups go through the gateway</div>
       ) : (
-        <div className="num space-y-2 text-xs">
-          <div>
-            <div className="flex items-baseline gap-2 whitespace-nowrap">
-              <span className="text-muted">Short</span>
-              <span className={cx("text-[10px]", v.enabled ? "text-faint" : "text-faint line-through")} title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}>
-                {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
+        <div className="num text-xs">
+          <div className="flex items-baseline gap-2 whitespace-nowrap">
+            <span className="text-muted">Short</span>
+            <span
+              className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")}
+              title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}
+            >
+              {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
+            </span>
+            <span className="ml-auto">
+              {short === null ? "—" : `${Math.max(0, short).toFixed(0)}%`}{" "}
+              <span className="text-faint">
+                / {v.triggerPct}% → {v.targetPct}%
               </span>
-              <span className="ml-auto">
-                {short === null ? "—" : `${Math.max(0, short).toFixed(0)}%`}{" "}
-                <span className="text-faint">
-                  / {v.triggerPct}% → {v.targetPct}%
-                </span>
-              </span>
-            </div>
-            <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-raised" title={`top-up starts at ${v.triggerPct}% of the max position change short and buys back to ${v.targetPct}%`}>
-              <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
             </span>
           </div>
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+          <span
+            className="mt-1 mb-1.5 block h-1.5 overflow-hidden rounded-full bg-raised"
+            title={`top-up starts at ${v.triggerPct}% of the max position change short and buys back to ${v.targetPct}%`}
+          >
+            <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
+          </span>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
             <Row label="Ask over ref" title="The free pre-check: how far the CeFi best ask sits over the reference price. DeFi usually trades near the reference, so a quote is only asked for when this clears the pre-check">
               {bps(v.askOverRefBps)} <span className="text-faint">/ {refCheck ? `${refCheck} bps` : "off"}</span>
             </Row>
-            {v.plan && (
-              <Row label="Would buy" title="What a DeFi quote now would ask for: enough to bring the position back to the target, at the reference price">
-                {fmtQty(v.plan.qty)} {base} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
-              </Row>
-            )}
-            {v.last && (
-              <Row label="Last quote" title={`${new Date(v.last.time).toLocaleTimeString()}: ${v.last.decision}`}>
-                {Number(v.last.price) > 0 ? fmtPrice(v.last.price) : "—"}{" "}
-                <span className={cx(v.last.edgeBps !== null && v.last.edgeBps >= minEdge ? "text-buy" : "text-faint")}>
-                  {v.last.edgeBps === null ? "" : `${v.last.edgeBps.toFixed(0)}/${minEdge} bps`}
-                </span>{" "}
-                <span className="text-faint">{ago(Date.parse(v.last.time))}</span>
-              </Row>
-            )}
+            <Row label="Would buy" title="What a DeFi quote now would ask for: enough to bring the position back to the target, at the reference price">
+              {v.plan ? (
+                <>
+                  {fmtQty(v.plan.qty, 6)} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </Row>
+            <Row
+              label="Last quote"
+              title={v.last ? `${ago(Date.parse(v.last.time))}, at ${new Date(v.last.time).toLocaleTimeString()}: ${v.last.decision}` : "No DeFi quote asked for yet"}
+            >
+              {v.last ? (
+                <>
+                  {Number(v.last.price) > 0 ? fmtPrice(Number(v.last.price), digits) : <span className="text-faint">failed</span>}{" "}
+                  {v.last.edgeBps !== null && (
+                    <>
+                      {bps(v.last.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </Row>
           </dl>
           {v.current ? (
-            <TopUpLine t={v.current} base={base} />
+            <div className="mt-0.5">
+              <TopUpLine t={v.current} base={base} digits={digits} compact />
+            </div>
           ) : (
-            <div className={cx("text-[11px]", ready ? "text-buy" : "text-faint")}>{ready ? "asking for a DeFi quote" : v.blocker}</div>
+            <div className={cx("mt-0.5 truncate text-[11px]", ready ? "text-buy" : "text-faint")} title={v.last?.decision}>
+              {ready ? "asking for a DeFi quote" : v.blocker}
+            </div>
           )}
-          {v.last && !v.last.bought && !v.current && <div className="text-[11px] text-faint">last: {v.last.decision}</div>}
         </div>
       )}
     </Card>
@@ -2505,6 +2533,7 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
 
 function TopUpHistoryCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const st = s.stats;
+  const digits = priceDigits(s);
   return (
     <Card
       title="Top-ups"
@@ -2519,9 +2548,9 @@ function TopUpHistoryCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
         <div className="text-faint">none yet</div>
       ) : (
         <div className="space-y-1.5">
-          {v.current && <TopUpLine t={v.current} base={s.market.baseSymbol} />}
+          {v.current && <TopUpLine t={v.current} base={s.market.baseSymbol} digits={digits} />}
           {v.history.map((t) => (
-            <TopUpLine key={t.orderId + t.startedAt} t={t} base={s.market.baseSymbol} />
+            <TopUpLine key={t.orderId + t.startedAt} t={t} base={s.market.baseSymbol} digits={digits} />
           ))}
         </div>
       )}
@@ -2529,34 +2558,36 @@ function TopUpHistoryCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   );
 }
 
-function TopUpLine({ t, base }: { t: QuoterTopUp; base: string }) {
+// One top-up in two short lines that fit the card: what it bought and when, then its edge, fee and
+// transaction (or, for a failed one, why). The full sentence is in the tooltip. compact: the first
+// line only, for the top-up card's status line.
+function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string; digits: number; compact?: boolean }) {
   const tone = t.stage === "done" ? "text-buy" : t.stage === "failed" ? "text-sell" : "text-accent";
+  const fee = t.fee !== undefined && Number(t.fee) > 0 ? Number(t.fee) : null;
   return (
-    <div className="num text-xs" title={t.result}>
+    <div className="num min-w-0 text-xs" title={t.result}>
       <div className="flex items-baseline gap-2 whitespace-nowrap">
         <span className={tone}>{t.stage}</span>
-        <span>
-          {fmtQty(t.qty)} {base} @ {fmtPrice(t.price)}
-        </span>
-        {t.fee !== undefined && Number(t.fee) > 0 && (
-          <span className="text-faint" title="The DeFi venue's fee, in the quote currency: on the trade and in the book's fees">
-            fee {Number(t.fee).toFixed(2)}
-          </span>
-        )}
-        <span className="text-faint" title="Under the CeFi best ask, the fee included">
-          {t.edgeBps.toFixed(0)} bps under ask
+        <span className="min-w-0 truncate">
+          {fmtQty(t.qty, 6)} {base} <span className="text-faint">@</span> {fmtPrice(Number(t.price), digits)}
         </span>
         <span className="ml-auto text-faint">{ago(Date.parse(t.doneAt ?? t.startedAt))}</span>
       </div>
-      {(t.result || t.explorerUrl) && (
-        <div className="truncate text-[11px] text-faint">
-          {t.explorerUrl ? (
-            <a href={t.explorerUrl} target="_blank" rel="noreferrer" className="text-info hover:underline">
+      {!compact && (
+        <div className="flex items-baseline gap-2 truncate text-[11px] text-faint">
+          {t.stage === "failed" && t.result ? (
+            <span className="truncate text-sell">{t.result}</span>
+          ) : (
+            <>
+              <span title="Under the CeFi best ask, the fee included">{t.edgeBps.toFixed(0)} bps under ask</span>
+              {fee !== null && <span title="The DeFi venue's fee, in the quote currency: on the trade and in the book's fees">· fee {fmtUsd(fee)}</span>}
+            </>
+          )}
+          {t.explorerUrl && (
+            <a href={t.explorerUrl} target="_blank" rel="noreferrer" className="ml-auto shrink-0 text-info hover:underline">
               transaction
             </a>
-          ) : null}
-          {t.explorerUrl && t.result ? " · " : ""}
-          {t.result}
+          )}
         </div>
       )}
     </div>
