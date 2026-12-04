@@ -57,6 +57,10 @@ type Trade struct {
 	// Unpriced: filled while the book had no reference price (just after a start, or with the
 	// sources down). Like a recovered fill, it's counted but left out of the averages.
 	Unpriced bool `json:"unpriced,omitempty"`
+	// Benchmark is what RefMid and EdgeBps measure against when it isn't the reference mid:
+	// "cefi ask" for a DeFi top-up, an inventory buy whose point is to beat buying on the CeFi
+	// book. Such a trade gets no mark-outs and stays out of the edge and mark-out averages.
+	Benchmark string `json:"benchmark,omitempty"`
 	// OrderID is the exchange's id for the order that filled; the fee is found by it. Empty for a
 	// fill the quoter couldn't tie to an exchange order, which then never gets a fee.
 	OrderID string `json:"orderId,omitempty"`
@@ -138,6 +142,31 @@ func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
 		j.trades = j.trades[len(j.trades)-journalSize:]
 	}
 	j.pending[m.Symbol] = append(j.pending[m.Symbol], t)
+}
+
+// BenchmarkCefiAsk marks a DeFi top-up measured against the CeFi best ask it was bought under.
+const BenchmarkCefiAsk = "cefi ask"
+
+// AddTopUp records a DeFi top-up, measured against the CeFi best ask when it was bought: its edge
+// is what it saved over buying on the CeFi book, before its fee. A top-up isn't a trading
+// decision to mark out, so it gets no mark-outs and stays out of the averages.
+func (j *Journal) AddTopUp(m Market, f Fill, cefiAsk decimal.Decimal) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.nextID++
+	t := &Trade{
+		ID: j.nextID, Time: f.Time, Symbol: m.Symbol, Quote: m.QuoteSymbol, Side: f.Side, Kind: fillKind(f), Level: f.Level,
+		Qty: f.Qty, Price: f.Price, Notional: f.Qty.Mul(f.Price), RefMid: cefiAsk, EdgeBps: favor(f.Side, f.Price, cefiAsk),
+		Markouts: make([]*float64, len(MarkoutHorizons)), OrderID: f.OrderID, Benchmark: BenchmarkCefiAsk,
+	}
+	if t.Time.IsZero() {
+		t.Time = time.Now()
+	}
+	t.knownFee(f)
+	j.trades = append(j.trades, t)
+	if len(j.trades) > journalSize {
+		j.trades = j.trades[len(j.trades)-journalSize:]
+	}
 }
 
 // AddRecovered records a fill found after a restart: no fair value at the time, no mark-outs.
@@ -248,7 +277,7 @@ func (j *Journal) Restore(s JournalState, now time.Time) {
 		}
 		t.resumed = now
 		j.trades = append(j.trades, &t)
-		if t.Recovered || t.Unpriced {
+		if t.Recovered || t.Unpriced || t.Benchmark != "" {
 			continue
 		}
 		for k, h := range MarkoutHorizons {
@@ -312,6 +341,9 @@ type TradeSummary struct {
 	// NetRetention is Retention after fees: mark-out less the fee, over edge at fill. It counts
 	// only trades whose fee is in.
 	NetRetention []*float64 `json:"netRetention"`
+	// TopUpSavings is what DeFi top-ups saved over buying at the CeFi best ask, after their fee,
+	// in quote currency; nil with no top-ups. They're left out of every edge and mark-out figure.
+	TopUpSavings *float64 `json:"topUpSavings,omitempty"`
 	// NetEdgeBps and NetEdgePnl are edge at fill less the fee, over the trades that have both: a
 	// fill still waiting for its fee, or one with no fair value, is left out of both sides.
 	NetEdgeBps *float64   `json:"netEdgeBps"`
@@ -378,7 +410,19 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 		} else if t.OrderID != "" && time.Since(t.Time) <= feeWait {
 			s.FeesPending++
 		}
-		if t.Recovered || t.Unpriced {
+		if t.Benchmark == BenchmarkCefiAsk {
+			saved := t.RefMid.Sub(t.Price).Mul(t.Qty)
+			if t.Fee != nil {
+				saved = saved.Sub(*t.Fee)
+			}
+			v := saved.InexactFloat64()
+			if s.TopUpSavings != nil {
+				v += *s.TopUpSavings
+			}
+			s.TopUpSavings = &v
+			continue // measured against the CeFi ask, not fair value: not part of the edge
+		}
+		if t.Recovered || t.Unpriced || t.Benchmark != "" {
 			continue // no fair value to measure it against
 		}
 		notional := t.Notional.InexactFloat64()

@@ -2577,6 +2577,8 @@ interface TradeRow {
   price: number;
   notional: number;
   fair: number | null; // null: no reference price at the fill (just after a start, or filled while down)
+  // Set for a DeFi top-up: fair is the CeFi best ask it was bought under, and it has no mark-outs.
+  benchmark?: string;
   // Edge and mark-outs in the unit the switch shows: bps, or dollars of this trade's notional.
   edge: number | null;
   // The fee in the same unit, as a cost (positive); null while it isn't known yet. pending: the
@@ -2822,6 +2824,22 @@ function SummaryTable({
           return v === null ? <span className="text-faint">—</span> : signedUsd(v);
         },
       }),
+      summaryHelper.accessor((b) => b.topUpSavings ?? null, {
+        id: "topUpSaved",
+        header: "Top-up saved",
+        size: 108,
+        sortingFn: nullsLast("topUpSaved"),
+        meta: {
+          label: "Top-up saved",
+          align: "right",
+          title: "What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in dollars. Top-ups are left out of every edge and mark-out figure here",
+          filter: { kind: "range", unit: "$" },
+        } satisfies ColMeta,
+        cell: (c) => {
+          const v = c.getValue();
+          return v === null ? <span className="text-faint">—</span> : signedUsd(v);
+        },
+      }),
     ],
     [hz, lastH, onOpen, units, usd],
   );
@@ -2897,6 +2915,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
       trades.map((t) => {
         const last = t.markouts[t.markouts.length - 1];
         const priced = !t.recovered && !t.unpriced;
+        const vsAsk = !!t.benchmark;
         const notional = Number(t.notional);
         const shown = (v: number | null | undefined) => (v === null || v === undefined ? null : usd ? (v / 10_000) * notional : v);
         const fee = t.fee === null || t.fee === undefined ? null : usd ? Number(t.fee) : (t.feeBps ?? null);
@@ -2912,17 +2931,18 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           price: Number(t.price),
           notional,
           fair: priced ? Number(t.refMid) : null,
+          benchmark: t.benchmark,
           edge,
           fee,
           // The quoter reads fees for an hour after each fill; an older quoter never does.
           feePending: fee === null && !!t.orderId && Date.now() - Date.parse(t.time) < 3_600_000,
           liquidity: t.liquidity,
           net: edge !== null && fee !== null ? edge - fee : null,
-          markouts: t.markouts.map(shown),
+          markouts: vsAsk ? t.markouts.map(() => null) : t.markouts.map(shown),
           // Not over an edge under 1 bps: -8 over +0.2 reads as -4000%, which says nothing.
-          kept: priced && last !== null && last !== undefined && t.edgeBps >= 1 ? last / t.edgeBps : null,
+          kept: priced && !vsAsk && last !== null && last !== undefined && t.edgeBps >= 1 ? last / t.edgeBps : null,
           netKept:
-            priced && last !== null && last !== undefined && t.edgeBps >= 1 && t.feeBps !== null && t.feeBps !== undefined
+            priced && !vsAsk && last !== null && last !== undefined && t.edgeBps >= 1 && t.feeBps !== null && t.feeBps !== undefined
               ? (last - t.feeBps) / t.edgeBps
               : null,
         };
@@ -2997,9 +3017,21 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         header: "Fair",
         size: 96,
         sortingFn: nullsLast("fair"),
-        meta: { label: "Fair", align: "right", title: "The reference mid at the fill", filter: { kind: "range" } } satisfies ColMeta,
+        meta: {
+          label: "Fair",
+          align: "right",
+          title: "The reference mid at the fill; for a DeFi top-up, the CeFi best ask it was bought under",
+          filter: { kind: "range" },
+        } satisfies ColMeta,
         cell: (c) => {
           const v = c.getValue();
+          if (v !== null && c.row.original.benchmark)
+            return (
+              <span className="text-faint" title="The CeFi best ask this DeFi top-up was bought under: its edge is what it saved over buying there">
+                <span className="mr-1 text-[10px] tracking-wider uppercase">ask</span>
+                {fmtPrice(v)}
+              </span>
+            );
           return <span className="text-faint">{v === null ? "—" : fmtPrice(v)}</span>;
         },
       }),
@@ -3011,10 +3043,17 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         meta: {
           label: "Edge",
           align: "right",
-          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages`,
+          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages. A DeFi top-up's is under the CeFi ask instead, and it's left out too`,
           filter: { kind: "range", unit: usd ? "$" : undefined },
         } satisfies ColMeta,
-        cell: (c) => money(c.getValue(), units),
+        cell: (c) =>
+          c.row.original.benchmark ? (
+            <span title="Under the CeFi best ask, before the DeFi fee: what this top-up saved over buying on the CeFi book. Left out of the edge averages">
+              {money(c.getValue(), units)}
+            </span>
+          ) : (
+            money(c.getValue(), units)
+          ),
       }),
       tradeHelper.accessor((t) => feeAsPnl(t.fee), {
         id: "fee",
@@ -3063,6 +3102,12 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           } satisfies ColMeta,
           cell: (c) => {
             const v = c.getValue();
+            if (c.row.original.benchmark)
+              return (
+                <span className="text-faint" title="A DeFi top-up refills inventory rather than taking a view, so it isn't marked out">
+                  —
+                </span>
+              );
             return v === null ? (
               <span className="text-faint" title={`due ${h}s after the fill`}>
                 …

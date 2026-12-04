@@ -493,12 +493,8 @@ func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	e.pos.apply(Buy, f.Qty, f.Price)
 	e.pos.fees = e.pos.fees.Add(fee)
 	e.stats.Fills++
-	switch {
-	case e.journal == nil:
-	case e.ref != nil && e.ref.Mid.IsPositive():
-		e.journal.Add(e.market, f, e.ref.Mid)
-	default:
-		e.journal.AddUnpriced(e.market, f)
+	if e.journal != nil {
+		e.journal.AddTopUp(e.market, f, cur.CefiAsk)
 	}
 	e.topUp.releaseAt = time.Now()
 	e.ledger.MarkDirty()

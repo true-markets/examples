@@ -553,12 +553,15 @@ export interface QuoterTrade {
   markouts: (number | null)[];
   recovered?: boolean; // filled while the quoter was down: no fair value, left out of the averages
   unpriced?: boolean; // filled while the book had no reference price: the same
+  // "cefi ask" for a DeFi top-up: refMid and edgeBps are against the CeFi best ask it was bought
+  // under, it has no mark-outs, and it's left out of the edge and mark-out averages.
+  benchmark?: "cefi ask";
   // The fee charged, in quote currency, and its rate: null until the quoter reads it from the
   // account's fills (a few seconds after the fill). Older quoters don't send them.
   orderId?: string; // the exchange's id for the order that filled
   fee?: string | null;
   feeBps?: number | null;
-  liquidity?: "MAKER" | "TAKER" | "SETTER";
+  liquidity?: "MAKER" | "TAKER" | "SETTER" | "DEFI";
 }
 
 export interface QuoterTradeSummary {
@@ -579,6 +582,9 @@ export interface QuoterTradeSummary {
   netEdgePnl?: number | null;
   marked: number[];
   markedPnl: (number | null)[];
+  // What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in quote currency;
+  // missing with no top-ups, and from older quoters.
+  topUpSavings?: number;
   byKind: Record<string, number>;
   horizonsSecs: number[];
 }

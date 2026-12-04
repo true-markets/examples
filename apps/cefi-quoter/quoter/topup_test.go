@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -354,5 +355,25 @@ func TestTopUpRecordsTheDefiFee(t *testing.T) {
 	}
 	if h := e.Status().TopUp.History[0]; !h.Fee.Equal(d("1")) {
 		t.Fatalf("history %+v", h)
+	}
+	// It's measured against the CeFi ask it was bought under (51000), not the reference mid, and
+	// gets no mark-outs.
+	if tr.Benchmark != BenchmarkCefiAsk || !tr.RefMid.Equal(d("51000")) || tr.EdgeBps < 190 || tr.EdgeBps > 200 {
+		t.Fatalf("benchmark %q at %s, edge %.1f", tr.Benchmark, tr.RefMid, tr.EdgeBps)
+	}
+	// The summary's edge leaves it out; its savings over the CeFi ask, after the fee, are apart.
+	r := desk.Trades(0)
+	var edgePnl float64
+	for _, x := range r.Trades {
+		if x.Benchmark == "" && !x.Recovered && !x.Unpriced {
+			edgePnl += x.EdgeBps / 10_000 * x.Notional.InexactFloat64()
+		}
+	}
+	if got := r.Total.EdgePnl; (got == nil) != (edgePnl == 0) || (got != nil && math.Abs(*got-edgePnl) > 1e-9) {
+		t.Fatalf("edge PnL %v, want %v without the top-up", got, edgePnl)
+	}
+	want := d("51000").Sub(tr.Price).Mul(tr.Qty).Sub(d("1")).InexactFloat64()
+	if got := r.Total.TopUpSavings; got == nil || math.Abs(*got-want) > 1e-6 {
+		t.Fatalf("top-up savings %v, want %v", got, want)
 	}
 }
