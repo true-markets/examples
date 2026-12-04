@@ -523,7 +523,8 @@ function DeskBar({
       <div className="ml-auto flex items-center gap-3 max-md:ml-0 max-md:basis-full max-md:flex-wrap max-md:border-t max-md:border-line max-md:pt-2">
         {/* On a phone the label shares the first line with the buttons, and the figures wrap below. */}
         {showsRateLimit(d) ? <span className={cx(barLabel, "mr-auto md:hidden")}>Rate limit</span> : <span className="mr-auto md:hidden" />}
-        <span className="num text-xs max-md:order-last max-md:basis-full">
+        {/* Side by side on one line, before the buttons; stacked on a phone. */}
+        <span className="num flex items-baseline gap-x-4 text-xs max-md:order-last max-md:basis-full max-md:flex-col max-md:gap-y-1">
           <RateLimitItem d={d} />
           <DefiQuotesItem d={d} />
         </span>
