@@ -77,11 +77,11 @@ function Fills({ symbol }: { symbol?: string }) {
           cell: (c) => <span className="num text-muted">{time(c.row.original.timestampNs)}</span>,
         }),
         fcol.accessor("symbol", { id: "symbol", header: "Symbol", size: 116, meta: fm({ label: "Symbol", filter: { kind: "multi" } }) }),
-        fcol.accessor("side", { id: "side", header: "Side", size: 64, meta: fm({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
+        fcol.accessor("side", { id: "side", header: "Side", size: 52, meta: fm({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
         fcol.accessor("priceN", {
           id: "price",
           header: "Price",
-          size: 88,
+          size: 76,
           meta: fm({ label: "Price", align: "right", filter: { kind: "range", field: "priceN", unit: "$" } }),
           cell: (c) => <span className="num">{price(c.row.original.price)}</span>,
         }),
@@ -95,7 +95,7 @@ function Fills({ symbol }: { symbol?: string }) {
         fcol.accessor("notionalN", {
           id: "notional",
           header: "Notional",
-          size: 92,
+          size: 80,
           meta: fm({ label: "Notional", align: "right", filter: { kind: "range", field: "notionalN", unit: "$" } }),
           cell: (c) => <span className="num text-muted">{usd(c.getValue() as number)}</span>,
         }),

@@ -123,7 +123,7 @@ export function DataTable<T>(p: DataTableProps<T>) {
       p.columns.map((c) => {
         const meta = metaOf(c);
         // Sized to the header as shown ("Liq"), not the longer menu label ("Liquidity").
-        const floor = meta.fixed ? 0 : headerWidth(typeof c.header === "string" ? c.header : meta.label, !!meta.filter);
+        const floor = meta.fixed ? 0 : headerWidth(typeof c.header === "string" ? c.header : meta.label);
         return {
           ...c,
           size: Math.max(c.size ?? 110, floor),
@@ -343,7 +343,10 @@ export function DataTable<T>(p: DataTableProps<T>) {
                             aria-label={`Filter ${meta.label}`}
                             title={`Filter ${meta.label}`}
                             onClick={(e) => setOpenFilter(openFilter?.id === h.column.id ? undefined : { id: h.column.id, anchor: e.currentTarget })}
-                            className={cx("shrink-0 rounded p-0.5", filtered ? "text-info" : "text-faint opacity-0 group-hover:opacity-100 hover:text-ink focus:opacity-100")}
+                            className={cx(
+                              "absolute top-1/2 shrink-0 -translate-y-1/2 rounded bg-panel p-0.5",
+                              meta.align === "right" ? "left-1" : "right-2",
+                              filtered ? "text-info" : "text-faint opacity-0 group-hover:opacity-100 hover:text-ink focus:opacity-100")}
                           >
                             <Filter size={11} fill={filtered ? "currentColor" : "none"} />
                           </button>
@@ -495,9 +498,10 @@ export function DataTable<T>(p: DataTableProps<T>) {
 }
 
 // Room a header needs: its label in the 10px uppercase, letter-spaced header type (about 7.3px a
-// character), the cell padding, the sort arrow, and the filter button if the column has one.
-function headerWidth(text: string, filterable: boolean): number {
-  return Math.ceil(text.length * 7.3 + 16 + 14 + (filterable ? 18 : 0));
+// character), the cell padding and the sort arrow. The filter button floats over the header's spare
+// side rather than taking a slot of its own, so a column can be dragged down to fit its values.
+function headerWidth(text: string): number {
+  return Math.ceil(text.length * 7.3 + 16 + 14);
 }
 
 // A row that flashes when its key changes. The animation starts from an effect rather than by
