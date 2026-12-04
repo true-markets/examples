@@ -20,8 +20,8 @@ const RULE =
   "Skew shows which way the mid is shaded and how much of its cap is used. Take shows each side's edge against what a take needs: sell hits the bid, buy lifts the ask.";
 
 const SKEW_TITLE =
-  "How far the mid is shaded to get the position back toward flat, against the cap (the Inventory skew parameter): to the left while it's shaded down (long, leaning to sell), " +
-  "to the right while shaded up (short, leaning to buy)";
+  "How far the mid is shaded to get the position back toward flat, against the cap (the Inventory skew parameter): red to the left while it's shaded down (long, leaning to sell), " +
+  "green to the right while shaded up (short, leaning to buy)";
 
 const TAKE_TITLE =
   "How close each side is to a take: its edge over the skewed mid, after the fee, against what a take needs. Sell hits the best bid on the left; buy lifts the best ask on the right. " +
@@ -366,13 +366,18 @@ function skewTitle(r: QuotingRow) {
 function SkewBar({ r }: { r: QuotingRow }) {
   // Positive skew lowers the mid, so it draws to the left.
   const l = -(r.skewLean ?? 0);
-  return <Halves left={l < 0 ? -l : 0} right={l > 0 ? l : 0} leftClass="bg-accent" rightClass="bg-accent" />;
+  // Coloured like the take bar beside it: red while leaning to sell (long), green while leaning to buy (short).
+  return <Halves left={l < 0 ? -l : 0} right={l > 0 ? l : 0} leftClass="bg-sell" rightClass="bg-buy" />;
 }
 
 function SkewText({ r }: { r: QuotingRow }) {
   const none = Math.abs(r.skewBps) < 0.05;
   const text = none ? "none" : `${r.skewBps > 0 ? "↓" : "↑"} ${Math.abs(r.skewBps).toFixed(1)} bps`;
-  return <span className={cx("num w-16 shrink-0 justify-self-end text-right text-[11px] whitespace-nowrap", none ? "text-faint" : "text-muted")}>{text}</span>;
+  return (
+    <span className={cx("num w-16 shrink-0 justify-self-end text-right text-[11px] whitespace-nowrap", none ? "text-faint" : r.skewBps > 0 ? "text-sell" : "text-buy")}>
+      {text}
+    </span>
+  );
 }
 
 // How close each side is to a take: sell on the left, buy on the right.
