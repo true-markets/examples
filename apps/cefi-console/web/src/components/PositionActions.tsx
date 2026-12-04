@@ -48,7 +48,7 @@ function resetChoices(s: QuoterStatus): ResetChoice[] {
   ];
 }
 
-// One menu, so the card's header has room: add fills placed by hand, or reset some or all of the counts.
+// One menu on the book's header bar: add fills placed by hand, or reset some or all of the counts.
 export function PositionMenu({ s }: { s: QuoterStatus }) {
   const reset = useResetQuoterPosition();
   const [anchor, setAnchor] = useState<HTMLElement>();
@@ -63,7 +63,7 @@ export function PositionMenu({ s }: { s: QuoterStatus }) {
         onClick={(e) => setAnchor(anchor ? undefined : e.currentTarget)}
         title="Add fills you placed by hand to this book's position, or start some or all of its counts from zero"
       >
-        Adjust <ChevronDown size={11} />
+        Adjust position <ChevronDown size={11} />
       </Button>
       {anchor && (
         <Popover anchor={anchor} onClose={() => setAnchor(undefined)} width={300}>

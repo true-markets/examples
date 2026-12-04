@@ -1003,6 +1003,7 @@ function ControlBar({ s, live }: { s: QuoterStatus; live: boolean }) {
       <span className="text-sm font-semibold">{symbol}</span>
       <span className="text-[11px] text-muted">reference {describeBlend(s.market.blend, s.market.reference)}</span>
       <div className="ml-auto flex items-center gap-2">
+        <PositionMenu s={s} />
         {!s.enabled && s.orders.length === 0 && (
           <Button tone="ghost" size="xs" disabled={remove.isPending} onClick={() => remove.mutate(symbol)} title="Stop managing this book">
             <Trash2 size={12} /> Remove
@@ -1197,7 +1198,6 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           >
             since {sinceDay}
           </span>
-          <PositionMenu s={s} />
         </span>
       }
     >
