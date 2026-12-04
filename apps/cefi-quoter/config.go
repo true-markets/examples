@@ -44,6 +44,9 @@ type Config struct {
 	// Paper mode's starting balances, by asset. Every asset other than USDC is listed as a
 	// book against USDC.
 	PaperBalances map[string]decimal.Decimal
+	// PaperMakerFeeBps and PaperTakerFeeBps are what the paper exchange charges on each fill.
+	PaperMakerFeeBps decimal.Decimal
+	PaperTakerFeeBps decimal.Decimal
 	// PaperDefiGapBps is where paper DeFi prices sit against the reference: -150 is 1.5% cheaper.
 	PaperDefiGapBps float64
 }
@@ -136,7 +139,10 @@ func loadConfig() (Config, error) {
 			TakeEdgeBps:         getFloat("TAKE_EDGE_BPS", 25),
 			TakeFlattenFloorBps: getFloat("TAKE_FLATTEN_FLOOR_BPS", 2),
 			TakeCoolDownMs:      getInt("TAKE_COOL_DOWN_MS", 3000),
+			OverrideFees:        getBool("OVERRIDE_FEES", false),
+			MakerFeeBps:         getFloat("MAKER_FEE_BPS", 0),
 			TakerFeeBps:         getFloat("TAKER_FEE_BPS", 0),
+			SetterFeeBps:        getFloat("SETTER_FEE_BPS", 0),
 			TopUp:               getBool("TOPUP", false),
 			TopUpTriggerPct:     getFloat("TOPUP_TRIGGER_PCT", 80),
 			TopUpTargetPct:      getFloat("TOPUP_TARGET_PCT", 30),
@@ -177,6 +183,17 @@ func loadConfig() (Config, error) {
 		errs = append(errs, "PAPER_BALANCES needs a USDC balance: every paper book is priced in USDC")
 	}
 	c.PaperBalances = pb
+	for _, f := range []struct {
+		key, def string
+		to       *decimal.Decimal
+	}{{"PAPER_MAKER_FEE_BPS", "0", &c.PaperMakerFeeBps}, {"PAPER_TAKER_FEE_BPS", "0", &c.PaperTakerFeeBps}} {
+		v, err := decimal.NewFromString(get(f.key, f.def))
+		if err != nil || v.IsNegative() {
+			errs = append(errs, f.key+" must be a number of bps, 0 or more")
+			continue
+		}
+		*f.to = v
+	}
 	// One state file per environment, so switching TM_ENV (or paper and live) never mixes them.
 	stateEnv := c.Environment
 	if c.Mode == "paper" {

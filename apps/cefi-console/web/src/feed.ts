@@ -139,6 +139,7 @@ class FeedClient {
       this.retryDelay = SETTLE_MS;
       this.confirmed.clear();
       store.setConn({ socket: "open", message: undefined, lastMessageAt: Date.now() });
+      store.beginDropcopySnapshot();
       this.sendAllWanted();
       if (this.everOpened) {
         store.setConn({ reconnects: store.conn.reconnects + 1 });

@@ -106,13 +106,18 @@ function Fills({ symbol }: { symbol?: string }) {
           meta: fm({ label: "Liquidity", filter: { kind: "multi", field: "liquidity" } }),
           cell: (c) => <span className="text-muted">{c.row.original.liquidity ?? "—"}</span>,
         }),
-        fcol.accessor("feeBpsN", {
+        // Signed as it counts toward PnL, like the quoter's trades: −2.0 paid, +1.0 a rebate.
+        fcol.accessor("feePnlBpsN", {
           id: "feeBps",
           header: "Fee bps",
           size: 72,
           sortUndefined: "last",
-          meta: fm({ label: "Fee bps", align: "right", filter: { kind: "range", field: "feeBpsN" } }),
-          cell: (c) => <span className="num text-muted">{c.row.original.feeBps ?? "—"}</span>,
+          meta: fm({ label: "Fee bps", align: "right", title: "Negative is what the exchange charged, positive a rebate", filter: { kind: "range", field: "feePnlBpsN" } }),
+          cell: (c) => {
+            const v = c.row.original.feePnlBpsN;
+            if (v === null) return <span className="text-faint">—</span>;
+            return <span className={cx("num", v < 0 ? "text-sell" : v > 0 ? "text-buy" : "text-muted")}>{(v > 0 ? "+" : "") + v.toFixed(1)}</span>;
+          },
         }),
         fcol.accessor("orderId", {
           id: "orderId",

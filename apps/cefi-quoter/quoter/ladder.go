@@ -13,6 +13,17 @@ type Target struct {
 	Level int             `json:"level"`
 	Price decimal.Decimal `json:"price"`
 	Qty   decimal.Decimal `json:"qty"`
+	// Setter: at this price the order would set the best bid or ask (strictly better than every
+	// other order on its side), so a fill is charged the setter fee. Only the first level is checked.
+	Setter bool `json:"setter,omitempty"`
+}
+
+// OtherBest is the best price other people show on one side of the exchange's book, our own
+// orders left out. Known is false when it can't be told (our own order is the best price and the
+// full book isn't in). Price is nil when the side has no other orders.
+type OtherBest struct {
+	Price *decimal.Decimal
+	Known bool
 }
 
 // LadderInput is everything the ladder depends on for one cycle.
@@ -22,6 +33,9 @@ type LadderInput struct {
 	Position    decimal.Decimal // base bought minus base sold since start
 	BudgetQuote decimal.Decimal // quote the bids may hold in total
 	BudgetBase  decimal.Decimal // base the asks may hold in total
+	Fees        FeeRates        // what a fill pays: see fees.go
+	OtherBid    OtherBest       // the best bid and ask without ours, for the setter check
+	OtherAsk    OtherBest
 }
 
 // Ladder is the target book for one cycle.
@@ -38,9 +52,11 @@ var tenK = decimal.NewFromInt(10_000)
 //
 //  1. Skew: when we hold inventory, shift the mid toward getting flat. Long means a lower mid,
 //     so our asks get hit more readily and our bids less. Scaled by position / maxPosition (the max position change).
-//  2. Levels: level i sits spreadBps × levelSpreadMult^i from the mid, sized
-//     quoteSize × levelSizeMult^i.
-//  3. Caps, inside out, so the inner levels get funded first: stop a side when its position
+//  2. Levels: level i sits spreadBps × levelSpreadMult^i plus the maker fee from the mid, sized
+//     quoteSize × levelSizeMult^i. Spread is the edge after the fee.
+//  3. Setter: when a setter fill pays less than a maker fill (a setter rebate), the first level
+//     may move in by up to the difference to set the best price. See setterPrice.
+//  4. Caps, inside out, so the inner levels get funded first: stop a side when its position
 //     limit or its budget runs out.
 func BuildLadder(in LadderInput) Ladder {
 	p := in.Params
@@ -64,12 +80,12 @@ func BuildLadder(in LadderInput) Ladder {
 		buyRoom, sellRoom = &b, &s
 	}
 
-	out.Bids = buildSide(Buy, out.Mid, p, buyRoom, in.BudgetQuote)
-	out.Asks = buildSide(Sell, out.Mid, p, sellRoom, in.BudgetBase)
+	out.Bids = buildSide(Buy, out.Mid, p, in.Fees, in.OtherBid, buyRoom, in.BudgetQuote)
+	out.Asks = buildSide(Sell, out.Mid, p, in.Fees, in.OtherAsk, sellRoom, in.BudgetBase)
 	return out
 }
 
-func buildSide(side Side, mid decimal.Decimal, p Params, room *decimal.Decimal, budget decimal.Decimal) []Target {
+func buildSide(side Side, mid decimal.Decimal, p Params, fees FeeRates, other OtherBest, room *decimal.Decimal, budget decimal.Decimal) []Target {
 	var out []Target
 	usedSize := decimal.Zero  // toward the position limit
 	usedFunds := decimal.Zero // toward the budget, in the budget's asset
@@ -80,10 +96,10 @@ func buildSide(side Side, mid decimal.Decimal, p Params, room *decimal.Decimal, 
 		format = FormatAsk
 	}
 	for level := 0; level < p.Levels; level++ {
-		offset := decimal.NewFromFloat(spread).Div(tenK)
-		raw := mid.Mul(one.Sub(offset))
-		if side == Sell {
-			raw = mid.Mul(one.Add(offset))
+		raw := priceAt(side, mid, spread+fees.MakerBps)
+		setter := false
+		if level == 0 {
+			raw, setter = setterPrice(side, mid, raw, spread, fees, other)
 		}
 		price, qty := format(raw, size)
 
@@ -112,11 +128,69 @@ func buildSide(side Side, mid decimal.Decimal, p Params, room *decimal.Decimal, 
 		if !qty.IsPositive() {
 			break
 		}
-		out = append(out, Target{Side: side, Level: level, Price: price, Qty: qty})
+		out = append(out, Target{Side: side, Level: level, Price: price, Qty: qty, Setter: setter})
 		usedSize = usedSize.Add(qty)
 		usedFunds = usedFunds.Add(cost)
 		spread *= p.LevelSpreadMult
 		size = size.Mul(decimal.NewFromFloat(p.LevelSizeMult))
 	}
 	return out
+}
+
+// priceAt is the price offsetBps from the mid on one side: below it for a bid, above for an ask.
+// A fee rebate bigger than the spread doesn't take a quote past the mid.
+func priceAt(side Side, mid decimal.Decimal, offsetBps float64) decimal.Decimal {
+	offset := decimal.NewFromFloat(math.Max(offsetBps, 0)).Div(tenK)
+	if side == Sell {
+		return mid.Mul(one.Add(offset))
+	}
+	return mid.Mul(one.Sub(offset))
+}
+
+// setterPrice decides the first level's price given the setter fee, and whether it would set the
+// best price there. normal is where it sits by the maker fee.
+//
+// A setter fill pays the setter fee instead of the maker fee, so when that's less (a rebate), the
+// level can sit closer to the mid by the difference and still make Spread after fees. It moves in
+// only as far as it needs to: one tick better than everyone else's best, and never past the
+// tighter price. If the normal price already sets the best, it stays there and the rebate is
+// extra edge. When setting costs more than the maker fee, a level that would set sits at Spread
+// plus the setter fee instead, so it still makes Spread after whichever fee it pays.
+func setterPrice(side Side, mid, normal decimal.Decimal, spread float64, fees FeeRates, other OtherBest) (decimal.Decimal, bool) {
+	if !other.Known {
+		return normal, false
+	}
+	better := func(a, b decimal.Decimal) bool { // a is a better price than b on this side
+		if side == Sell {
+			return a.LessThan(b)
+		}
+		return a.GreaterThan(b)
+	}
+	format := FormatBid
+	if side == Sell {
+		format = FormatAsk
+	}
+	normalPx, _ := format(normal, one)
+	if other.Price == nil || better(normalPx, *other.Price) {
+		// It sets the best price, so it fills at the setter rate: when that's dearer than the
+		// maker rate, sit far enough out to keep Spread after it.
+		if fees.SetterBps > fees.MakerBps {
+			wide, _ := format(priceAt(side, mid, spread+fees.SetterBps), one)
+			return wide, other.Price == nil || better(wide, *other.Price)
+		}
+		return normal, true
+	}
+	if fees.SetterBps >= fees.MakerBps {
+		return normal, false // no rebate to pay for moving in
+	}
+	tight, _ := format(priceAt(side, mid, spread+fees.SetterBps), one)
+	tick := IncrementsFor(*other.Price).Tick
+	step := other.Price.Add(tick)
+	if side == Sell {
+		step = other.Price.Sub(tick)
+	}
+	if !step.IsPositive() || better(step, tight) {
+		return normal, false // setting the best would cost more than the rebate makes up
+	}
+	return step, true
 }

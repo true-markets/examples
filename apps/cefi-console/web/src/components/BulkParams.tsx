@@ -1,9 +1,10 @@
 import { Columns3, RotateCcw } from "lucide-react";
 import { useState } from "react";
-import type { QuoterBookSummary, QuoterDeskStatus, QuoterParams, QuoterParamSpec } from "../../../shared/api.ts";
+import type { QuoterBookSummary, QuoterDeskStatus, QuoterExchangeFees, QuoterFeeRates, QuoterParams, QuoterParamSpec } from "../../../shared/api.ts";
 import { useAllQuoterParams, useBulkUpdateQuoterParams } from "../api.ts";
 import { applyOp, opAllowed, type BulkOp } from "../bulk-params.ts";
 import { quoteUnit } from "../format.ts";
+import { useShowHelp } from "./help.tsx";
 import { validate } from "./Quoter.tsx";
 import { Button, cx, Empty, Modal, Panel } from "./ui.tsx";
 
@@ -30,6 +31,9 @@ function saveCols(cols: string[]) {
   }
 }
 
+// The fee parameters and the exchange's rate each one stands in for.
+const FEE_RATE: Record<string, keyof QuoterFeeRates> = { makerFeeBps: "makerBps", takerFeeBps: "takerBps", setterFeeBps: "setterBps" };
+
 // The unit a book reads a parameter in: a size follows the book's sizeUnit.
 function unitFor(spec: QuoterParamSpec, b: QuoterBookSummary, params: QuoterParams | undefined): string {
   if (spec.unit === "size") return params?.sizeUnit === "quote" ? quoteUnit(b.market.quoteSymbol) : b.market.baseSymbol;
@@ -38,6 +42,7 @@ function unitFor(spec: QuoterParamSpec, b: QuoterBookSummary, params: QuoterPara
 }
 
 export function BulkParams({ d }: { d: QuoterDeskStatus }) {
+  const help = useShowHelp();
   const books = d.books;
   const results = useAllQuoterParams(
     books.map((b) => b.market.symbol),
@@ -109,6 +114,24 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
   const ticked = books.filter((b) => isOn(b.market.symbol));
   const allTicked = ticked.length === books.length;
 
+  // How a fee cell compares with the exchange's rate, and whether the book prices with it (only
+  // with Override fees on; otherwise the exchange's rate prices and the cell is a fallback).
+  const x = d.fees;
+  const feeCheck = (symbol: string, key: string) => {
+    const rate = FEE_RATE[key];
+    const raw = valueOf(symbol, key).trim();
+    if (!x || !rate || raw === "" || !Number.isFinite(Number(raw))) return undefined;
+    return { api: x[rate], match: Number(raw) === x[rate], inUse: valueOf(symbol, "overrideFees") === "true" };
+  };
+  const feeKeys = Object.keys(FEE_RATE).filter((k) => schema.some((s) => s.key === k));
+  const differing = x ? books.filter((b) => current[b.market.symbol] && feeKeys.some((k) => feeCheck(b.market.symbol, k)?.match === false)) : [];
+  const copyFees = () => {
+    if (!x) return;
+    for (const b of ticked) for (const k of feeKeys) setCell(b.market.symbol, k, String(x[FEE_RATE[k]!]));
+    const missing = feeKeys.filter((k) => !cols.includes(k));
+    if (missing.length) setCols([...cols, ...missing]);
+  };
+
   return (
     <Panel
       title="Parameters · all books"
@@ -151,6 +174,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
             </button>
           </div>
         )}
+        <FeeStrip x={x} err={d.feesError} differing={differing.map((b) => b.market.symbol)} canCopy={ticked.length > 0} onCopy={copyFees} />
         <div className="min-h-0 flex-1 overflow-auto">
           <table className="num w-max min-w-full border-separate border-spacing-0 text-xs">
             <thead className="sticky top-0 z-10 bg-panel text-[10px] font-semibold tracking-wider text-faint uppercase">
@@ -166,10 +190,16 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                 <th className="border-b border-line px-2 py-1.5 text-left">Book</th>
                 {shown.map((s) => {
                   const units = [...new Set(books.map((b) => unitFor(s, b, current[b.market.symbol])))].filter(Boolean);
+                  const rate = x && FEE_RATE[s.key];
                   return (
                     <th key={s.key} className="border-b border-line px-2 py-1.5 text-right whitespace-nowrap" title={s.help}>
                       {s.label}
                       {units.length > 0 && <span className="ml-1 font-normal tracking-normal normal-case">{units.length === 1 ? units[0] : "mixed"}</span>}
+                      {rate && (
+                        <span className="ml-1.5 font-normal tracking-normal text-buy normal-case" title="The exchange's rate for this account">
+                          API {x[rate]}
+                        </span>
+                      )}
                     </th>
                   );
                 })}
@@ -223,6 +253,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                       const changed = draft[sym]?.[s.key] !== undefined;
                       const err = errorOf(sym, s.key);
                       const unit = unitFor(s, b, current[sym]);
+                      const fee = loaded ? feeCheck(sym, s.key) : undefined;
                       return (
                         <td key={s.key} className="border-b border-line/60 px-2 py-1 text-right">
                           {!loaded ? (
@@ -236,17 +267,30 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                               className={cx(changed && "outline-2 outline-accent")}
                             />
                           ) : (
-                            <input
-                              value={valueOf(sym, s.key)}
-                              onChange={(e) => setCell(sym, s.key, e.target.value)}
-                              inputMode="decimal"
-                              aria-label={`${s.label} for ${sym}`}
-                              title={[changed ? `was ${curStr(sym, s.key)}` : "", unit, err ?? ""].filter(Boolean).join(" · ")}
-                              className={cx(
-                                "num h-6 w-20 rounded border bg-raised px-1.5 text-right text-xs outline-none focus:border-info",
-                                err ? "border-sell bg-sell-soft text-sell" : changed ? "border-accent bg-accent-soft text-accent" : "border-line",
+                            <>
+                              {fee && (
+                                <span
+                                  aria-hidden
+                                  className={cx(
+                                    "mr-1.5 inline-block size-1.5 rounded-full border align-middle",
+                                    fee.match ? "border-buy" : "border-sell",
+                                    fee.inUse && (fee.match ? "bg-buy" : "bg-sell"),
+                                  )}
+                                />
                               )}
-                            />
+                              <input
+                                value={valueOf(sym, s.key)}
+                                onChange={(e) => setCell(sym, s.key, e.target.value)}
+                                inputMode="decimal"
+                                aria-label={`${s.label} for ${sym}`}
+                                title={[changed ? `was ${curStr(sym, s.key)}` : "", unit, err ?? "", fee ? feeTitle(fee) : ""].filter(Boolean).join(" · ")}
+                                className={cx(
+                                  "num h-6 w-20 rounded border bg-raised px-1.5 text-right text-xs outline-none focus:border-info",
+                                  err ? "border-sell bg-sell-soft text-sell" : changed ? "border-accent bg-accent-soft text-accent" : "border-line",
+                                  !err && !changed && fee && (fee.match ? "text-buy" : "text-sell"),
+                                )}
+                              />
+                            </>
                           )}
                         </td>
                       );
@@ -257,17 +301,20 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
             </tbody>
           </table>
         </div>
-        <div className="flex shrink-0 items-center gap-2 border-t border-line px-3 py-1.5 text-[11px] text-muted">
-          {changes.length ? (
-            <span>
-              <span className="text-accent">{changes.length}</span> change{changes.length === 1 ? "" : "s"} across {changedBooks.length} book
-              {changedBooks.length === 1 ? "" : "s"}
-              {invalid.length > 0 && <span className="text-sell"> · {invalid.length} to fix</span>}
-            </span>
-          ) : (
-            <span>Edit a cell, or use the top row on the ticked books: = sets the value, + adds to each book's own, × scales it.</span>
-          )}
-        </div>
+        {/* With nothing changed it's only a hint, which goes with the Help switch. */}
+        {(changes.length > 0 || help) && (
+          <div className="flex shrink-0 items-center gap-2 border-t border-line px-3 py-1.5 text-[11px] text-muted">
+            {changes.length ? (
+              <span>
+                <span className="text-accent">{changes.length}</span> change{changes.length === 1 ? "" : "s"} across {changedBooks.length} book
+                {changedBooks.length === 1 ? "" : "s"}
+                {invalid.length > 0 && <span className="text-sell"> · {invalid.length} to fix</span>}
+              </span>
+            ) : (
+              <span>Edit a cell, or use the top row on the ticked books: = sets the value, + adds to each book's own, × scales it.</span>
+            )}
+          </div>
+        )}
       </div>
       {confirm && (
         <Modal
@@ -294,6 +341,70 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
         </Modal>
       )}
     </Panel>
+  );
+}
+
+function feeTitle(f: { api: number; match: boolean; inUse: boolean }): string {
+  const use = f.inUse
+    ? "this book prices with this value (Override fees is on)"
+    : "only a fallback: with Override fees off the book prices with the exchange's rate";
+  return `${f.match ? "matches" : "differs from"} the exchange's ${f.api} bps; ${use}`;
+}
+
+// The account's fee rates as the exchange returns them, above the grid: what the fee cells are
+// checked against, and a way to copy them into the ticked books.
+function FeeStrip({
+  x,
+  err,
+  differing,
+  canCopy,
+  onCopy,
+}: {
+  x: QuoterExchangeFees | undefined;
+  err: string | undefined;
+  differing: string[];
+  canCopy: boolean;
+  onCopy: () => void;
+}) {
+  const dot = (cls: string) => <span aria-hidden className={cx("mr-1 inline-block size-1.5 rounded-full border align-middle", cls)} />;
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-raised/40 px-3 py-1.5 text-[11px] text-muted">
+      <span className="font-semibold tracking-wider text-faint uppercase">Exchange fees</span>
+      {x ? (
+        <span className="num" title={`GET /v1/cefi/clients/fees, read ${new Date(x.readAt).toLocaleTimeString()}`}>
+          maker <span className="text-ink">{x.makerBps}</span> · taker <span className="text-ink">{x.takerBps}</span> · setter{" "}
+          <span className="text-ink">{x.setterBps}</span> bps
+          {x.setterFromMaker && <span className="text-faint"> (no setter rate: setters pay maker)</span>}
+          <span className="text-faint"> · read {new Date(x.readAt).toLocaleTimeString()}</span>
+        </span>
+      ) : (
+        <span className="text-faint">not read yet{err ? "" : " (this quoter may predate it)"}</span>
+      )}
+      {err && (
+        <span className="text-sell" title={err}>
+          last read failed: {err.length > 80 ? err.slice(0, 80) + "…" : err}
+        </span>
+      )}
+      {x && (
+        <>
+          <span className={differing.length ? "text-sell" : "text-buy"} title={differing.join(", ")}>
+            {differing.length ? `${differing.length} book${differing.length === 1 ? " differs" : "s differ"}` : "every book matches"}
+          </span>
+          <span className="text-faint">
+            {dot("border-buy bg-buy")}matches {dot("border-sell bg-sell")}differs · hollow: not in use (Override fees off)
+          </span>
+          <button
+            type="button"
+            disabled={!canCopy}
+            onClick={onCopy}
+            title="Set the ticked books' maker, taker and setter fees to the exchange's rates (Apply to send)"
+            className="ml-auto rounded border border-line px-1.5 text-muted hover:border-faint hover:text-ink disabled:opacity-40"
+          >
+            Copy to ticked books
+          </button>
+        </>
+      )}
+    </div>
   );
 }
 

@@ -48,6 +48,21 @@ func TestJournalMarkouts(t *testing.T) {
 	if len(j.pending["BTC-USDC"]) != 0 {
 		t.Fatal("fully marked trades should leave the pending list")
 	}
+	// Net kept waits for the fees, then takes them off the mark-out: the bid earned a 5 bps rebate
+	// and the ask paid 10, against 10 + 5 bps of edge, so (10+5 + 5-10) / 15 is about 2/3.
+	if s.NetRetention[1] != nil {
+		t.Fatalf("net retention %v before any fee is in", *s.NetRetention[1])
+	}
+	rebate, fee := -5.0, 10.0
+	j.trades[0].FeeBps, j.trades[1].FeeBps = &rebate, &fee
+	s = j.Report(0).Total
+	if r := s.NetRetention[1]; r == nil || *r < 0.66 || *r > 0.67 {
+		t.Fatalf("net retention %v, want about 0.667", r)
+	}
+	// Net edge is over the same trades: (10+5 + 5-10) / 2 = 5 bps.
+	if s.NetEdgeBps == nil || math.Abs(*s.NetEdgeBps-5) > 0.02 {
+		t.Fatalf("net edge %v, want about 5 bps", s.NetEdgeBps)
+	}
 }
 
 func TestTakeViewSaysWhatsInTheWay(t *testing.T) {

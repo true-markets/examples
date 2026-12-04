@@ -11,8 +11,10 @@ import {
   List,
   Play,
   Plus,
+  Radar,
   Receipt,
   RotateCcw,
+  Scale,
   SlidersHorizontal,
   Square,
   Trash2,
@@ -21,12 +23,21 @@ import {
 import { createContext, Fragment, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Panel as Pane } from "react-resizable-panels";
 import { Divider, pane, Split } from "./Layout.tsx";
+import { Help, ShowHelp } from "./help.tsx";
+import { OpenPnlView } from "./OpenPnl.tsx";
+import { QuotingView } from "./Quoting.tsx";
+import { InventoryBar } from "./InventoryBar.tsx";
+import { unwind } from "../open-pnl.ts";
 import { DrawerSetting, PhoneScreen, usePhone, usePhonePane } from "./Phone.tsx";
 import type {
   QuoterBookSummary,
+  QuoterExit,
   QuoterReject,
   QuoterDeskStatus,
   QuoterTakeSide,
+  QuoterEvent,
+  QuoterFees,
+  QuoterFeeRates,
   QuoterTopUp,
   QuoterTopUpView,
   QuoterTrade,
@@ -81,7 +92,7 @@ export function QuoterScreen() {
   const [help, setHelp] = useHelpSetting();
   const [units, setUnits] = useStoredChoice<Units>("cefi-console:quoter-units", "bps", ["bps", "usd"]);
   // At most one breakdown open at a time; it takes the screen below the bars in place of the books.
-  const [open, setOpen] = useStoredChoice<"none" | "edge" | "params">("cefi-console:quoter-breakdown", "none", ["none", "edge", "params"]);
+  const [open, setOpen] = useStoredChoice<"none" | "edge" | "params" | "pnl">("cefi-console:quoter-breakdown", "none", ["none", "edge", "params", "pnl"]);
   // On a phone, one pane at a time in place of the breakdowns.
   const phone = usePhone();
   const [phonePane, setPhonePane] = usePhonePane<QuoterPane>("quoter", "ladder", QUOTER_PANES);
@@ -164,9 +175,9 @@ export function QuoterScreen() {
                 group: desk_,
                 node: (
                   <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto *:shrink-0">
-                    <DeskBar d={desk} stale={!!status.error} help={help} onHelp={setHelp} />
+                    <DeskBar d={desk} stale={!!status.error} help={help} onHelp={setHelp} params={false} onParams={() => setPhonePane("all-params")} />
                     <Warnings list={desk.warnings} />
-                    <AllBooksBar d={desk} open={false} onToggle={() => setPhonePane("all-params")} onUnits={setUnits} />
+                    <AllBooksBar d={desk} open={false} onToggle={() => setPhonePane("open-pnl")} onUnits={setUnits} />
                     <ActivityBar d={desk} open={false} onToggle={() => setPhonePane("trades")} />
                   </div>
                 ),
@@ -181,6 +192,8 @@ export function QuoterScreen() {
               },
               { key: "balances", label: "Balances", icon: Wallet, group: desk_, node: <SharedBalancesPanel d={desk} onOpen={select} /> },
               { key: "trades", label: "Trades", icon: Receipt, group: desk_, note: desk.trades.trades || undefined, node: <TradesView onOpen={select} /> },
+              { key: "open-pnl", label: "Open PnL", icon: Scale, group: desk_, node: <OpenPnlView d={desk} onOpen={select} /> },
+              { key: "quoting", label: "Quoting", icon: Radar, group: desk_, node: <QuotingView d={desk} onOpen={select} /> },
               {
                 key: "all-params",
                 label: "All-books parameters",
@@ -214,7 +227,14 @@ export function QuoterScreen() {
     <ShowHelp.Provider value={help}>
       <ShowUnits.Provider value={units}>
         <div className="flex h-full min-h-0 flex-col gap-2">
-          <DeskBar d={desk} stale={!!status.error} help={help} onHelp={setHelp} />
+          <DeskBar
+            d={desk}
+            stale={!!status.error}
+            help={help}
+            onHelp={setHelp}
+            params={shownOpen === "params"}
+            onParams={(o) => setOpen(o ? "params" : "none")}
+          />
           <Warnings list={desk.warnings} />
           <div className="min-h-0 flex-1">
             <Split id="quoter" orientation="horizontal">
@@ -236,11 +256,28 @@ export function QuoterScreen() {
               <Divider />
               <Pane id="quoter-book" defaultSize="72" minSize="40">
                 <div className={cx(pane, "flex flex-col gap-2")}>
-                  <AllBooksBar d={desk} open={shownOpen === "params"} onToggle={(o) => setOpen(o ? "params" : "none")} onUnits={setUnits} />
+                  <AllBooksBar d={desk} open={shownOpen === "pnl"} onToggle={(o) => setOpen(o ? "pnl" : "none")} onUnits={setUnits} />
                   <ActivityBar d={desk} open={shownOpen === "edge"} onToggle={(o) => setOpen(o ? "edge" : "none")} />
                   {shownOpen === "edge" && (
                     <div className="min-h-0 flex-1">
                       <TradesView onOpen={select} />
+                    </div>
+                  )}
+                  {shownOpen === "pnl" && (
+                    <div className="min-h-0 flex-1">
+                      <Split id="quoter-monitor" orientation="vertical">
+                        <Pane id="quoter-monitor-pnl" defaultSize="50" minSize={120}>
+                          <div className={pane}>
+                            <OpenPnlView d={desk} onOpen={select} />
+                          </div>
+                        </Pane>
+                        <Divider vertical />
+                        <Pane id="quoter-monitor-quoting" defaultSize="50" minSize={120}>
+                          <div className={pane}>
+                            <QuotingView d={desk} onOpen={select} />
+                          </div>
+                        </Pane>
+                      </Split>
                     </div>
                   )}
                   {shownOpen === "params" && (
@@ -287,9 +324,7 @@ function Warnings({ list }: { list: string[] }) {
 
 // ---------- help text ----------
 
-// The explanations under parameters and panels are for learning the quoter; once you know it, the
-// Help switch in the Quoter bar hides them. The choice is kept per browser. Tooltips stay.
-const ShowHelp = createContext(true);
+// The Help switch (see help.tsx), kept per browser.
 const helpKey = "cefi-console:quoter-help";
 
 function useHelpSetting(): [boolean, (on: boolean) => void] {
@@ -335,10 +370,6 @@ function useStoredChoice<T extends string>(key: string, fallback: T, allowed: re
   return [v, set];
 }
 
-function Help({ children }: { children: ReactNode }) {
-  return useContext(ShowHelp) ? <>{children}</> : null;
-}
-
 // ---------- bps or dollars ----------
 
 // Distances from fair value (edge, mark-outs, how far a quote sits from the mid, the spread) read
@@ -353,6 +384,21 @@ function smallUsd(v: number): string {
   if (a === 0 || a >= 1) return fmtUsd(a);
   return "$" + a.toFixed(a >= 0.01 ? 3 : 4);
 }
+
+// A fee as what it cost: −$0.004 in red, a rebate +$0.004 in green, or — while it isn't known.
+function feeUsd(v: string | number | null | undefined, title?: string) {
+  if (v === null || v === undefined) return <span className="text-faint">—</span>;
+  const n = Number(v);
+  return (
+    <span className={n > 0 ? "text-sell" : n < 0 ? "text-buy" : ""} title={title}>
+      {n > 0 ? "−" : n < 0 ? "+" : ""}
+      {smallUsd(n)}
+    </span>
+  );
+}
+
+// PnL after fees: realized plus open, less what the fills cost. Older quoters send no fees.
+const netPnl = (x: { realizedPnl: string; unrealizedPnl: string; fees?: string }) => Number(x.realizedPnl) + Number(x.unrealizedPnl) - Number(x.fees ?? 0);
 
 // A signed bps or dollar figure, green in our favor, red against.
 function money(v: number | null | undefined, units: Units) {
@@ -408,7 +454,22 @@ function StateBadge({ state }: { state: QuoterStatus["state"] }) {
 
 // ---------- the whole quoter ----------
 
-function DeskBar({ d, stale, help, onHelp }: { d: QuoterDeskStatus; stale: boolean; help: boolean; onHelp: (on: boolean) => void }) {
+function DeskBar({
+  d,
+  stale,
+  help,
+  onHelp,
+  params,
+  onParams,
+}: {
+  d: QuoterDeskStatus;
+  stale: boolean;
+  help: boolean;
+  onHelp: (on: boolean) => void;
+  // The all-books parameter editor, opened from the far right.
+  params: boolean;
+  onParams: (open: boolean) => void;
+}) {
   const control = useQuoterControl();
   const [confirm, setConfirm] = useState(false);
   const live = d.environment === "production";
@@ -460,7 +521,9 @@ function DeskBar({ d, stale, help, onHelp }: { d: QuoterDeskStatus; stale: boole
       </Button>
       {stale && <span className="text-[11px] text-sell">· lost contact with the quoter, showing the last status</span>}
       <div className="ml-auto flex items-center gap-3 max-md:ml-0 max-md:basis-full max-md:flex-wrap max-md:border-t max-md:border-line max-md:pt-2">
-        <span className="num text-xs">
+        {/* On a phone the label shares the first line with the buttons, and the figures wrap below. */}
+        {showsRateLimit(d) ? <span className={cx(barLabel, "mr-auto md:hidden")}>Rate limit</span> : <span className="mr-auto md:hidden" />}
+        <span className="num text-xs max-md:order-last max-md:basis-full">
           <RateLimitItem d={d} />
           <DefiQuotesItem d={d} />
         </span>
@@ -468,6 +531,15 @@ function DeskBar({ d, stale, help, onHelp }: { d: QuoterDeskStatus; stale: boole
           <Button disabled={control.isPending} onClick={() => (live ? setConfirm(true) : control.mutate({ action: "start" }))}>
             <Play size={12} /> Start all
           </Button>
+        )}
+        {d.books.length > 0 && (
+          <OpenButton
+            open={params}
+            onToggle={onParams}
+            icon={<SlidersHorizontal size={12} />}
+            label="Parameters"
+            title={params ? "Close the all-books parameter editor" : "Edit parameters across every book"}
+          />
         )}
       </div>
       {confirm && (
@@ -539,7 +611,7 @@ function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?:
 }
 
 function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolean; onSelect: () => void }) {
-  const pnl = Number(b.realizedPnl) + Number(b.unrealizedPnl);
+  const pnl = netPnl(b);
   return (
     <button type="button" onClick={onSelect} className={cx("block w-full px-3 py-2 text-left hover:bg-raised", active && "bg-raised")}>
       <div className="flex items-center gap-2">
@@ -554,7 +626,9 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
           pos {signed(b.position, 6)} {b.market.baseSymbol}
           {b.reference && Number(b.position) !== 0 && <span className="text-faint"> · {signedUsd(Number(b.position) * Number(b.reference))}</span>}
         </span>
-        <span className="ml-auto">PnL {signedUsd(pnl)}</span>
+        <span className="ml-auto" title={b.fees === undefined ? "Realized plus open" : "Realized plus open, less fees"}>
+          PnL {signedUsd(pnl)}
+        </span>
       </div>
       <div className="num mt-1 flex items-center gap-3 text-[11px] text-muted">
         <span title={`The bids hold ${fmtQty(b.heldQuote, 2)} of ${fmtQty(b.budgetQuote, 2)} ${b.market.quoteSymbol}`}>
@@ -582,29 +656,33 @@ function AddBook({ d, onAdded }: { d: QuoterDeskStatus; onAdded: (s: string) => 
   const [editing, setEditing] = useState(false);
   const listing = d.available.find((l) => l.symbol === symbol);
   if (d.available.length === 0) return null;
+  // The reference editor has a form of its own (Add source), so it sits beside this form, not in
+  // it: a form inside a form makes its submit button submit the outer one and reload the page.
   return (
-    <form
-      className="space-y-1.5 border-t border-line px-3 py-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (symbol) setEditing(true);
-      }}
-    >
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Add a book</div>
-      <div className="flex gap-1.5">
-        <select className={cx(inputClass, "min-w-0 flex-1")} value={symbol} onChange={(e) => setSymbol(e.target.value)} aria-label="Book to add">
-          <option value="">Choose…</option>
-          {d.available.map((l) => (
-            <option key={l.symbol} value={l.symbol}>
-              {l.symbol}
-            </option>
-          ))}
-        </select>
-        <Button tone="primary" type="submit" disabled={!symbol || add.isPending}>
-          <Plus size={12} /> Add…
-        </Button>
-      </div>
-      <Help>{listing && <p className="text-[11px] text-faint">Next: choose its reference price sources, with a live preview.</p>}</Help>
+    <>
+      <form
+        className="space-y-1.5 border-t border-line px-3 py-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (symbol) setEditing(true);
+        }}
+      >
+        <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Add a book</div>
+        <div className="flex gap-1.5">
+          <select className={cx(inputClass, "min-w-0 flex-1")} value={symbol} onChange={(e) => setSymbol(e.target.value)} aria-label="Book to add">
+            <option value="">Choose…</option>
+            {d.available.map((l) => (
+              <option key={l.symbol} value={l.symbol}>
+                {l.symbol}
+              </option>
+            ))}
+          </select>
+          <Button tone="primary" type="submit" disabled={!symbol || add.isPending}>
+            <Plus size={12} /> Add…
+          </Button>
+        </div>
+        <Help>{listing && <p className="text-[11px] text-faint">Next: choose its reference price sources, with a live preview.</p>}</Help>
+      </form>
       {editing && listing && (
         <ReferenceEditor
           symbol={listing.symbol}
@@ -627,7 +705,7 @@ function AddBook({ d, onAdded }: { d: QuoterDeskStatus; onAdded: (s: string) => 
           }
         />
       )}
-    </form>
+    </>
   );
 }
 
@@ -885,7 +963,7 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
 }
 
 // The quoter screen's panes on a phone.
-const QUOTER_PANES = ["overview", "books", "balances", "trades", "all-params", "cards", "ladder", "params", "events"] as const;
+const QUOTER_PANES = ["overview", "books", "balances", "trades", "open-pnl", "quoting", "all-params", "cards", "ladder", "params", "events"] as const;
 type QuoterPane = (typeof QUOTER_PANES)[number];
 type BookPart = "cards" | "ladder" | "params" | "events";
 
@@ -988,10 +1066,11 @@ function Card({ title, children, action, plain }: { title: ReactNode; children: 
         ) : (
           title
         )}
-        {action && <span className="ml-auto normal-case tracking-normal">{action}</span>}
+        {/* Pulled into the header's line, so a button doesn't make this card's header taller than its neighbours'. */}
+        {action && <span className="-my-1.5 ml-auto normal-case tracking-normal">{action}</span>}
       </h2>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-2">
-        {plain ? <div className="text-xs">{children}</div> : <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">{children}</dl>}
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-1.5">
+        {plain ? <div className="text-xs">{children}</div> : <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-[3px] text-xs">{children}</dl>}
       </div>
     </section>
   );
@@ -1113,14 +1192,23 @@ function PositionCard({ s }: { s: QuoterStatus }) {
   const quote = quoteUnit(s.market.quoteSymbol);
   const reset = useResetQuoterPosition();
   const [confirm, setConfirm] = useState(false);
-  const since = new Date(p.since);
+  const sinceText = new Date(p.since).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const sinceDay = new Date(p.since).toLocaleDateString([], { month: "short", day: "numeric" });
   return (
     <Card
       title="Position"
       action={
-        <Button size="xs" tone="ghost" onClick={() => setConfirm(true)} title="Start this book's position, PnL, volume and counts from zero">
-          <RotateCcw size={12} /> Reset
-        </Button>
+        <span className="flex items-center gap-1">
+          <span
+            className="num text-[11px] whitespace-nowrap text-faint"
+            title={`When this book's position started counting (${sinceText}): its first start, or the last reset. Carried across quoter restarts`}
+          >
+            since {sinceDay}
+          </span>
+          <Button size="xs" tone="ghost" onClick={() => setConfirm(true)} title="Start this book's position, PnL, volume and counts from zero">
+            <RotateCcw size={12} /> Reset
+          </Button>
+        </span>
       }
     >
       {confirm && (
@@ -1143,27 +1231,74 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           }
         >
           <p className="text-xs leading-relaxed text-muted">
-            The position ({p.qty} {base}), its average cost, realized PnL, volume and activity counts start again from zero, and the max position change is
-            measured from now. Nothing is traded and your balances don't change; the trade journal keeps its history.
+            The position ({p.qty} {base}), its average cost, realized PnL, fees, volume and activity counts start again from zero, and the max position change
+            is measured from now. Nothing is traded and your balances don't change; the trade journal keeps its history.
           </p>
         </Modal>
       )}
-      <Row label="Since" title="When this book's position started counting: its first start, or the last reset. Carried across quoter restarts">
-        {since.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-      </Row>
-      <Row label="Change" title="Bought minus sold since then">
+      {/* Six rows at most, like the cards beside it, so it fits their height without scrolling. */}
+      <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost`}>
         {signed(p.qty, 6)} {base}
+        {Number(p.qty) !== 0 && <span className="text-faint"> @ {fmtPrice(p.avgCost)}</span>}
       </Row>
-      <Row label="Avg cost">{Number(p.qty) === 0 ? "—" : fmtPrice(p.avgCost)}</Row>
-      <Row label="Realized PnL">{signedUsd(Number(p.realizedPnl))}</Row>
-      <Row label="Unrealized" title="The open position marked to the reference mid">
-        {signedUsd(Number(p.unrealizedPnl))}
+      <Row
+        label="PnL"
+        title={`Realized / open${p.fees === undefined ? "" : " / fees"}. Realized: on what's been bought and sold back. Open: the rest marked to the reference mid.${
+          p.fees === undefined ? "" : " Fees: what the exchange charged, turning up a few seconds after each fill."
+        }`}
+      >
+        {signedUsd(Number(p.realizedPnl))} <span className="text-faint">/</span> {signedUsd(Number(p.unrealizedPnl))}
+        {p.fees !== undefined && (
+          <>
+            {" "}
+            <span className="text-faint">/</span> {feeUsd(p.fees)}
+          </>
+        )}
       </Row>
+      {p.fees !== undefined && (
+        <Row label="After fees" title="Realized plus open, less fees">
+          {signedUsd(netPnl(p))}
+        </Row>
+      )}
+      {p.exit && (
+        <Row label="Exit PnL" title={exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null)}>
+          {signedUsd(Number(p.exit.pnl))}
+          {(Number(p.exit.qty) < Math.abs(Number(p.qty)) || p.exit.source === "top") && <span className="text-accent">*</span>}
+        </Row>
+      )}
+      {p.limit && Number(p.limit.max) > 0 && (
+        <Row label="Inventory" title="Inventory against the max position change">
+          <InventoryBar
+            lean={Number(p.qty) / Number(p.limit.max)}
+            max={Number(p.limit.max)}
+            buyRoom={Number(p.limit.buyRoom)}
+            sellRoom={Number(p.limit.sellRoom)}
+            base={base}
+          />
+        </Row>
+      )}
       <Row label="Volume" title={`${fmtQty(p.volumeBase)} ${base}`}>
         {fmtUsd(Number(p.volumeQuote))}
       </Row>
     </Card>
   );
+}
+
+// Exit PnL's tooltip: how far down the book closing goes, and the unwind cost against the mid mark.
+function exitTitle(x: QuoterExit, position: number, mark: number | null): string {
+  const qty = Number(x.qty);
+  const u = unwind(position, mark, Number(x.price), qty);
+  return [
+    `Exit PnL: closing the position against the exchange's book, around this book's own orders, at an average ${fmtPrice(x.price)} over ${x.levels} level${x.levels === 1 ? "" : "s"}`,
+    qty < Math.abs(position) && `only ${fmtQty(x.qty)} of it: the book is too thin for the rest`,
+    x.source === "top" && "priced off the best bid or ask alone",
+    "against the average cost, before fees",
+    u.unwindUsd !== null &&
+      u.unwindBps !== null &&
+      `unwind cost ${u.unwindUsd < 0 ? "−" : "+"}${smallUsd(u.unwindUsd)}, ${Math.abs(u.unwindBps).toFixed(1)} bps ${u.unwindBps < 0 ? "worse" : "better"} than the mid`,
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 // How much of a budget the book's orders hold: green, yellow from 75%, red above 90%. Near the
@@ -1324,11 +1459,13 @@ function LadderPanel({ s, stacked }: { s: QuoterStatus; stacked?: boolean }) {
                     <td className="px-2 py-1.5 text-right text-faint">
                       {r.bidTarget && fmtPrice(r.bidTarget.price)}
                       {r.bidTarget && <MidOffset price={r.bidTarget.price} mid={mid} />}
+                      {r.bidTarget?.setter && <SetterMark />}
                     </td>
                     <td className="px-2 py-1.5 text-center text-muted">{r.level}</td>
                     <td className="px-2 py-1.5 text-faint">
                       {r.askTarget && fmtPrice(r.askTarget.price)}
                       {r.askTarget && <MidOffset price={r.askTarget.price} mid={mid} />}
+                      {r.askTarget?.setter && <SetterMark />}
                     </td>
                     <td className="px-2 py-1.5 text-sell">
                       {r.ask ? <OrderPrice o={r.ask} /> : "—"}
@@ -1444,7 +1581,7 @@ function LadderSpread({ s }: { s: QuoterStatus }) {
   return (
     <span
       className="num text-[11px] text-muted"
-      title={`${fromTargets ? "What the ladder would quote" : "The ladder's resting best bid and ask"}: ${fmtPrice(bid)} / ${fmtPrice(ask)}`}
+      title={`${fromTargets ? "What the ladder would quote" : "The ladder's resting best bid and ask"}: ${fmtPrice(bid)} / ${fmtPrice(ask)}. Bid to ask, so it includes the maker fee on each side; the Spread parameter is each side's edge after it`}
     >
       Spread <span className="text-ink">{first}</span> · <span className="text-faint">{second}</span>
       {fromTargets && <span className="text-faint"> (target)</span>}
@@ -1611,6 +1748,7 @@ function ParamsPanel({ symbol, s }: { symbol: string; s: QuoterStatus }) {
             const unit = unitLabel(spec);
             return (
               <Fragment key={spec.key}>
+                {spec.key === "overrideFees" && <FeesHeader fees={s.fees} override={draft.overrideFees === "true"} />}
                 {spec.key === "profitTaker" && (
                   <div className="bg-raised/40 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted">Taking</div>
                 )}
@@ -1671,6 +1809,51 @@ function ParamsPanel({ symbol, s }: { symbol: string; s: QuoterStatus }) {
   );
 }
 
+// Marks a target that would set the best bid or ask, so a fill pays the setter fee.
+function SetterMark() {
+  return (
+    <span className="ml-1 text-[10px] text-accent" title="Sets the best price here: a fill pays the setter fee">
+      set
+    </span>
+  );
+}
+
+// The Fees section's heading: the rates the book prices with now and where they come from, and the
+// account's rates as the exchange last reported them, so an override can be checked against them.
+function FeesHeader({ fees, override }: { fees: QuoterFees | undefined; override: boolean }) {
+  const rates = (r: QuoterFeeRates) => `maker ${r.makerBps} · taker ${r.takerBps} · setter ${r.setterBps} bps`;
+  const x = fees?.exchange;
+  return (
+    <div className="bg-raised/40 px-3 py-1.5">
+      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Fees</div>
+      {fees && (
+        <div className="num text-[11px] text-faint">
+          Pricing with {rates(fees)},{" "}
+          {fees.source === "exchange"
+            ? "the account's rates"
+            : fees.source === "override"
+              ? "this book's override"
+              : "these parameters until the exchange's rates are read"}
+        </div>
+      )}
+      {x && (
+        <div className="num text-[11px] text-faint" title={`read ${new Date(x.readAt).toLocaleTimeString()}`}>
+          Exchange: {rates(x)}
+          {x.setterFromMaker && " (no setter rate yet: setters pay the maker rate)"}
+        </div>
+      )}
+      <Help>
+        <div className="text-[11px] leading-snug text-faint">
+          {override
+            ? "The maker, taker and setter fees below price this book instead of the exchange's."
+            : "The fees below only price this book while the exchange's rates are unknown. Turn on the override to use them instead."}{" "}
+          Negative is a rebate. Spread and Take edge are both your edge after fees.
+        </div>
+      </Help>
+    </div>
+  );
+}
+
 // convertSize turns a size between the base asset and the quote currency at price. Quote amounts
 // round to cents; base amounts keep four significant figures, which is finer than any lot.
 export function convertSize(raw: string, price: number, to: "base" | "quote"): string {
@@ -1697,15 +1880,6 @@ export function validate(spec: QuoterParamSpec, raw: string): string | undefined
 // ---------- events ----------
 
 function EventsPanel({ s }: { s: QuoterStatus }) {
-  const tone: Record<string, string> = {
-    fill: "text-buy",
-    take: "text-accent",
-    reject: "text-sell",
-    warn: "text-accent",
-    param: "text-info",
-    info: "text-muted",
-  };
-  const events = [...s.events].reverse().slice(0, 100);
   const { data: session } = useSession();
   const [tab, setTab] = useStoredChoice<"events" | "trades">("cefi-console:quoter-book-pane", "events", ["events", "trades"]);
   const trades = useQuoterTrades(!!session?.quoter);
@@ -1739,17 +1913,84 @@ function EventsPanel({ s }: { s: QuoterStatus }) {
     );
   return (
     <Panel title={tabs} className="h-full">
-      <div className="h-full overflow-y-auto px-3 py-1.5">
-        {events.length === 0 && <Empty>No events yet</Empty>}
-        {events.map((e, i) => (
-          <div key={`${e.time}-${i}`} className="flex gap-3 py-0.5 text-xs">
-            <span className="num shrink-0 text-faint">{new Date(e.time).toLocaleTimeString()}</span>
-            <span className={cx("w-12 shrink-0 text-[10px] font-semibold uppercase tracking-wide", tone[e.kind])}>{e.kind}</span>
-            <span className="min-w-0 break-words">{e.message}</span>
-          </div>
-        ))}
-      </div>
+      <EventsTable events={s.events} />
     </Panel>
+  );
+}
+
+const EVENT_TONE: Record<string, string> = {
+  fill: "text-buy",
+  take: "text-accent",
+  reject: "text-sell",
+  warn: "text-accent",
+  param: "text-info",
+  info: "text-muted",
+};
+
+interface EventRow {
+  id: string;
+  timeMs: number;
+  kind: string;
+  message: string;
+}
+
+const eventHelper = createColumnHelper<EventRow>();
+
+// One book's recent events (what the quoter keeps per book), newest first, filterable by kind,
+// time and text.
+function EventsTable({ events }: { events: QuoterEvent[] }) {
+  const [filters, setFilters] = useState<ColumnFiltersState>([]);
+  const rows = useMemo<EventRow[]>(
+    () => events.map((e, i) => ({ id: `${e.time}:${i}`, timeMs: Date.parse(e.time), kind: e.kind, message: e.message })),
+    [events],
+  );
+  const columns = useMemo(
+    () => [
+      eventHelper.accessor("timeMs", {
+        id: "time",
+        header: "Time",
+        size: 96,
+        meta: { label: "Time", filter: { kind: "since" } } satisfies ColMeta,
+        cell: (c) => (
+          <span className="text-faint" title={new Date(c.getValue()).toLocaleString()}>
+            {new Date(c.getValue()).toLocaleTimeString()}
+          </span>
+        ),
+      }),
+      eventHelper.accessor("kind", {
+        id: "kind",
+        header: "Kind",
+        size: 72,
+        meta: { label: "Kind", filter: { kind: "multi" } } satisfies ColMeta,
+        cell: (c) => <span className={cx("text-[10px] font-semibold uppercase tracking-wide", EVENT_TONE[c.getValue()])}>{c.getValue()}</span>,
+      }),
+      eventHelper.accessor("message", {
+        id: "message",
+        header: "Message",
+        size: 520,
+        meta: { label: "Message", filter: { kind: "text" }, grow: true } satisfies ColMeta,
+        cell: (c) => <span title={c.getValue()}>{c.getValue()}</span>,
+      }),
+    ],
+    [],
+  );
+  const facets = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of rows) m.set(r.kind, (m.get(r.kind) ?? 0) + 1);
+    return { kind: [...m].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count) };
+  }, [rows]);
+  return (
+    <DataTable<EventRow>
+      id="quoter-book-events"
+      data={rows}
+      columns={columns as ColumnDef<EventRow, unknown>[]}
+      getRowId={(r) => r.id}
+      defaultSorting={[{ id: "time", desc: true }]}
+      filters={filters}
+      onFiltersChange={setFilters}
+      facets={facets}
+      empty="No events yet"
+    />
   );
 }
 
@@ -1802,7 +2043,7 @@ function OpenButton({
   );
 }
 
-// Results across every book; opens every book's edge and every trade.
+// Results across every book; opens the monitor: the open PnL and the quoting, book by book.
 function AllBooksBar({ d, open, onToggle, onUnits }: { d: QuoterDeskStatus; open: boolean; onToggle: (open: boolean) => void; onUnits: (u: Units) => void }) {
   const units = useUnits();
   if (!d.books.length) return null;
@@ -1816,22 +2057,22 @@ function AllBooksBar({ d, open, onToggle, onUnits }: { d: QuoterDeskStatus; open
           <OpenButton
             open={open}
             onToggle={onToggle}
-            icon={<SlidersHorizontal size={12} />}
-            label="Parameters"
-            title={open ? "Close the all-books parameter editor" : "Edit parameters across every book"}
+            icon={<Radar size={12} />}
+            label="Monitor"
+            title={open ? "Close the monitor" : "Every book at once: its open PnL, and what it's quoting against the exchange"}
           />
         </>
       }
     >
       {d.totals.map((x) => {
-        const pnl = Number(x.realizedPnl) + Number(x.unrealizedPnl);
+        const pnl = netPnl(x);
         return (
           <Fragment key={x.quote}>
-            <span className={barItem} title="Realized plus unrealized, since each book's position started counting">
+            <span className={barItem} title="Realized plus unrealized, less fees, since each book's position started counting">
               <span className={barLabel}>PnL</span>
               {signed(pnl)} {quoteUnit(x.quote)}
               <span className="text-faint">
-                ({signed(x.realizedPnl)} realized · {signed(x.unrealizedPnl)} open)
+                ({signed(x.realizedPnl)} realized · {signed(x.unrealizedPnl)} open{x.fees !== undefined && <> · {feeUsd(x.fees)} fees</>})
               </span>
             </span>
             <span className={barItem}>
@@ -1864,7 +2105,7 @@ function AllBooksBar({ d, open, onToggle, onUnits }: { d: QuoterDeskStatus; open
   );
 }
 
-// What every book has been doing; opens the all-books parameter editor.
+// What every book has been doing; opens every trade this run.
 function ActivityBar({ d, open, onToggle }: { d: QuoterDeskStatus; open: boolean; onToggle: (open: boolean) => void }) {
   const reset = useResetQuoterRejects();
   if (!d.books.length) return null;
@@ -1935,11 +2176,14 @@ function ActivityBar({ d, open, onToggle }: { d: QuoterDeskStatus; open: boolean
 // minute, against ORDER_RATE_LIMIT and ORDER_RATE_LIMIT_PER_MIN, and the busiest second in the last
 // minute. Then the times the quoter hit the exchange's rate limit anyway (each one paused every
 // book) and the requests refused.
+const rateLimitHits = (d: QuoterDeskStatus) => d.totals.reduce((n, x) => n + (x.stats.rateLimitPauses ?? 0), 0);
+const showsRateLimit = (d: QuoterDeskStatus) => !!d.rateLimit || rateLimitHits(d) > 0;
+
 function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
-  const hits = d.totals.reduce((n, x) => n + (x.stats.rateLimitPauses ?? 0), 0);
+  const hits = rateLimitHits(d);
   const refused = d.totals.reduce((n, x) => n + (x.stats.rateLimited ?? 0), 0);
   const rl = d.rateLimit;
-  if (!rl && !hits) return null;
+  if (!showsRateLimit(d)) return null;
   const paused = rl?.pausedForMs ?? 0;
   const perSec = rl?.perSec ?? 0;
   const perMin = rl?.perMin ?? 0;
@@ -1952,7 +2196,7 @@ function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
         "Hits are times the exchange rejected requests for its rate limit anyway; each one pauses every book's new orders and modifies for 1s, doubling up to 30s while it keeps happening."
       }
     >
-      <span className={cx(barLabel, "max-md:basis-full")}>Rate limit</span>
+      <span className={cx(barLabel, "max-md:hidden")}>Rate limit</span>
       {rl?.used !== undefined && (
         <>
           <Usage used={rl.used} limit={perSec} unit="s" />
@@ -2171,13 +2415,21 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
         </span>
       </div>
       <div className="mt-1 flex items-center gap-2">
-        <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-raised" title={`edge ${edge?.toFixed(1) ?? "—"} of ${need.toFixed(1)} bps needed`}>
+        <span
+          className="h-1.5 flex-1 overflow-hidden rounded-full bg-raised"
+          title={`edge ${edge?.toFixed(1) ?? "—"}${t.feeBps ? ` after the ${t.feeBps} bps taker fee` : ""} of ${need.toFixed(1)} bps needed`}
+        >
           <span className={cx("block h-full rounded-full", ready ? "bg-buy" : fill >= 1 ? "bg-accent" : "bg-info")} style={{ width: `${fill * 100}%` }} />
         </span>
         <span className="whitespace-nowrap text-[11px]">
           {bps(edge)} <span className="text-faint">/ {need.toFixed(1)} bps</span>
         </span>
       </div>
+      {!!t.feeBps && edge !== null && (
+        <div className="text-[10px] text-faint">
+          {(edge + t.feeBps).toFixed(1)} past fair − {t.feeBps} bps taker fee
+        </div>
+      )}
       <div className={cx("mt-0.5 text-[11px]", ready ? "text-buy" : "text-faint")}>
         {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
       </div>
@@ -2320,8 +2572,28 @@ interface TradeRow {
   fair: number | null; // null: no reference price at the fill (just after a start, or filled while down)
   // Edge and mark-outs in the unit the switch shows: bps, or dollars of this trade's notional.
   edge: number | null;
+  // The fee in the same unit, as a cost (positive); null while it isn't known yet. pending: the
+  // quoter is still waiting to read it.
+  fee: number | null;
+  feePending: boolean;
+  liquidity: string | undefined;
+  // Edge at fill less the fee; null without both.
+  net: number | null;
   markouts: (number | null)[];
   kept: number | null;
+  // Kept after the fee: the last mark-out less the fee, over edge at fill; null until the fee is in.
+  netKept: number | null;
+}
+
+// A fee as it counts toward PnL: negative is paid, positive a rebate.
+const feeAsPnl = (v: number | null | undefined) => (v === null || v === undefined ? null : -v);
+
+// Edge at fill less fees, in dollars or bps; null until both are in. The quoter works it out over
+// the trades that have both; an older one sends only the separate totals.
+function netEdge(b: QuoterTradeSummary, usd: boolean): number | null {
+  if (b.netEdgeBps !== undefined) return usd ? (b.netEdgePnl ?? null) : b.netEdgeBps;
+  if (usd) return b.edgePnl === null || b.fees === undefined ? null : b.edgePnl - b.fees;
+  return b.edgeBps === null || b.feeBps === undefined || b.feeBps === null ? null : b.edgeBps - b.feeBps;
 }
 
 const tradeHelper = createColumnHelper<TradeRow>();
@@ -2451,6 +2723,37 @@ function SummaryTable({
         } satisfies ColMeta,
         cell: (c) => money(c.getValue(), units),
       }),
+      // As it counts toward PnL, like the cells: negative is paid, so a filter reads what's shown.
+      summaryHelper.accessor((b) => feeAsPnl(usd ? b.fees : b.feeBps), {
+        id: "fees",
+        header: `Fees ${usd ? "$" : "bps"}`,
+        size: 90,
+        sortingFn: nullsLast("fees"),
+        meta: {
+          label: "Fees",
+          align: "right",
+          title: usd ? "What the exchange charged, summed" : "What the exchange charged, notional-weighted, in bps",
+          filter: { kind: "range", unit: usd ? "$" : undefined },
+        } satisfies ColMeta,
+        cell: (c) => {
+          const v = c.getValue();
+          const waiting = c.row.original.feesPending ?? 0;
+          return (
+            <span title={waiting ? `${waiting} trade${waiting === 1 ? "" : "s"} still waiting for the fee` : undefined}>
+              {v === null ? <span className="text-faint">—</span> : money(v, units)}
+              {waiting > 0 && <span className="text-faint">…</span>}
+            </span>
+          );
+        },
+      }),
+      summaryHelper.accessor((b) => netEdge(b, usd), {
+        id: "netEdge",
+        header: `Net edge ${usd ? "$" : "bps"}`,
+        size: 100,
+        sortingFn: nullsLast("netEdge"),
+        meta: { label: "Net edge", align: "right", title: "Edge at fill less fees", filter: { kind: "range", unit: usd ? "$" : undefined } } satisfies ColMeta,
+        cell: (c) => money(c.getValue(), units),
+      }),
       ...hz.map((h, i) =>
         summaryHelper.accessor((b) => (usd ? b.markedPnl[i] : b.markouts[i]) ?? null, {
           id: `m${h}`,
@@ -2481,6 +2784,21 @@ function SummaryTable({
           cell: (c) => pct(c.getValue()),
         }),
       ),
+      ...hz.map((h, i) =>
+        summaryHelper.accessor((b) => b.netRetention?.[i] ?? null, {
+          id: `nk${h}`,
+          header: `Net kept +${h}s`,
+          size: 112,
+          sortingFn: nullsLast(`nk${h}`),
+          meta: {
+            label: `Net kept +${h}s`,
+            align: "right",
+            title: `Mark-out at +${h}s less fees, over edge at fill, over the trades whose fee is in`,
+            filter: { kind: "range", scale: 100, unit: "%" },
+          } satisfies ColMeta,
+          cell: (c) => pct(c.getValue()),
+        }),
+      ),
       summaryHelper.accessor((b) => b.markedPnl[b.markedPnl.length - 1] ?? null, {
         id: "pnl",
         header: `PnL +${lastH}s`,
@@ -2505,6 +2823,7 @@ function SummaryTable({
   const data = useMemo(() => byBook.map((b) => ({ ...b })), [byBook, units]); // eslint-disable-line react-hooks/exhaustive-deps
   const totalPnl = total.markedPnl[total.markedPnl.length - 1];
   const totalKept = total.retention[total.retention.length - 1];
+  const totalNetKept = total.netRetention?.[total.netRetention.length - 1];
   return (
     <Panel title="Edge retention by book" className="h-full">
       <div className="flex h-full flex-col">
@@ -2535,6 +2854,9 @@ function SummaryTable({
                   kept +{lastH}s {pct(totalKept)}
                 </span>
                 <span>
+                  net kept +{lastH}s {pct(totalNetKept ?? null)}
+                </span>
+                <span>
                   PnL +{lastH}s {totalPnl === null || totalPnl === undefined ? <span className="text-faint">—</span> : signedUsd(totalPnl)}
                 </span>
               </span>
@@ -2546,8 +2868,9 @@ function SummaryTable({
           <p className="shrink-0 border-t border-line px-3 py-2 text-[11px] leading-relaxed text-faint">
             Edge at fill is how far each fill was from fair value (the reference mid) in your favor. The mark-outs measure the same thing {hz.join(" and ")}{" "}
             seconds later. A maker gets filled exactly when the market moves through its quote, so the mid often keeps going: a fill that looked good can mark
-            out at a loss. Kept is the mark-out over the edge at fill. 100% means the edge held, below 0 means the market took it all and more. That loss is
-            adverse selection, and it's what your spread has to pay for.
+            out at a loss. Kept is the mark-out over the edge at fill. 100% means the edge held, below 0 means the market took it all and more. Net kept takes
+            each fill's fee off the mark-out first (a rebate adds to it), so it's what you kept after fees. That loss is adverse selection, and it's what your
+            spread has to pay for.
           </p>
         </Help>
       </div>
@@ -2569,6 +2892,8 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         const priced = !t.recovered && !t.unpriced;
         const notional = Number(t.notional);
         const shown = (v: number | null | undefined) => (v === null || v === undefined ? null : usd ? (v / 10_000) * notional : v);
+        const fee = t.fee === null || t.fee === undefined ? null : usd ? Number(t.fee) : (t.feeBps ?? null);
+        const edge = priced ? shown(t.edgeBps) : null;
         return {
           id: String(t.id),
           timeMs: Date.parse(t.time),
@@ -2580,10 +2905,19 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           price: Number(t.price),
           notional,
           fair: priced ? Number(t.refMid) : null,
-          edge: priced ? shown(t.edgeBps) : null,
+          edge,
+          fee,
+          // The quoter reads fees for an hour after each fill; an older quoter never does.
+          feePending: fee === null && !!t.orderId && Date.now() - Date.parse(t.time) < 3_600_000,
+          liquidity: t.liquidity,
+          net: edge !== null && fee !== null ? edge - fee : null,
           markouts: t.markouts.map(shown),
           // Not over an edge under 1 bps: -8 over +0.2 reads as -4000%, which says nothing.
           kept: priced && last !== null && last !== undefined && t.edgeBps >= 1 ? last / t.edgeBps : null,
+          netKept:
+            priced && last !== null && last !== undefined && t.edgeBps >= 1 && t.feeBps !== null && t.feeBps !== undefined
+              ? (last - t.feeBps) / t.edgeBps
+              : null,
         };
       }),
     [trades, usd],
@@ -2675,6 +3009,39 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         } satisfies ColMeta,
         cell: (c) => money(c.getValue(), units),
       }),
+      tradeHelper.accessor((t) => feeAsPnl(t.fee), {
+        id: "fee",
+        header: `Fee ${usd ? "$" : "bps"}`,
+        size: 80,
+        sortingFn: nullsLast("fee"),
+        meta: {
+          label: "Fee",
+          align: "right",
+          title:
+            "What the exchange charged (negative) or paid as a rebate (positive), and whether the fill was maker, taker or setter. It turns up a few seconds after the fill, once the quoter reads the account's fills",
+          filter: { kind: "range", unit: usd ? "$" : undefined },
+        } satisfies ColMeta,
+        cell: (c) => {
+          const t = c.row.original;
+          if (t.fee === null)
+            return t.feePending ? (
+              <span className="text-faint" title="Waiting for the exchange's fee">
+                …
+              </span>
+            ) : (
+              <span className="text-faint">—</span>
+            );
+          return <span title={t.liquidity?.toLowerCase()}>{money(-t.fee, units)}</span>;
+        },
+      }),
+      tradeHelper.accessor("net", {
+        id: "net",
+        header: `Net ${usd ? "$" : "bps"}`,
+        size: 80,
+        sortingFn: nullsLast("net"),
+        meta: { label: "Net", align: "right", title: "Edge at fill less the fee", filter: { kind: "range", unit: usd ? "$" : undefined } } satisfies ColMeta,
+        cell: (c) => money(c.getValue(), units),
+      }),
       ...hz.map((h, i) =>
         tradeHelper.accessor((t) => t.markouts[i] ?? null, {
           id: `m${h}`,
@@ -2708,6 +3075,19 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           label: "Kept",
           align: "right",
           title: "The last mark-out over the edge at fill",
+          filter: { kind: "range", scale: 100, unit: "%" },
+        } satisfies ColMeta,
+        cell: (c) => pct(c.getValue()),
+      }),
+      tradeHelper.accessor("netKept", {
+        id: "netKept",
+        header: "Net kept",
+        size: 84,
+        sortingFn: nullsLast("netKept"),
+        meta: {
+          label: "Net kept",
+          align: "right",
+          title: "The last mark-out less the fee, over the edge at fill: what you kept after fees",
           filter: { kind: "range", scale: 100, unit: "%" },
         } satisfies ColMeta,
         cell: (c) => pct(c.getValue()),

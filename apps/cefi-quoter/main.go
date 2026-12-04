@@ -51,6 +51,9 @@ type venue struct {
 	onTick func(symbol string, t reference.Tick)
 	// done is closed once the venue's connections have shut down.
 	done chan struct{}
+	// listBooks re-reads the books on offer from the exchange. Nil where the list can't change
+	// (paper mode).
+	listBooks func(ctx context.Context) ([]quoter.Listing, error)
 }
 
 func run() error {
@@ -146,6 +149,15 @@ func run() error {
 		catalogURL = tm.Environments[cfg.Environment].Catalog
 	}
 	dc.Catalog = stockReferences(ctx, catalogURL, dc.Catalog, log)
+	if v.listBooks != nil {
+		dc.RefreshCatalog = func(ctx context.Context) ([]quoter.Listing, error) {
+			l, err := v.listBooks(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return stockReferences(ctx, catalogURL, l, log), nil
+		}
+	}
 	dc.Log = log
 	dc.Save = func(b map[string]quoter.BookConfig, s quoter.Settings) error { return saveBooks(cfg.BooksFile, b, s) }
 	dc.SaveState = func(s quoter.State) error {
@@ -223,6 +235,7 @@ func run() error {
 
 func paperVenue(cfg Config, log *slog.Logger) (*venue, *paper.Exchange) {
 	x := paper.New("USDC", cfg.PaperBalances)
+	x.MakerFeeBps, x.TakerFeeBps = cfg.PaperMakerFeeBps, cfg.PaperTakerFeeBps
 	var parts []string
 	for asset, amt := range cfg.PaperBalances {
 		parts = append(parts, amt.String()+" "+asset)
@@ -294,7 +307,7 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 		return nil, fmt.Errorf("canceling orders from an earlier run: %w", err)
 	}
 
-	v := &venue{done: make(chan struct{})}
+	v := &venue{done: make(chan struct{}), listBooks: func(ctx context.Context) ([]quoter.Listing, error) { return listBooks(ctx, rest) }}
 	v.desk = quoter.DeskConfig{
 		Mode: "live", Environment: cfg.Environment, ClientID: clientID, Transport: cfg.Transport,
 		Catalog: catalog, Venue: rest,
@@ -328,7 +341,16 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 	// data, so order events never queue behind a burst of market data. The drop copy is account
 	// wide; the desk routes each message to its book.
 	var marketFeed *tm.Feed
-	v.onAdd = func(m quoter.Market) { marketFeed.Add("EBBO", m.Symbol) }
+	// DEPTH is for pricing what closing a book's position would fetch, level by level.
+	v.onAdd = func(m quoter.Market) {
+		marketFeed.Add("EBBO", m.Symbol)
+		marketFeed.Add("DEPTH", m.Symbol)
+	}
+	v.desk.ResyncDepth = func(symbol string) {
+		if marketFeed != nil {
+			marketFeed.Resubscribe("DEPTH", symbol)
+		}
+	}
 	v.start = func(feedCtx context.Context, d *quoter.Desk) error {
 		dropCopy := &tm.Feed{
 			Name: "dropcopy", URL: hosts.WS, Key: key, OrganizationID: orgID,
