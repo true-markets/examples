@@ -2380,7 +2380,7 @@ function TakingCard({ s }: { s: QuoterStatus }) {
       {!v ? (
         <div className="text-faint">waiting for a price</div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <TakeSideRow t={v.sell} base={s.market.baseSymbol} />
           <TakeSideRow t={v.buy} base={s.market.baseSymbol} />
         </div>
@@ -2426,13 +2426,16 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
           {bps(edge)} <span className="text-faint">/ {need.toFixed(1)} bps</span>
         </span>
       </div>
-      {!!t.feeBps && edge !== null && (
-        <div className="text-[10px] text-faint">
-          {(edge + t.feeBps).toFixed(1)} past fair − {t.feeBps} bps taker fee
-        </div>
-      )}
-      <div className={cx("mt-0.5 text-[11px]", ready ? "text-buy" : "text-faint")}>
-        {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
+      {/* One line: where it stands, then how the edge breaks down (its fee). */}
+      <div className="mt-0.5 flex items-baseline gap-2 text-[11px] whitespace-nowrap">
+        <span className={ready ? "text-buy" : "text-faint"}>
+          {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
+        </span>
+        {!!t.feeBps && edge !== null && (
+          <span className="ml-auto min-w-0 truncate text-[10px] text-faint" title={`${(edge + t.feeBps).toFixed(1)} bps past fair, less the ${t.feeBps} bps taker fee`}>
+            {(edge + t.feeBps).toFixed(1)} past fair − {t.feeBps} fee
+          </span>
+        )}
       </div>
     </div>
   );
