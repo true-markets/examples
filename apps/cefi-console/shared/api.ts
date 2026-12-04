@@ -651,6 +651,21 @@ export interface QuoterBookSummary {
   skewMaxBps?: number;
   quotes?: QuoterOrder[];
   taking?: QuoterTakeView | null;
+  // The book's DeFi top-up in brief; absent without a DeFi venue, or from an older quoter.
+  topUp?: QuoterTopUpSummary;
+}
+
+// A book's DeFi top-up for the desk's quoting table: how short against the trigger (both % of the
+// max position change), the edge a buy needs under the CeFi ask, what it's doing now, and the last quote.
+export interface QuoterTopUpSummary {
+  enabled: boolean;
+  shortPct: number | null;
+  triggerPct: number;
+  minEdgeBps: number;
+  blocker: string;
+  nextCheckAt?: string;
+  current?: QuoterTopUp;
+  last?: QuoterTopUpCheck;
 }
 
 // One asset in the ledger every book shares: free = spendable - foreign holds - our holds.

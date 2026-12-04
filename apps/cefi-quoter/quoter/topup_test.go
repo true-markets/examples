@@ -2,6 +2,7 @@ package quoter
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -303,6 +304,30 @@ func TestTopUpDeclinesAThinEdgeAndWaits(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if defi.count("quote") != 1 || v.NextCheckAt == nil {
 		t.Fatalf("asked again within the check interval: %v", defi.log)
+	}
+}
+
+// The desk's quoting table gets each book's top-up in brief: how short against the trigger, the
+// edge it needs, and the last quote.
+func TestSummaryCarriesTheTopUp(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50800"), moves: map[string]decimal.Decimal{}}
+	desk := startTopUpDesk(t, fx, defi, 4)
+	e := shortBook(t, desk, "BTC-USDC", "BTC-USD", "50000", "51000", topUpParams())
+	waitFor(t, "a quote", func() bool { return e.Status().TopUp.Last != nil })
+	s := e.Summary().TopUp
+	if s == nil || !s.Enabled || s.ShortPct == nil || *s.ShortPct < s.TriggerPct || s.MinEdgeBps != 100 || s.Last == nil || s.Last.EdgeBps == nil || s.NextCheckAt == nil {
+		t.Fatalf("summary top-up %+v", s)
+	}
+	raw, _ := json.Marshal(e.Summary())
+	if strings.Contains(string(raw), `"history"`) {
+		t.Fatal("the summary shouldn't carry the top-up history")
+	}
+
+	// Without a DeFi venue there's nothing to show.
+	plain := startDesk(t, newFake(map[string]string{"btc": "1", "usdc": "100000"}))
+	if s := addBook(t, plain, "BTC-USDC", testParams()).Summary(); s.TopUp != nil {
+		t.Fatalf("no DeFi venue, but %+v", s.TopUp)
 	}
 }
 

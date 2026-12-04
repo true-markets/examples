@@ -27,6 +27,10 @@ const TAKE_TITLE =
   "How close each side is to a take: its edge over the skewed mid, after the fee, against what a take needs. Sell hits the best bid on the left; buy lifts the best ask on the right. " +
   "A full half in colour would take now; amber is close; off is a taker that's switched off";
 
+const TOPUP_TITLE =
+  "DeFi top-up: the bar is how far short the book is, as a share of its max position change, with the trigger marked. Past the trigger it asks DeFi on its interval " +
+  "and shows the last quote's edge under the CeFi ask against what a buy needs, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
+
 export function QuotingView({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symbol: string) => void }) {
   const phone = usePhone();
   const rows = quotingRows(d);
@@ -187,6 +191,14 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           meta: { label: "Take", title: TAKE_TITLE + ". Sorts by the closer side", filter: { kind: "range", scale: 100, unit: "%" } } satisfies ColMeta,
           cell: (c) => <Take r={c.row.original} />,
         }),
+        col.accessor((r) => r.topUp?.rank, {
+          id: "topUp",
+          header: "Top-up",
+          size: 170,
+          sortUndefined: "last",
+          meta: { label: "DeFi top-up", title: TOPUP_TITLE } satisfies ColMeta,
+          cell: (c) => <TopUp r={c.row.original} />,
+        }),
       ] as ColumnDef<QuotingRow, unknown>[],
     [onOpen],
   );
@@ -264,6 +276,16 @@ function BookCard({ r, onOpen }: { r: QuotingRow; onOpen: (symbol: string) => vo
           <span className="col-span-2">
             <Dash />
           </span>
+        )}
+        {r.topUp && (
+          <>
+            <span className="text-faint" title={TOPUP_TITLE}>
+              top-up
+            </span>
+            <span className="col-span-2 flex min-w-0">
+              <TopUp r={r} />
+            </span>
+          </>
         )}
       </div>
     </div>
@@ -362,6 +384,22 @@ function Take({ r }: { r: QuotingRow }) {
       <TakeLabel g={sell} side="sell" />
       <TakeBar sell={sell} buy={buy} />
       <TakeLabel g={buy} side="buy" />
+    </span>
+  );
+}
+
+function TopUp({ r }: { r: QuotingRow }) {
+  const g = r.topUp;
+  if (!g) return <Dash />;
+  if (g.state === "off") return <span className="text-[11px] text-faint" title={g.title}>off</span>;
+  const fill = g.state === "active" ? "bg-buy" : g.state === "checking" ? "bg-accent" : "bg-faint";
+  return (
+    <span className="flex w-full min-w-0 items-center gap-1.5" title={g.title}>
+      <span className="relative h-2 w-14 shrink-0 overflow-hidden rounded-full bg-raised">
+        <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.short * 100}%` }} />
+        <span className="absolute -inset-y-px w-px bg-muted" style={{ left: `${g.trigger * 100}%` }} />
+      </span>
+      <span className={cx("num min-w-0 truncate text-[11px]", g.state === "active" ? "text-buy" : g.state === "below" ? "text-faint" : "text-ink")}>{g.text}</span>
     </span>
   );
 }

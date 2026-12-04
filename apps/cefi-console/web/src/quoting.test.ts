@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterBookSummary, QuoterOrder, QuoterTakeSide } from "../../shared/api.ts";
-import { gauge, quotingRow } from "./quoting.ts";
+import { gauge, quotingRow, topUpGauge } from "./quoting.ts";
 
 const quote = (side: "BUY" | "SELL", level: number, price: string): QuoterOrder => ({
   externalId: `${side}-${level}`,
@@ -72,5 +72,46 @@ describe("gauge", () => {
   it("counts a negative edge or none as nowhere near", () => {
     expect(gauge(take("BUY", -4, 12)).closeness).toBe(0);
     expect(gauge(take("BUY", null, 12)).shortBps).toBeNull();
+  });
+});
+
+describe("topUpGauge", () => {
+  const now = Date.parse("2026-12-04T12:00:00Z");
+  const base = { enabled: true, shortPct: 92, triggerPct: 80, minEdgeBps: 100, blocker: "" };
+
+  it("is off when the book's top-up is", () => {
+    const g = topUpGauge({ ...base, enabled: false }, now);
+    expect(g.state).toBe("off");
+    expect(g.text).toBe("off");
+    expect(g.rank).toBeUndefined();
+  });
+
+  it("says when the book isn't short enough, without counting buys", () => {
+    const g = topUpGauge({ ...base, shortPct: 47 }, now);
+    expect(g).toMatchObject({ state: "below", text: "not short enough", short: 0.47, trigger: 0.8 });
+  });
+
+  it("shows the last quote's edge against what it needs, and the next check", () => {
+    const g = topUpGauge(
+      {
+        ...base,
+        blocker: "next check in 18s",
+        nextCheckAt: "2026-12-04T12:00:18Z",
+        last: { time: "2026-12-04T11:59:48Z", spend: "10", qty: "0.08", price: "125.5", cefiAsk: "125.1", edgeBps: -31.4, bought: false, decision: "not buying" },
+      },
+      now,
+    );
+    expect(g.state).toBe("checking");
+    expect(g.text).toBe("−31 / 100 bps · 18s");
+    expect(g.title).toContain("Last quote 12s ago: not buying");
+  });
+
+  it("names the stage of a buy under way, and ranks it first", () => {
+    const g = topUpGauge(
+      { ...base, current: { orderId: "1", stage: "buying on DeFi", startedAt: "", spend: "43", qty: "0.62", price: "68.9", cefiAsk: "69.9", edgeBps: 142 } },
+      now,
+    );
+    expect(g).toMatchObject({ state: "active", text: "buying 0.62…" });
+    expect(g.rank).toBeGreaterThan(topUpGauge(base, now).rank!);
   });
 });
