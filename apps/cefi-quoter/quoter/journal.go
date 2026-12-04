@@ -85,11 +85,19 @@ func favor(side Side, price, mid decimal.Decimal) float64 {
 }
 
 // Add records a fill.
-func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
-	kind := "maker"
-	if f.Level == TakeLevel {
-		kind = string(f.TakeKind)
+// fillKind is how a fill shows in the journal: maker, the taker that sent it, or a DeFi top-up.
+func fillKind(f Fill) string {
+	switch f.Level {
+	case TakeLevel:
+		return string(f.TakeKind)
+	case TopUpLevel:
+		return TopUpKind
 	}
+	return "maker"
+}
+
+func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
+	kind := fillKind(f)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.nextID++
@@ -115,10 +123,7 @@ func (j *Journal) AddRecovered(m Market, f Fill) { j.addUnmeasured(m, f, true) }
 func (j *Journal) AddUnpriced(m Market, f Fill) { j.addUnmeasured(m, f, false) }
 
 func (j *Journal) addUnmeasured(m Market, f Fill, recovered bool) {
-	kind := "maker"
-	if f.Level == TakeLevel {
-		kind = string(f.TakeKind)
-	}
+	kind := fillKind(f)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.nextID++

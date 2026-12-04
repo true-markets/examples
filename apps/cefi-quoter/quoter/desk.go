@@ -70,6 +70,11 @@ type DeskConfig struct {
 	// Save stores the books and the quoter-wide settings after any change, so they come back on
 	// the next start. Optional.
 	Save func(map[string]BookConfig, Settings) error
+	// Defi buys a book's base asset back on DeFi when it has sold it down (see topup.go).
+	// Optional: without it, top-ups say they have no DeFi venue. DefiQuotesPerMin limits DeFi
+	// quotes across every book.
+	Defi             DefiVenue
+	DefiQuotesPerMin int
 	// SaveState stores position, PnL, activity and the trade journal, so a restart picks up where
 	// this run left off (see state.go). Optional.
 	SaveState func(State) error
@@ -83,6 +88,7 @@ type Desk struct {
 	cfg     DeskConfig
 	ledger  *Ledger
 	pacer   *Pacer
+	defi    *DefiBudget
 	journal *Journal
 	log     *slog.Logger
 	catalog map[string]Listing
@@ -121,6 +127,7 @@ func NewDesk(cfg DeskConfig) *Desk {
 		cfg:          cfg,
 		ledger:       NewLedger(),
 		pacer:        NewPacer(cfg.OrderRate, cfg.OrderRatePerMin),
+		defi:         NewDefiBudget(cfg.DefiQuotesPerMin),
 		journal:      NewJournal(),
 		log:          cfg.Log,
 		catalog:      map[string]Listing{},
@@ -199,6 +206,7 @@ func (d *Desk) Add(ctx context.Context, symbol string, blend *reference.BlendCon
 	e := NewEngine(market, p, d.cfg.Venue, d.ledger, d.cfg.NewTransport(market), book, enabled, d.log.With("book", symbol))
 	e.journal = d.journal
 	e.pacer = d.pacer
+	e.defi, e.defiBudget = d.cfg.Defi, d.defi
 
 	d.mu.Lock()
 	if _, exists := d.books[symbol]; exists {
@@ -469,7 +477,7 @@ func (d *Desk) UpdateParams(symbol string, patch []byte) (Params, error) {
 }
 
 func (d *Desk) settingsLocked() Settings {
-	return Settings{OrderRate: d.cfg.OrderRate, OrderRatePerMin: d.cfg.OrderRatePerMin}
+	return Settings{OrderRate: d.cfg.OrderRate, OrderRatePerMin: d.cfg.OrderRatePerMin, DefiQuotesPerMin: d.cfg.DefiQuotesPerMin}
 }
 
 // Settings are the quoter-wide settings in force.
@@ -491,9 +499,11 @@ func (d *Desk) UpdateSettings(patch []byte) (Settings, error) {
 	}
 	d.cfg.OrderRate, d.cfg.OrderRatePerMin = next.OrderRate, next.OrderRatePerMin
 	d.pacer.SetLimits(next.OrderRate, next.OrderRatePerMin)
+	d.cfg.DefiQuotesPerMin = next.DefiQuotesPerMin
+	d.defi.SetLimit(next.DefiQuotesPerMin)
 	d.mu.Unlock()
 	if next != cur {
-		d.log.Info("quoter settings changed", "orderRateLimit", next.OrderRate, "orderRateLimitPerMin", next.OrderRatePerMin)
+		d.log.Info("quoter settings changed", "orderRateLimit", next.OrderRate, "orderRateLimitPerMin", next.OrderRatePerMin, "defiQuotesPerMin", next.DefiQuotesPerMin)
 	}
 	d.save()
 	return next, nil
@@ -810,6 +820,8 @@ type DeskStatus struct {
 	Trades TradeSummary `json:"trades"`
 	// RateLimit is the pacer shared by every book; the counts are in each book's Stats.
 	RateLimit RateLimitStatus `json:"rateLimit"`
+	// DefiQuotes is the DeFi quote budget every book's top-ups share.
+	DefiQuotes DefiBudgetStatus `json:"defiQuotes"`
 }
 
 // Totals is every book on one quote currency, added up.
@@ -845,6 +857,8 @@ func (d *Desk) Status() DeskStatus {
 	}
 	s.Balances = d.ledger.Snapshot(d.names)
 	s.RateLimit = d.pacer.Status()
+	s.DefiQuotes = d.defi.Status()
+	s.DefiQuotes.Available = d.cfg.Defi != nil
 	// Value each asset in the quote currency: the quote is 1, a base asset is priced by any book's
 	// reference mid.
 	prices := map[string]decimal.Decimal{}
@@ -912,6 +926,8 @@ func totals(books []Summary) []Totals {
 		t.Stats.TakeFills += st.TakeFills
 		t.Stats.RateLimited += st.RateLimited
 		t.Stats.RateLimitPauses += st.RateLimitPauses
+		t.Stats.TopUpQuotes += st.TopUpQuotes
+		t.Stats.TopUps += st.TopUps
 	}
 	out := []Totals{}
 	for _, q := range order {

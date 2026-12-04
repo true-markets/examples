@@ -30,6 +30,9 @@ type Config struct {
 	OrderRate       int    // most new orders and modifies in any second, across every book
 	OrderRatePerMin int    // and in any minute
 	FIX             FIXConfig
+	// DefiQuotesPerMin is the most DeFi quotes the top-ups may ask for in any minute, across
+	// every book. The gateway's DeFi quotes share one rate limit with every True Markets user.
+	DefiQuotesPerMin int
 
 	AdminAddr  string
 	AdminToken string
@@ -41,6 +44,8 @@ type Config struct {
 	// Paper mode's starting balances, by asset. Every asset other than USDC is listed as a
 	// book against USDC.
 	PaperBalances map[string]decimal.Decimal
+	// PaperDefiGapBps is where paper DeFi prices sit against the reference: -150 is 1.5% cheaper.
+	PaperDefiGapBps float64
 }
 
 type FIXConfig struct {
@@ -95,19 +100,21 @@ func loadConfig() (Config, error) {
 	}
 
 	c := Config{
-		KeyPath:         get("TM_API_KEY_PATH", ".secrets"),
-		Environment:     get("TM_ENV", "production"),
-		ClientID:        get("TM_CLIENT_ID", ""),
-		OrganizationID:  get("TM_ORGANIZATION_ID", ""),
-		BooksFile:       get("QUOTER_BOOKS_FILE", "books.json"),
-		AutoStart:       getBool("QUOTER_AUTOSTART", false),
-		IDPrefix:        get("QUOTER_ID_PREFIX", "cq"),
-		Transport:       get("ORDER_TRANSPORT", "rest"),
-		OrderRate:       getInt("ORDER_RATE_LIMIT", 90),
-		OrderRatePerMin: getInt("ORDER_RATE_LIMIT_PER_MIN", 1800),
-		AdminAddr:       get("ADMIN_ADDR", "127.0.0.1:4860"),
-		AdminToken:      get("ADMIN_TOKEN", ""),
-		LogLevel:        get("LOG_LEVEL", "info"),
+		KeyPath:          get("TM_API_KEY_PATH", ".secrets"),
+		Environment:      get("TM_ENV", "production"),
+		ClientID:         get("TM_CLIENT_ID", ""),
+		OrganizationID:   get("TM_ORGANIZATION_ID", ""),
+		BooksFile:        get("QUOTER_BOOKS_FILE", "books.json"),
+		AutoStart:        getBool("QUOTER_AUTOSTART", false),
+		IDPrefix:         get("QUOTER_ID_PREFIX", "cq"),
+		Transport:        get("ORDER_TRANSPORT", "rest"),
+		OrderRate:        getInt("ORDER_RATE_LIMIT", 90),
+		OrderRatePerMin:  getInt("ORDER_RATE_LIMIT_PER_MIN", 1800),
+		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 4),
+		PaperDefiGapBps:  getFloat("PAPER_DEFI_GAP_BPS", 0),
+		AdminAddr:        get("ADMIN_ADDR", "127.0.0.1:4860"),
+		AdminToken:       get("ADMIN_TOKEN", ""),
+		LogLevel:         get("LOG_LEVEL", "info"),
 		Params: quoter.Params{
 			SizeUnit:            get("SIZE_UNIT", quoter.SizeInQuote),
 			SpreadBps:           getFloat("SPREAD_BPS", 10),
@@ -130,6 +137,14 @@ func loadConfig() (Config, error) {
 			TakeFlattenFloorBps: getFloat("TAKE_FLATTEN_FLOOR_BPS", 2),
 			TakeCoolDownMs:      getInt("TAKE_COOL_DOWN_MS", 3000),
 			TakerFeeBps:         getFloat("TAKER_FEE_BPS", 0),
+			TopUp:               getBool("TOPUP", false),
+			TopUpTriggerPct:     getFloat("TOPUP_TRIGGER_PCT", 80),
+			TopUpTargetPct:      getFloat("TOPUP_TARGET_PCT", 30),
+			TopUpMinEdgeBps:     getFloat("TOPUP_MIN_EDGE_BPS", 100),
+			TopUpRefCheckBps:    getFloat("TOPUP_REF_CHECK_BPS", 50),
+			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 30),
+			TopUpMaxSize:        getDec("TOPUP_MAX_SIZE", "0"),
+			TopUpBelowAvgSale:   getBool("TOPUP_BELOW_AVG_SALE", false),
 		},
 	}
 	// Live when there's a key to use, paper when there isn't; QUOTER_MODE overrides.

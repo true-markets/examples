@@ -28,6 +28,7 @@ type Status struct {
 	Events    []Event          `json:"events"`
 	Warnings  []string         `json:"warnings"`
 	Taking    *TakeView        `json:"taking"` // how close each side is to a take
+	TopUp     *TopUpView       `json:"topUp"`  // buying the base asset back on DeFi
 	// Blend is the reference's sources right now: each one's price, its part in the blend, and
 	// anything that looks like a corporate action. Set by the desk.
 	Blend *reference.BlendView `json:"blend,omitempty"`
@@ -109,6 +110,7 @@ func (e *Engine) Status() Status {
 		Targets:  append(append([]Target{}, e.lastLadder.Bids...), e.lastLadder.Asks...),
 		Warnings: []string{},
 		Taking:   e.takeView,
+		TopUp:    e.topUpViewLocked(),
 	}
 	if e.ref != nil {
 		s.Reference = &Price{Mid: e.ref.Mid, Bid: e.ref.Bid, Ask: e.ref.Ask, AgeMs: time.Since(e.ref.Time).Milliseconds()}

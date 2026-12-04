@@ -38,6 +38,9 @@ type Ledger struct {
 	feeAsset string // the asset fee holds are charged in (USDC), if any book quotes in it
 	readAt   time.Time
 	dirty    bool
+	// set aside: funds kept from every book that no exchange order holds. A DeFi top-up sets its
+	// USDC aside while it's in flight, since the gateway may take it from CeFi to pay.
+	aside map[string]decimal.Decimal
 }
 
 type ledgerAsset struct {
@@ -58,14 +61,40 @@ type AssetBalance struct {
 	Spendable   decimal.Decimal `json:"spendable"`
 	ForeignHold decimal.Decimal `json:"foreignHold"`
 	OurHold     decimal.Decimal `json:"ourHold"`
-	Free        decimal.Decimal `json:"free"`
+	// Aside is kept from every book without an exchange order holding it: a DeFi top-up's USDC.
+	Aside decimal.Decimal `json:"aside"`
+	Free  decimal.Decimal `json:"free"`
 	// Price is one unit in the quote currency (USDC): 1 for the quote itself, a book's reference
 	// mid for a base asset, nil when no book prices it yet.
 	Price *decimal.Decimal `json:"price"`
 }
 
 func NewLedger() *Ledger {
-	return &Ledger{assets: map[string]*ledgerAsset{}}
+	return &Ledger{assets: map[string]*ledgerAsset{}, aside: map[string]decimal.Decimal{}}
+}
+
+// SetAside keeps up to want of the asset from every book, out of what's free now, and returns how
+// much it kept. Give it back with Release.
+func (l *Ledger) SetAside(assetID string, want decimal.Decimal) decimal.Decimal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	got := decimal.Min(want, decimal.Max(l.freeLocked(assetID), decimal.Zero))
+	if got.IsPositive() {
+		l.aside[assetID] = l.aside[assetID].Add(got)
+	}
+	return got
+}
+
+// Release gives back what SetAside kept.
+func (l *Ledger) Release(assetID string, amount decimal.Decimal) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	left := decimal.Max(l.aside[assetID].Sub(amount), decimal.Zero)
+	if left.IsZero() {
+		delete(l.aside, assetID)
+	} else {
+		l.aside[assetID] = left
+	}
 }
 
 // SetFeeAsset names the asset the exchange holds fees in (USDC).
@@ -246,8 +275,8 @@ func (l *Ledger) Snapshot(names map[string]string) []AssetBalance {
 			continue // an asset no book trades
 		}
 		out = append(out, AssetBalance{
-			AssetID: id, Symbol: names[id], Spendable: la.spendable, ForeignHold: la.foreign, OurHold: ours,
-			Free: decimal.Max(la.spendable.Sub(la.foreign).Sub(ours), decimal.Zero),
+			AssetID: id, Symbol: names[id], Spendable: la.spendable, ForeignHold: la.foreign, OurHold: ours, Aside: l.aside[id],
+			Free: decimal.Max(l.freeLocked(id), decimal.Zero),
 		})
 	}
 	return out
@@ -258,7 +287,7 @@ func (l *Ledger) freeLocked(assetID string) decimal.Decimal {
 	if la == nil {
 		return decimal.Zero
 	}
-	return la.spendable.Sub(la.foreign).Sub(l.oursLocked(assetID))
+	return la.spendable.Sub(la.foreign).Sub(l.oursLocked(assetID)).Sub(l.aside[assetID])
 }
 
 func (l *Ledger) oursLocked(assetID string) decimal.Decimal {

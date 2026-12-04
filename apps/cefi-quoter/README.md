@@ -144,6 +144,23 @@ In paper mode the exchange's best bid and offer are the reference's, with its si
 
 Left out of the port: the momentum taker (retired in the Python quoter: it made 1–3 bps gross against 6–10 bps of taker cost), takes against our own ladder's targets, mark-out learning and the regime gates.
 
+### DeFi top-up: buying the asset back on DeFi
+
+A book that keeps selling on CeFi runs out of the base asset: its position reaches the max position change short, and its asks stop. When the same asset is cheaper on DeFi than on the CeFi book, the quoter can buy it there and keep selling here ([quoter/topup.go](quoter/topup.go)). Off by default; turn on **DeFi top-up** in a book's parameters (`TOPUP=true` for new books).
+
+DeFi quotes are scarce. The gateway gets them from aggregators (0x, Kyber) whose rate limit **every True Markets user shares**, so a quote this quoter takes is one a customer can't. A top-up only asks for one when it's likely to buy:
+
+1. **Short enough.** The position is at least `TOPUP_TRIGGER_PCT` (80%) of the max position change short. Checked every second, for free.
+2. **A free pre-check.** The CeFi best ask sits at least `TOPUP_REF_CHECK_BPS` (50) over the reference price. DeFi usually trades close to the reference, so a CeFi ask near it means DeFi can't be much cheaper.
+3. **Not too often.** At least `TOPUP_CHECK_SECS` (30) since this book's last quote, and room in the quote budget every book shares: `DEFI_QUOTES_PER_MIN` (4), changed live in **Quoter settings**. A 429 from the gateway stops every book's top-ups for a minute, doubling up to 10 minutes if it keeps happening.
+4. **One quote,** for enough to bring the position back to `TOPUP_TARGET_PCT` (30%) short, capped by `TOPUP_MAX_SIZE` and by the free USDC. That USDC is set aside from every book until a balance read shows it spent, because the gateway may take it from CeFi to pay.
+5. **Buy only with the edge.** The DeFi price after its fee has to be at least `TOPUP_MIN_EDGE_BPS` (100) under the CeFi best ask, and with `TOPUP_BELOW_AVG_SALE`, under what the short was sold at. Otherwise the quote is never executed, which costs nothing.
+6. **Settle and allocate.** It follows the DeFi order until it settles on chain and counts it as a fill on the book (position, PnL and the trade journal, as kind `defi top-up`). Then it allocates what it bought to CeFi, follows the allocation, and reads balances at once so the asks can use it.
+
+One top-up runs at a time per book. A stage that fails stops there and says why in the book's events: after a failed allocation the asset is in the wallet, and the console's Balances panel allocates it. A top-up in progress isn't carried across a restart; check the Balances panel after stopping the quoter mid top-up. The Quoter screen shows each book's top-up (how short it is against the trigger, the pre-check, the last quote and what it decided) and its history, with transaction links. The Activity bar shows the DeFi quotes used.
+
+Live, top-ups use the gateway with the same API key, which needs a wallet. In paper mode they run against a simulated DeFi venue priced at the reference moved by `PAPER_DEFI_GAP_BPS`. Paper's CeFi book *is* the reference market, so to watch a top-up set `PAPER_DEFI_GAP_BPS=-150` (DeFi 1.5% cheaper) and the book's top-up pre-check to 0.
+
 ### Trades and edge retention
 
 Every fill goes in a journal ([quoter/journal.go](quoter/journal.go)) with its **edge at fill**: how far the price was from fair value (the reference mid) in your favor, in bps. The same measure is taken again 30 seconds and 5 minutes later; those are the **mark-outs**. A maker is filled exactly when the market moves through its quote, so the mid often keeps going. A fill with +10 bps of edge that marks out at −5 bps was a loser, however good it looked when it happened. That's adverse selection, and it's what the spread has to pay for. **Kept** is the mark-out over the edge at fill: 100% means the edge held, and below 0 means the market took all of it and more. It's left blank when the edge at fill is under 1 bps, where the ratio means nothing. A fill that came in while the book had no reference price has no edge to measure; it shows — and is left out of the averages.
@@ -287,6 +304,14 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `TAKE_MAX_SIZE` | 20 | Largest single take, in `SIZE_UNIT` |
 | `TAKE_COOL_DOWN_MS` | 3000 | Least time between two takes on a book |
 | `TAKER_FEE_BPS` | 0 | Your taker fee. Every take edge is counted after it; the published CeFi schedule is 0 |
+| `TOPUP` | false | Buy the base asset back on DeFi when the book has sold it down ([DeFi top-up](#defi-top-up-buying-the-asset-back-on-defi)) |
+| `TOPUP_TRIGGER_PCT` | 80 | Start checking DeFi once the position is this short, as a % of the max position change |
+| `TOPUP_TARGET_PCT` | 30 | Buy back until the position is only this short |
+| `TOPUP_MIN_EDGE_BPS` | 100 | How far under the CeFi best ask the DeFi price must be, after its fee, to buy |
+| `TOPUP_REF_CHECK_BPS` | 50 | Free pre-check: skip the DeFi quote unless the CeFi ask is this far over the reference. 0 turns it off |
+| `TOPUP_CHECK_SECS` | 30 | Least time between two DeFi quotes for a book (at least 5 while on) |
+| `TOPUP_MAX_SIZE` | 0 | Largest single top-up, in `SIZE_UNIT`; 0 means only the target limits it |
+| `TOPUP_BELOW_AVG_SALE` | false | Only buy back below the average price the short was sold at |
 
 Sizes in USDC are the easy default: one set of numbers works on any book, from BTC to a $270 tokenized stock, and a $10 level stays $10 as the price moves. The exchange still sizes orders in the base asset, so each level is rounded down to the book's lot: $2.18 of GOOGLC at $272 is 0.008, which the 0.001 lot leaves as 0.007 ($1.91). Each book has its own **Sizes in** switch at the top of its parameters on the Quoter screen; flipping it converts that book's sizes at the current reference price. Books saved before this setting existed keep their sizes in the base asset.
 
@@ -336,7 +361,7 @@ With `ADMIN_TOKEN` set, add `-H "Authorization: Bearer $ADMIN_TOKEN"`, and give 
 main.go            start-up: live or paper, feeds, management API, shutdown
 config.go          .env and environment variables
 books.go           books.json: the books to quote and their settings
-tm/                True Markets: key file and ES256 signing, tokens, CeFi REST, CeFi WebSocket
+tm/                True Markets: key file and ES256 signing, tokens, CeFi REST, CeFi WebSocket, the gateway's DeFi orders and allocations
 fix/               a small FIX 5.0 SP2 order-entry session (no QuickFIX, no config files)
 reference/         reference prices: Coinbase, Hyperliquid and Kraken feeds, and blends of them
   blend.go         weighted average, outliers, multipliers, corporate-action detection
@@ -345,6 +370,8 @@ quoter/
   ledger.go        the balances every book shares, and Reserve
   ladder.go        reference price -> target bids and asks
   taker.go         when to cross the spread: the profit taker and takeout
+  topup.go         buying the base asset back on DeFi when a book has sold it down
+  defi.go          the DeFi venue (the gateway) and the DeFi quote budget every book shares
   plan.go          targets + resting orders -> creates, modifies, cancels, in a safe order
   orders.go        our orders, moved only by the drop copy
   engine.go        one book's loop, position, what to do when something is down

@@ -27,6 +27,8 @@ import type {
   QuoterReject,
   QuoterDeskStatus,
   QuoterTakeSide,
+  QuoterTopUp,
+  QuoterTopUpView,
   QuoterTrade,
   QuoterTradeSummary,
   QuoterOrder,
@@ -460,6 +462,7 @@ function DeskBar({ d, stale, help, onHelp }: { d: QuoterDeskStatus; stale: boole
       <div className="ml-auto flex items-center gap-3 max-md:ml-0 max-md:basis-full max-md:flex-wrap max-md:border-t max-md:border-line max-md:pt-2">
         <span className="num text-xs">
           <RateLimitItem d={d} />
+          <DefiQuotesItem d={d} />
         </span>
         {d.books.some((b) => !b.enabled) && (
           <Button disabled={control.isPending} onClick={() => (live ? setConfirm(true) : control.mutate({ action: "start" }))}>
@@ -868,6 +871,15 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
           { key: "activity", label: "Activity", node: <ActivityCard s={s} /> },
         ]}
       />
+      {s.topUp && (
+        <CardPair
+          id="topup"
+          cards={[
+            { key: "topup", label: "DeFi top-up", node: <TopUpCard s={s} v={s.topUp} /> },
+            { key: "topups", label: "Top-ups", node: <TopUpHistoryCard s={s} v={s.topUp} /> },
+          ]}
+        />
+      )}
     </>
   );
 }
@@ -1974,6 +1986,30 @@ function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
   );
 }
 
+// DeFi quotes the top-ups asked for in the last minute, against their own limit (DeFi quotes share
+// one rate limit with every user of the gateway), and the 429s the gateway sent back anyway.
+function DefiQuotesItem({ d }: { d: QuoterDeskStatus }) {
+  const q = d.defiQuotes;
+  const asked = d.totals.reduce((n, x) => n + (x.stats.topUpQuotes ?? 0), 0);
+  const bought = d.totals.reduce((n, x) => n + (x.stats.topUps ?? 0), 0);
+  // Nothing to say until a book has asked for a DeFi quote.
+  if (!q?.available || (!asked && !q.usedMin && !q.limited)) return null;
+  return (
+    <span
+      className={barItem}
+      title="DeFi quotes the books' top-ups asked the gateway for in the last minute, against the quoter's own limit (DeFi quotes per minute, in Quoter settings). The gateway's DeFi quotes share one rate limit with every True Markets user. Then how many quotes were asked for in all, and how many were bought."
+    >
+      <span className={cx(barLabel, "max-md:basis-full")}>DeFi quotes</span>
+      <Usage used={q.usedMin} limit={q.perMin} unit="min" />
+      {q.pausedMs ? <span className="text-accent">· paused {Math.ceil(q.pausedMs / 1000)}s</span> : null}
+      <span className="text-faint">
+        · {asked} asked · {bought} bought
+      </span>
+      {q.limited ? <span className="text-sell">· {q.limited} rate limited</span> : null}
+    </span>
+  );
+}
+
 // Amber from 70% of a limit, red from 90%.
 const load = (n: number, limit: number) => (!limit ? "" : n >= 0.9 * limit ? "text-sell" : n >= 0.7 * limit ? "text-accent" : "");
 
@@ -2145,6 +2181,125 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
       <div className={cx("mt-0.5 text-[11px]", ready ? "text-buy" : "text-faint")}>
         {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
       </div>
+    </div>
+  );
+}
+
+// ---------- DeFi top-up ----------
+
+// Where the book stands against the top-up: how short it is against the trigger (the bar), the free
+// pre-check, what a quote now would ask for, and what's in the way. Then the last DeFi quote and what
+// it decided, and the top-up in progress.
+function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
+  const base = s.market.baseSymbol;
+  const short = v.shortPct;
+  const fill = short === null || v.triggerPct <= 0 ? 0 : Math.max(0, Math.min(1, short / v.triggerPct));
+  const ready = v.enabled && !v.blocker;
+  const minEdge = Number(s.params.topUpMinEdgeBps ?? 0);
+  const refCheck = Number(s.params.topUpRefCheckBps ?? 0);
+  return (
+    <Card title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>} plain>
+      {!v.available ? (
+        <div className="text-faint">needs an API key (or paper mode): top-ups go through the gateway</div>
+      ) : (
+        <div className="num space-y-2 text-xs">
+          <div>
+            <div className="flex items-baseline gap-2 whitespace-nowrap">
+              <span className="text-muted">Short</span>
+              <span className={cx("text-[10px]", v.enabled ? "text-faint" : "text-faint line-through")} title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}>
+                {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
+              </span>
+              <span className="ml-auto">
+                {short === null ? "—" : `${Math.max(0, short).toFixed(0)}%`}{" "}
+                <span className="text-faint">
+                  / {v.triggerPct}% → {v.targetPct}%
+                </span>
+              </span>
+            </div>
+            <span className="mt-1 block h-1.5 overflow-hidden rounded-full bg-raised" title={`top-up starts at ${v.triggerPct}% of the max position change short and buys back to ${v.targetPct}%`}>
+              <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
+            </span>
+          </div>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+            <Row label="Ask over ref" title="The free pre-check: how far the CeFi best ask sits over the reference price. DeFi usually trades near the reference, so a quote is only asked for when this clears the pre-check">
+              {bps(v.askOverRefBps)} <span className="text-faint">/ {refCheck ? `${refCheck} bps` : "off"}</span>
+            </Row>
+            {v.plan && (
+              <Row label="Would buy" title="What a DeFi quote now would ask for: enough to bring the position back to the target, at the reference price">
+                {fmtQty(v.plan.qty)} {base} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
+              </Row>
+            )}
+            {v.last && (
+              <Row label="Last quote" title={`${new Date(v.last.time).toLocaleTimeString()}: ${v.last.decision}`}>
+                {Number(v.last.price) > 0 ? fmtPrice(v.last.price) : "—"}{" "}
+                <span className={cx(v.last.edgeBps !== null && v.last.edgeBps >= minEdge ? "text-buy" : "text-faint")}>
+                  {v.last.edgeBps === null ? "" : `${v.last.edgeBps.toFixed(0)}/${minEdge} bps`}
+                </span>{" "}
+                <span className="text-faint">{ago(Date.parse(v.last.time))}</span>
+              </Row>
+            )}
+          </dl>
+          {v.current ? (
+            <TopUpLine t={v.current} base={base} />
+          ) : (
+            <div className={cx("text-[11px]", ready ? "text-buy" : "text-faint")}>{ready ? "asking for a DeFi quote" : v.blocker}</div>
+          )}
+          {v.last && !v.last.bought && !v.current && <div className="text-[11px] text-faint">last: {v.last.decision}</div>}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function TopUpHistoryCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
+  const st = s.stats;
+  return (
+    <Card
+      title="Top-ups"
+      plain
+      action={
+        <span className="num text-[10px] normal-case tracking-normal text-faint" title="DeFi quotes this book asked for, and how many it bought">
+          {st.topUps ?? 0} bought / {st.topUpQuotes ?? 0} quotes
+        </span>
+      }
+    >
+      {v.history.length === 0 && !v.current ? (
+        <div className="text-faint">none yet</div>
+      ) : (
+        <div className="space-y-1.5">
+          {v.current && <TopUpLine t={v.current} base={s.market.baseSymbol} />}
+          {v.history.map((t) => (
+            <TopUpLine key={t.orderId + t.startedAt} t={t} base={s.market.baseSymbol} />
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function TopUpLine({ t, base }: { t: QuoterTopUp; base: string }) {
+  const tone = t.stage === "done" ? "text-buy" : t.stage === "failed" ? "text-sell" : "text-accent";
+  return (
+    <div className="num text-xs" title={t.result}>
+      <div className="flex items-baseline gap-2 whitespace-nowrap">
+        <span className={tone}>{t.stage}</span>
+        <span>
+          {fmtQty(t.qty)} {base} @ {fmtPrice(t.price)}
+        </span>
+        <span className="text-faint">{t.edgeBps.toFixed(0)} bps under ask</span>
+        <span className="ml-auto text-faint">{ago(Date.parse(t.doneAt ?? t.startedAt))}</span>
+      </div>
+      {(t.result || t.explorerUrl) && (
+        <div className="truncate text-[11px] text-faint">
+          {t.explorerUrl ? (
+            <a href={t.explorerUrl} target="_blank" rel="noreferrer" className="text-info hover:underline">
+              transaction
+            </a>
+          ) : null}
+          {t.explorerUrl && t.result ? " · " : ""}
+          {t.result}
+        </div>
+      )}
     </div>
   );
 }

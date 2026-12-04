@@ -72,9 +72,13 @@ type Engine struct {
 	venue  Venue
 	ledger *Ledger
 	pacer  *Pacer // shared by every book; nil sends unpaced
-	tx     Transport
-	book   *Book
-	wake   chan struct{}
+	// defi buys the base asset back on DeFi when the book has sold it down (topup.go); nil
+	// without one. defiBudget is the DeFi quote limit every book shares.
+	defi       DefiVenue
+	defiBudget *DefiBudget
+	tx         Transport
+	book       *Book
+	wake       chan struct{}
 
 	mu          sync.Mutex
 	params      Params
@@ -106,6 +110,7 @@ type Engine struct {
 	lastHalt    string
 	bandRejects []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects     []Reject    // the latest rejects and failed requests, oldest first
+	topUp       topUpState
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -145,6 +150,9 @@ type Stats struct {
 	// Takes is IOC orders sent to cross the spread; TakeFills is how many of them traded.
 	Takes     int `json:"takes"`
 	TakeFills int `json:"takeFills"`
+	// TopUpQuotes is DeFi quotes asked for; TopUps is how many of them were bought.
+	TopUpQuotes int `json:"topUpQuotes"`
+	TopUps      int `json:"topUps"`
 }
 
 type Event struct {
@@ -404,6 +412,9 @@ func (e *Engine) SetEnabled(on bool) {
 // Run is the quote loop. It runs a cycle whenever something changes (a reference tick, a drop
 // copy, a parameter) and at least every 250ms.
 func (e *Engine) Run(ctx context.Context) {
+	if e.defi != nil {
+		go e.runTopUps(ctx)
+	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -887,8 +898,11 @@ func fit(side Side, price, want, current, room decimal.Decimal) decimal.Decimal 
 }
 
 func levelName(level int) string {
-	if level == TakeLevel {
+	switch level {
+	case TakeLevel:
 		return "take"
+	case TopUpLevel:
+		return "top-up"
 	}
 	return fmt.Sprintf("L%d", level)
 }

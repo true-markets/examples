@@ -392,11 +392,62 @@ export interface QuoterStatus {
     // Requests refused for the exchange's rate limit, and how many of those paused every book.
     rateLimited?: number;
     rateLimitPauses?: number;
+    // DeFi quotes asked for, and how many of them were bought.
+    topUpQuotes?: number;
+    topUps?: number;
   };
   events: QuoterEvent[];
   warnings: string[];
   taking: QuoterTakeView | null;
+  // Buying the base asset back on DeFi. Older quoters don't send it.
+  topUp?: QuoterTopUpView | null;
   blend?: QuoterBlendView;
+}
+
+// One DeFi top-up, from the quote it bought on to the allocation.
+export interface QuoterTopUp {
+  orderId: string;
+  stage: "quoting" | "buying on DeFi" | "allocating" | "done" | "failed";
+  startedAt: string;
+  doneAt?: string;
+  spend: string; // quote currency, fee included
+  qty: string; // base asset: quoted, then received
+  price: string; // all in
+  cefiAsk: string;
+  edgeBps: number; // under the CeFi ask
+  txHash?: string;
+  explorerUrl?: string;
+  allocationId?: string;
+  allocated?: string;
+  result?: string;
+}
+
+// The last DeFi quote a book asked for, and what it decided.
+export interface QuoterTopUpCheck {
+  time: string;
+  spend: string;
+  qty: string;
+  price: string;
+  cefiAsk: string;
+  edgeBps: number | null;
+  bought: boolean;
+  decision: string;
+}
+
+export interface QuoterTopUpView {
+  enabled: boolean;
+  available: boolean;
+  listing?: { assetId: string; symbol: string; chain: string; decimals: number };
+  shortPct: number | null; // of the max position change
+  triggerPct: number;
+  targetPct: number;
+  askOverRefBps: number | null; // the free pre-check
+  blocker: string; // why no quote goes out now; empty means one would
+  nextCheckAt?: string;
+  current?: QuoterTopUp;
+  last?: QuoterTopUpCheck;
+  history: QuoterTopUp[];
+  plan?: { qty: string; spend: string }; // what a quote now would ask for
 }
 
 // How close one side is to a take. BUY takes the best ask; SELL hits the best bid.
@@ -513,6 +564,7 @@ export interface QuoterAssetBalance {
   spendable: string;
   foreignHold: string;
   ourHold: string;
+  aside?: string; // kept from every book for a DeFi top-up in flight
   free: string;
   price: string | null; // one unit in the quote currency: 1 for USDC, a book's reference mid otherwise
 }
@@ -547,4 +599,16 @@ export interface QuoterDeskStatus {
   // The request pacer every book shares. Older quoters don't send it.
   // used / usedMin: new orders and modifies in the last second / minute; peak: the most in any second over the last minute.
   rateLimit?: { perSec: number; perMin?: number; used?: number; usedMin?: number; peak?: number; pausedForMs: number; lastAt: string | null };
+  // The DeFi quote budget every book's top-ups share. Older quoters don't send it.
+  defiQuotes?: QuoterDefiQuotes;
+}
+
+// DeFi quotes share one rate limit with every user of the gateway, so the quoter keeps its own,
+// far lower one. usedMin: quotes in the last minute; limited: 429s from the gateway this run.
+export interface QuoterDefiQuotes {
+  available: boolean;
+  perMin: number;
+  usedMin: number;
+  pausedMs?: number;
+  limited: number;
 }
