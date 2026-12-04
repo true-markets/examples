@@ -974,6 +974,8 @@ func levelName(level int) string {
 		return "take"
 	case TopUpLevel:
 		return "top-up"
+	case ManualLevel:
+		return "added by hand"
 	}
 	return fmt.Sprintf("L%d", level)
 }

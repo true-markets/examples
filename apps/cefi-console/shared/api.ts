@@ -556,6 +556,11 @@ export interface QuoterTrade {
   // "cefi ask" for a DeFi top-up: refMid and edgeBps are against the CeFi best ask it was bought
   // under, it has no mark-outs, and it's left out of the edge and mark-out averages.
   benchmark?: "cefi ask";
+  // A fill of yours from outside the quoter (placed by hand) that you added to the book's position:
+  // no fair value at the time, so no edge or mark-outs, and left out of the averages. fillId is
+  // the account fill it came from.
+  manual?: boolean;
+  fillId?: string;
   // The fee charged, in quote currency, and its rate: null until the quoter reads it from the
   // account's fills (a few seconds after the fill). Older quoters don't send them.
   orderId?: string; // the exchange's id for the order that filled
@@ -706,4 +711,27 @@ export interface QuoterDefiQuotes {
   usedMin: number;
   pausedMs?: number;
   limited: number;
+}
+
+// What a reset starts from zero: the position and its cost, the PnL and volume, or the activity counts.
+export type QuoterResetPart = "position" | "pnl" | "activity";
+
+// A fill of yours from outside the quoter, offered to a book's position.
+export interface QuoterManualFill {
+  id: string;
+  orderId: string;
+  side: Side;
+  price: string;
+  qty: string;
+  feeBps?: string;
+  liquidity?: string;
+  time: string;
+}
+
+// What the quoter made of fills offered to a book: how many it added (or would, on a dry run),
+// and why it skipped the rest, by fill id.
+export interface QuoterManualResult {
+  added: number;
+  dryRun?: boolean;
+  skipped?: Record<string, string>;
 }

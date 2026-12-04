@@ -59,7 +59,6 @@ import {
   useQuoterStatus,
   useRemoveQuoterBook,
   useSession,
-  useResetQuoterPosition,
   useResetQuoterRejects,
   useSetQuoterReference,
   useUpdateQuoterParams,
@@ -73,6 +72,7 @@ import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
 import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
 import { kindFacets, matchesKind } from "../trade-kinds.ts";
+import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, StatusBadge, SymbolLink } from "./ui.tsx";
 
 // The management screen for a running cefi-quoter (apps/cefi-quoter). One quoter runs every book,
@@ -1184,8 +1184,6 @@ function PositionCard({ s }: { s: QuoterStatus }) {
   const p = s.position;
   const base = s.market.baseSymbol;
   const quote = quoteUnit(s.market.quoteSymbol);
-  const reset = useResetQuoterPosition();
-  const [confirm, setConfirm] = useState(false);
   const sinceText = new Date(p.since).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const sinceDay = new Date(p.since).toLocaleDateString([], { month: "short", day: "numeric" });
   return (
@@ -1199,37 +1197,10 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           >
             since {sinceDay}
           </span>
-          <Button size="xs" tone="ghost" onClick={() => setConfirm(true)} title="Start this book's position, PnL, volume and counts from zero">
-            <RotateCcw size={12} /> Reset
-          </Button>
+          <PositionMenu s={s} />
         </span>
       }
     >
-      {confirm && (
-        <Modal
-          title={`Reset ${s.market.symbol}'s position?`}
-          onClose={() => setConfirm(false)}
-          footer={
-            <>
-              <Button onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button
-                tone="danger"
-                onClick={() => {
-                  reset.mutate(s.market.symbol);
-                  setConfirm(false);
-                }}
-              >
-                Reset to zero
-              </Button>
-            </>
-          }
-        >
-          <p className="text-xs leading-relaxed text-muted">
-            The position ({p.qty} {base}), its average cost, realized PnL, fees, volume and activity counts start again from zero, and the max position change
-            is measured from now. Nothing is traded and your balances don't change; the trade journal keeps its history.
-          </p>
-        </Modal>
-      )}
       {/* Six rows at most, like the cards beside it, so it fits their height without scrolling. */}
       <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost`}>
         {signed(p.qty, 6)} {base}
@@ -2944,7 +2915,8 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
     () =>
       trades.map((t) => {
         const last = t.markouts[t.markouts.length - 1];
-        const priced = !t.recovered && !t.unpriced;
+        // Added by hand, recovered after a restart, or with no reference: no fair value to measure against.
+        const priced = !t.recovered && !t.unpriced && !t.manual;
         const vsAsk = !!t.benchmark;
         const notional = Number(t.notional);
         const shown = (v: number | null | undefined) => (v === null || v === undefined ? null : usd ? (v / 10_000) * notional : v);

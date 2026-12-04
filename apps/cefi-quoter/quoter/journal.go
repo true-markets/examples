@@ -61,6 +61,12 @@ type Trade struct {
 	// "cefi ask" for a DeFi top-up, an inventory buy whose point is to beat buying on the CeFi
 	// book. Such a trade gets no mark-outs and stays out of the edge and mark-out averages.
 	Benchmark string `json:"benchmark,omitempty"`
+	// Manual: a fill of yours from outside the quoter (an order placed by hand) that you added to
+	// the book's position, so selling it off counts against what it cost. It was no quoting
+	// decision, so it gets no mark-outs and stays out of the edge and mark-out averages. FillID is
+	// the account fill it came from, so it can't be added twice.
+	Manual bool   `json:"manual,omitempty"`
+	FillID string `json:"fillId,omitempty"`
 	// OrderID is the exchange's id for the order that filled; the fee is found by it. Empty for a
 	// fill the quoter couldn't tie to an exchange order, which then never gets a fee.
 	OrderID string `json:"orderId,omitempty"`
@@ -167,6 +173,56 @@ func (j *Journal) AddTopUp(m Market, f Fill, cefiAsk decimal.Decimal) {
 	if len(j.trades) > journalSize {
 		j.trades = j.trades[len(j.trades)-journalSize:]
 	}
+}
+
+// unmeasured is a trade with no fair value at its fill to measure it against: no mark-outs, and
+// left out of the edge and mark-out averages.
+func (t *Trade) unmeasured() bool {
+	return t.Recovered || t.Unpriced || t.Manual || t.Benchmark != ""
+}
+
+// ManualKind is how a fill added by hand shows in the journal.
+const ManualKind = "manual"
+
+// AddManual records a fill of yours from outside the quoter, added to a book's position. With no
+// fee given, it's found by the order id like any other fill's.
+func (j *Journal) AddManual(m Market, f Fill, fillID, liquidity string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.nextID++
+	t := &Trade{
+		ID: j.nextID, Time: f.Time, Symbol: m.Symbol, Quote: m.QuoteSymbol, Side: f.Side, Kind: ManualKind, Level: f.Level,
+		Qty: f.Qty, Price: f.Price, Notional: f.Qty.Mul(f.Price), Markouts: make([]*float64, len(MarkoutHorizons)),
+		Manual: true, FillID: fillID, OrderID: f.OrderID, Liquidity: liquidity,
+	}
+	if f.Fee != nil {
+		fee := *f.Fee
+		t.Fee = &fee
+		if t.Notional.IsPositive() {
+			bps := fee.Div(t.Notional).Mul(tenK).InexactFloat64()
+			t.FeeBps = &bps
+		}
+	}
+	j.trades = append(j.trades, t)
+	if len(j.trades) > journalSize {
+		j.trades = j.trades[len(j.trades)-journalSize:]
+	}
+}
+
+// Known says whether an account fill is already in the journal: added by hand before (by its fill
+// id), or from one of the quoter's own orders (by its order id).
+func (j *Journal) Known(fillID, orderID string) (bool, string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, t := range j.trades {
+		switch {
+		case fillID != "" && t.FillID == fillID:
+			return true, "already added"
+		case orderID != "" && t.OrderID == orderID && !t.Manual:
+			return true, "from the quoter's own order, so already counted"
+		}
+	}
+	return false, ""
 }
 
 // AddRecovered records a fill found after a restart: no fair value at the time, no mark-outs.
@@ -277,7 +333,7 @@ func (j *Journal) Restore(s JournalState, now time.Time) {
 		}
 		t.resumed = now
 		j.trades = append(j.trades, &t)
-		if t.Recovered || t.Unpriced || t.Benchmark != "" {
+		if t.unmeasured() {
 			continue
 		}
 		for k, h := range MarkoutHorizons {
@@ -422,7 +478,7 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 			s.TopUpSavings = &v
 			continue // measured against the CeFi ask, not fair value: not part of the edge
 		}
-		if t.Recovered || t.Unpriced || t.Benchmark != "" {
+		if t.unmeasured() {
 			continue // no fair value to measure it against
 		}
 		notional := t.Notional.InexactFloat64()
