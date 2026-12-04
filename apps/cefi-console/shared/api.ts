@@ -230,6 +230,9 @@ export interface QuoterParamSpec {
   // A fixed unit (bps, ms, x), "quote" for the quote currency, or "size" for a size in whichever
   // unit sizeUnit chooses (the base asset or the quote currency).
   unit?: string;
+  // The section it belongs to: knobs that work together (Ladder, Fees, Taking…). Older quoters
+  // don't send it.
+  group?: string;
   help: string;
   min?: number;
   max?: number;
@@ -442,9 +445,10 @@ export interface QuoterTopUp {
   doneAt?: string;
   spend: string; // quote currency, fee included
   qty: string; // base asset: quoted, then received
-  price: string; // all in
+  price: string; // before the fee: (spend - fee) / qty
+  fee?: string; // the DeFi venue's fee, quote currency; older quoters don't send it
   cefiAsk: string;
-  edgeBps: number; // under the CeFi ask
+  edgeBps: number; // under the CeFi ask, fee included
   txHash?: string;
   explorerUrl?: string;
   allocationId?: string;

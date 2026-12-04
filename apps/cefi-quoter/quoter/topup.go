@@ -75,7 +75,8 @@ type TopUp struct {
 	DoneAt       *time.Time       `json:"doneAt,omitempty"`
 	Spend        decimal.Decimal  `json:"spend"`   // quoted, in the quote currency, fee included
 	Qty          decimal.Decimal  `json:"qty"`     // base asset: quoted, then what the order received
-	Price        decimal.Decimal  `json:"price"`   // all in: quoted, then the order's average price
+	Price        decimal.Decimal  `json:"price"`   // before the fee: (spend - fee) / qty
+	Fee          decimal.Decimal  `json:"fee"`     // the DeFi venue's fee, in the quote currency
 	CefiAsk      decimal.Decimal  `json:"cefiAsk"` // the CeFi best ask it was measured against
 	EdgeBps      float64          `json:"edgeBps"` // how far under that ask
 	TxHash       string           `json:"txHash,omitempty"`
@@ -361,8 +362,9 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	check.Bought, check.Decision = true, "bought"
 	cur := &TopUp{
 		OrderID: q.OrderID, Stage: StageBuying, StartedAt: time.Now(), checkedAt: time.Now(),
-		Spend: q.Spend, Qty: q.Receive, Price: q.Price(), CefiAsk: check.CefiAsk, EdgeBps: *edge,
+		Spend: q.Spend, Qty: q.Receive, Fee: q.Fee, CefiAsk: check.CefiAsk, EdgeBps: *edge,
 	}
+	cur.Price = cur.priceBeforeFee()
 	st.current = cur
 	e.mu.Unlock()
 
@@ -414,12 +416,11 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 		e.mu.Unlock()
 		return
 	}
-	// Settled: count it on the book, then allocate it.
+	// Settled: count it on the book, then allocate it. The cost is what was spent, not the
+	// order's VWAP, which may or may not have the fee in it: spend less the fee over what came in.
 	if o.Executed.IsPositive() {
 		cur.Qty = o.Executed
-	}
-	if o.Vwap.IsPositive() {
-		cur.Price = o.Vwap
+		cur.Price = cur.priceBeforeFee()
 	}
 	cur.TxHash, cur.ExplorerURL = o.TxHash, o.ExplorerURL
 	e.applyTopUpFillLocked(cur)
@@ -477,9 +478,20 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 // applyTopUpFillLocked counts a settled top-up on the book like a fill: position, PnL and the trade
 // journal. The ledger isn't debited: the USDC was set aside, and stays so until the next balance
 // read shows it spent.
+// priceBeforeFee is what one unit cost at the venue, the fee aside: the fee goes on the trade and
+// into the book's fees, like an exchange fee, so the PnL is the same either way but the fee shows.
+func (t *TopUp) priceBeforeFee() decimal.Decimal {
+	if !t.Qty.IsPositive() {
+		return decimal.Zero
+	}
+	return t.Spend.Sub(t.Fee).Div(t.Qty)
+}
+
 func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
-	f := Fill{ExternalID: cur.OrderID, Side: Buy, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now()}
+	fee := cur.Fee
+	f := Fill{ExternalID: cur.OrderID, Side: Buy, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now(), Fee: &fee}
 	e.pos.apply(Buy, f.Qty, f.Price)
+	e.pos.fees = e.pos.fees.Add(fee)
 	e.stats.Fills++
 	switch {
 	case e.journal == nil:
@@ -490,7 +502,7 @@ func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	}
 	e.topUp.releaseAt = time.Now()
 	e.ledger.MarkDirty()
-	e.eventLocked("fill", fmt.Sprintf("BUY %s %s @ %s (DeFi top-up)", f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4)))
+	e.eventLocked("fill", fmt.Sprintf("BUY %s %s @ %s (DeFi top-up, fee %s %s)", f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), fee.StringFixed(4), e.market.QuoteSymbol))
 }
 
 func (e *Engine) releaseAsideLocked() {

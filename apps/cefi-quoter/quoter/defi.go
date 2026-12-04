@@ -42,6 +42,7 @@ type DefiQuote struct {
 	OrderID    string
 	Spend      decimal.Decimal // quote currency in, fee included
 	Receive    decimal.Decimal // base asset out, fee taken off
+	Fee        decimal.Decimal // what the venue charges, in the quote currency; already in Spend or Receive
 	Issues     []string        // what the gateway warns about (low liquidity, high price impact)
 	Executable bool
 	raw        any // the venue's own quote (the gateway's payloads to sign)
@@ -273,10 +274,16 @@ func (g *GatewayDefi) QuoteBuy(ctx context.Context, l DefiListing, spend decimal
 	}
 	// The fee goes on whichever side it's charged in. Whether the quote's qty already includes it
 	// isn't documented, so count it on top: the price comes out no better than it is.
+	// Fee is in the quote currency either way: a fee in the base asset is valued at the price
+	// before it.
 	if fee := dec(q.Quote.Fee); fee.IsPositive() {
 		if q.Quote.FeeAsset != "" && strings.EqualFold(q.Quote.FeeAsset, l.Symbol) {
+			if out.Receive.IsPositive() {
+				out.Fee = fee.Mul(out.Spend).Div(out.Receive)
+			}
 			out.Receive = out.Receive.Sub(fee)
 		} else {
+			out.Fee = fee
 			out.Spend = out.Spend.Add(fee)
 		}
 	}

@@ -127,6 +127,7 @@ type fakeDefi struct {
 	fx    *fakeExchange
 	mu    sync.Mutex
 	price decimal.Decimal
+	fee   decimal.Decimal // in USDC, out of the spend
 	log   []string
 	moves map[string]decimal.Decimal
 	n     int
@@ -141,7 +142,7 @@ func (f *fakeDefi) QuoteBuy(_ context.Context, _ DefiListing, spend decimal.Deci
 	defer f.mu.Unlock()
 	f.n++
 	f.log = append(f.log, "quote")
-	return DefiQuote{OrderID: fmt.Sprint("o", f.n), Spend: spend, Receive: spend.Div(f.price).Truncate(8), Executable: true}, nil
+	return DefiQuote{OrderID: fmt.Sprint("o", f.n), Spend: spend, Receive: spend.Sub(f.fee).Div(f.price).Truncate(8), Fee: f.fee, Executable: true}, nil
 }
 
 func (f *fakeDefi) Execute(context.Context, DefiQuote) error {
@@ -322,5 +323,36 @@ func TestTopUpsShareTheQuoteBudget(t *testing.T) {
 	blocked := a.Status().TopUp.Blocker + " | " + b.Status().TopUp.Blocker
 	if !strings.Contains(blocked, "budget used up") {
 		t.Fatalf("the other book should wait on the budget: %s", blocked)
+	}
+}
+
+// A top-up's fee goes on its trade and into the book's fees, as an exchange fee does, and the
+// trade's price is the venue's before it.
+func TestTopUpRecordsTheDefiFee(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50000"), fee: d("1"), moves: map[string]decimal.Decimal{}}
+	desk := startTopUpDesk(t, fx, defi, 4)
+	e := shortBook(t, desk, "BTC-USDC", "BTC-USD", "50000", "51000", topUpParams())
+	before := e.Status().Position.Fees
+
+	waitFor(t, "the top-up to finish", func() bool { return len(e.Status().TopUp.History) == 1 })
+	var tr *Trade
+	for _, x := range desk.Trades(0).Trades {
+		if x.Kind == TopUpKind {
+			x := x
+			tr = &x
+		}
+	}
+	if tr == nil || tr.Fee == nil || !tr.Fee.Equal(d("1")) || tr.FeeBps == nil || tr.Liquidity != "DEFI" {
+		t.Fatalf("top-up trade %+v", tr)
+	}
+	if diff := tr.Price.Sub(d("50000")).Abs(); diff.GreaterThan(d("1")) {
+		t.Fatalf("priced at %s, not the venue's 50000 before its fee", tr.Price)
+	}
+	if fees := e.Status().Position.Fees.Sub(before); !fees.Equal(d("1")) {
+		t.Fatalf("book fees up %s", fees)
+	}
+	if h := e.Status().TopUp.History[0]; !h.Fee.Equal(d("1")) {
+		t.Fatalf("history %+v", h)
 	}
 }

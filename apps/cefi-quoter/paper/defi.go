@@ -77,7 +77,8 @@ func (d *Defi) QuoteBuy(_ context.Context, l quoter.DefiListing, spend decimal.D
 	d.n++
 	id := fmt.Sprintf("paper-defi-%d", d.n)
 	d.quotes[id] = defiQuote{asset: l.AssetID, spend: spend, receive: receive}
-	return quoter.DefiQuote{OrderID: id, Spend: spend, Receive: receive, Executable: true}, nil
+	fee := spend.Mul(decimal.NewFromFloat(d.FeeBps / 10_000))
+	return quoter.DefiQuote{OrderID: id, Spend: spend, Receive: receive, Fee: fee, Executable: true}, nil
 }
 
 func (d *Defi) Execute(_ context.Context, q quoter.DefiQuote) error {

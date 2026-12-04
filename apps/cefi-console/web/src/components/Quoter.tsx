@@ -2538,7 +2538,14 @@ function TopUpLine({ t, base }: { t: QuoterTopUp; base: string }) {
         <span>
           {fmtQty(t.qty)} {base} @ {fmtPrice(t.price)}
         </span>
-        <span className="text-faint">{t.edgeBps.toFixed(0)} bps under ask</span>
+        {t.fee !== undefined && Number(t.fee) > 0 && (
+          <span className="text-faint" title="The DeFi venue's fee, in the quote currency: on the trade and in the book's fees">
+            fee {Number(t.fee).toFixed(2)}
+          </span>
+        )}
+        <span className="text-faint" title="Under the CeFi best ask, the fee included">
+          {t.edgeBps.toFixed(0)} bps under ask
+        </span>
         <span className="ml-auto text-faint">{ago(Date.parse(t.doneAt ?? t.startedAt))}</span>
       </div>
       {(t.result || t.explorerUrl) && (

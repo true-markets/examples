@@ -64,10 +64,23 @@ type Trade struct {
 	// doesn't carry it, so it's nil until the account's fills are next read (every few seconds).
 	Fee       *decimal.Decimal `json:"fee"`
 	FeeBps    *float64         `json:"feeBps"`
-	Liquidity string           `json:"liquidity,omitempty"` // MAKER, TAKER or SETTER
+	Liquidity string           `json:"liquidity,omitempty"` // MAKER, TAKER, SETTER, or DEFI for a top-up
 	// resumed is when this run restored the trade: a mark-out that came due before then was
 	// missed, however recently.
 	resumed time.Time
+}
+
+// knownFee puts on the fee a fill came with (a DeFi top-up's); Liquidity reads DEFI.
+func (t *Trade) knownFee(f Fill) {
+	if f.Fee == nil {
+		return
+	}
+	fee := *f.Fee
+	t.Fee, t.Liquidity = &fee, "DEFI"
+	if t.Notional.IsPositive() {
+		bps := fee.Div(t.Notional).Mul(tenK).InexactFloat64()
+		t.FeeBps = &bps
+	}
 }
 
 // Journal is the desk's trade log, shared by every book.
@@ -119,6 +132,7 @@ func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
 	if t.Time.IsZero() {
 		t.Time = time.Now()
 	}
+	t.knownFee(f)
 	j.trades = append(j.trades, t)
 	if len(j.trades) > journalSize {
 		j.trades = j.trades[len(j.trades)-journalSize:]
@@ -145,6 +159,7 @@ func (j *Journal) addUnmeasured(m Market, f Fill, recovered bool) {
 	if t := j.trades[len(j.trades)-1]; t.Time.IsZero() {
 		t.Time = time.Now()
 	}
+	j.trades[len(j.trades)-1].knownFee(f)
 	if len(j.trades) > journalSize {
 		j.trades = j.trades[len(j.trades)-journalSize:]
 	}

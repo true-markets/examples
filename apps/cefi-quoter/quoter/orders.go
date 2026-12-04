@@ -117,6 +117,9 @@ type Fill struct {
 	Price      decimal.Decimal
 	Qty        decimal.Decimal
 	Time       time.Time
+	// Fee is set for a fill whose fee is known when it's counted (a DeFi top-up's), in the quote
+	// currency. An exchange fill's fee comes later, from the account's fills.
+	Fee *decimal.Decimal
 }
 
 // DropCopyResult is what one drop copy changed, for the engine to act on.
