@@ -36,7 +36,6 @@ export class LiveBackend implements Backend {
   private readonly tokens: TokenSource;
   private readonly hosts;
   private instrumentCache: { at: number; list: Instrument[] } | undefined;
-  private cefiAssetNames: Map<string, string> | undefined;
   // After a 429, requests to that API wait until the limit's window resets instead of adding to it.
   private pausedUntil: Record<"cefi" | "gateway", number> = { cefi: 0, gateway: 0 };
   private cache = new Map<string, { at: number; value: unknown; inflight?: Promise<unknown> }>();
@@ -393,11 +392,13 @@ export class LiveBackend implements Backend {
     return [...(await this.assetNames()).values()];
   }
 
-  private async assetNames(): Promise<Map<string, string>> {
-    if (this.cefiAssetNames) return this.cefiAssetNames;
-    const assets = await this.all<{ id: string; fields?: { name?: string } }>("/assets");
-    this.cefiAssetNames = new Map(assets.map((a) => [a.id, a.fields?.name ?? a.id]));
-    return this.cefiAssetNames;
+  // CeFi asset id → name. Re-read every 2 minutes, so an asset the exchange lists after the
+  // server started becomes allocatable without a restart.
+  private assetNames(): Promise<Map<string, string>> {
+    return this.cached("cefi-assets", 120_000, async () => {
+      const assets = await this.all<{ id: string; fields?: { name?: string } }>("/assets");
+      return new Map(assets.map((a) => [a.id, a.fields?.name ?? a.id]));
+    });
   }
 
   private async cefiBalances(): Promise<{ balances: CefiBalance[]; feesHold: string; unsettledFees: string }> {

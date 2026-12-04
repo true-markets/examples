@@ -61,7 +61,7 @@ A **Trading | Quoter** switch appears in the header. The Quoter screen has:
 2. Move it into `.secrets/` (gitignored). With a key there, the quoter runs live.
 3. Allocate the funds you want quoted to CeFi. The console's Balances panel does this.
 4. Set `TM_ENV` (`uat` or `production`).
-5. Start it and add books on the Quoter screen. The list is every active instrument on the exchange. Give each book a `quoteSize` that clears the exchange's $1 minimum at its price (the screen warns when it doesn't), and when several books share a quote asset, a `maxQuoteAlloc` each (see below).
+5. Start it and add books on the Quoter screen. The list is every active instrument on the exchange, re-read every 5 minutes, so a book the exchange lists later shows up without a restart (adding one by symbol through the API reads the list again right away). Give each book a `quoteSize` that clears the exchange's $1 minimum at its price (the screen warns when it doesn't), and when several books share a quote asset, a `maxQuoteAlloc` each (see below).
 6. Check each preview ladder, then press **Start quoting**.
 
 On start-up it cancels any orders an earlier run left on any book (recognized by the `cq` prefix on their client order ids), so a crash never leaves quotes it can't see.
@@ -87,13 +87,14 @@ The connection is plain FIX over TCP, not TLS: the private network is what prote
                       │  desk: routes each message to its book                        │
  Coinbase/HL/Kraken ─▶│   ┌─ book BTC-USDC ─────────────────────────────┐             │
   (one connection,    │   │ reference ─▶ ladder ─▶ plan ─▶ reserve ─▶ send ──REST/FIX──▶ exchange
-   every product)     │   │ EBBO, drop copy ─▶ order book, position      │   ▲         │
- CeFi WS: EBBO ──────▶│   └──────────────────────────────────────────────┘   │         │
+   every product)     │   │ EBBO, depth, drop copy ─▶ orders, position   │   ▲         │
+ CeFi WS: EBBO,DEPTH─▶│   └──────────────────────────────────────────────┘   │         │
  CeFi WS: DROPCOPY ──▶│   ┌─ book ETH-USDC ── (the same) ──────────────────┐ │         │
                       │   └────────────────────────────────────────────────┘ │         │
                       │                                                      │         │
  GET /balances ──────▶│   ledger: one view of the balances for every book ───┘         │
   (every 10 s)        │                                                                │
+ GET /orders/trade ──▶│   journal: each fill's fee, while any is still missing         │
                       └────────────────────── management API :4860 ────────────────────┘
                                                     ▲
                                          CeFi Console / curl
@@ -138,7 +139,19 @@ Resting quotes alone can jam a book. A move fills one side up to the max positio
 - **Profit taker (on by default).** While long, it sells into the best bid; while short, it buys the best ask, when that price beats the skewed mid by enough. "Enough" starts at `TAKE_EDGE_BPS` and falls toward `TAKE_FLATTEN_FLOOR_BPS` as the position nears the max position change: a full book gets out readily, a nearly flat one waits for a good price. It never closes below what the position cost, after the taker fee. Getting flat isn't worth booking a loss, so an underwater position is left for the ladder's quotes to work off.
 - **Takeout (off by default).** It crosses to build a position when the book sits at least `TAKE_EDGE_BPS` past fair value, betting the dislocation closes. Past half the max position change it needs more edge and takes less, and it stops at 90%, so there's always room left for the ladder and for getting out.
 
-All take edges are measured against the skewed mid, net of `TAKER_FEE_BPS`. They count only other people's orders: if our own quote is the best price, it's subtracted, so a take never trades with ourselves. A take is sized to the least of what the book shows, `TAKE_MAX_SIZE`, the room under the max position change (a profit take stops at flat) and what's free. It reserves its funds from the shared ledger like any order. If a profit take has the edge but the book's own quotes on that side hold everything, it cancels the outermost quote first and takes on the next cycle. One take is in flight at a time, at most one per `TAKE_COOL_DOWN_MS`. Takes show on the Quoter screen's Activity card and in the event feed.
+All take edges are measured against the skewed mid, net of the taker fee (see Fees below): with a 25 bps take edge and a 5 bps taker fee, a takeout needs the book 30 bps past fair value. The Quoter screen shows each side's edge after the fee, and the fee itself. They count only other people's orders: if our own quote is the best price, it's subtracted, so a take never trades with ourselves. A take is sized to the least of what the book shows, `TAKE_MAX_SIZE`, the room under the max position change (a profit take stops at flat) and what's free. It reserves its funds from the shared ledger like any order. If a profit take has the edge but the book's own quotes on that side hold everything, it cancels the outermost quote first and takes on the next cycle. One take is in flight at a time, at most one per `TAKE_COOL_DOWN_MS`. Takes show on the Quoter screen's Activity card and in the event feed.
+
+### Fees
+
+CeFi charges three rates, in bps of notional (negative is a rebate): **taker** on an order that crosses the spread, **maker** on a resting order that fills, and **setter** on a resting order that filled while it was the order that set the best bid or ask (entered strictly better than every other order on its side; Rulebook 2.14.2). The quoter reads the account's rates from `GET /v1/cefi/clients/fees` at start and every 5 minutes. It reads `setter_fee_bps` when the exchange returns one; until then setters are charged the maker rate, as the rulebook says.
+
+They price like this:
+
+- **Quotes.** Every level sits Spread plus the maker fee from the mid, so Spread is your edge after the fee.
+- **Setter rebate.** When the setter fee is below the maker fee, the first level may move in by up to the difference, to one tick better than everyone else's best price, as the rebate makes up the edge. It only moves as far as it needs to: if its normal price already sets the best, it stays there and the rebate is extra. The Ladder card marks such a target "set". Deeper levels don't move.
+- **Takes.** Every take's edge is counted after the taker fee, and a profit take must clear the position's cost plus the fee.
+
+Each book can override the exchange's rates: turn on **Override exchange fees** in its parameters and set **Maker fee**, **Taker fee** and **Setter fee**. Those parameters also price a book until the exchange's rates are first read. The Fees heading in Parameters shows what the book prices with now and what the exchange last reported. `OVERRIDE_FEES`, `MAKER_FEE_BPS`, `TAKER_FEE_BPS` and `SETTER_FEE_BPS` set the starting values. In paper mode the "exchange" reports `PAPER_MAKER_FEE_BPS` and `PAPER_TAKER_FEE_BPS`.
 
 In paper mode the exchange's best bid and offer are the reference's, with its sizes, so takes fill against the live Coinbase or Hyperliquid book. Because that's the same book the quoter prices from, takes are rare there unless you lower the take edge. Live, they fire when the CeFi book moves away from the reference.
 
@@ -148,7 +161,9 @@ Left out of the port: the momentum taker (retired in the Python quoter: it made 
 
 Every fill goes in a journal ([quoter/journal.go](quoter/journal.go)) with its **edge at fill**: how far the price was from fair value (the reference mid) in your favor, in bps. The same measure is taken again 30 seconds and 5 minutes later; those are the **mark-outs**. A maker is filled exactly when the market moves through its quote, so the mid often keeps going. A fill with +10 bps of edge that marks out at −5 bps was a loser, however good it looked when it happened. That's adverse selection, and it's what the spread has to pay for. **Kept** is the mark-out over the edge at fill: 100% means the edge held, and below 0 means the market took all of it and more. It's left blank when the edge at fill is under 1 bps, where the ratio means nothing. A fill that came in while the book had no reference price has no edge to measure; it shows — and is left out of the averages.
 
-The Quoter screen's Trades view shows every fill with its mark-outs, and a summary per book and across all books, weighted by notional. Watch it when you change the spread: a wider spread earns more edge at fill, and the mark-outs show how much of it survives. The journal is saved in the state file, so it survives a restart.
+**Fees.** The drop copy doesn't say what a fill cost. So while any fill from the last hour has no fee yet, the quoter reads the account's fills (`GET /orders/trade`, on the balance cadence) and charges each of its fills its order's `trade_fee_bps` on the fill's own notional. The fee goes on the trade, with whether it was a maker or taker fill, and into the book's position, where it's counted against the PnL. Realized and open PnL are before fees, so the Quoter screen shows them and the fees side by side, and the PnL after fees. A fill that can't be tied to an exchange order, or whose fee doesn't turn up within the hour, is left without one.
+
+The Quoter screen's Trades view shows every fill with its mark-outs and fee, and a summary per book and across all books, weighted by notional. Watch it when you change the spread: a wider spread earns more edge at fill, and the mark-outs show how much of it survives. The journal is saved in the state file, so it survives a restart.
 
 ### Following orders: the drop copy
 
@@ -170,7 +185,7 @@ Each book's fair value is a **blend**: a weighted average of one or more sources
 | Crypto | Coinbase Exchange's ticker for the base asset in USD | BTC-USDC prices off `BTC-USD` |
 | Tokenized stock | Hyperliquid's perp on the stock, on its `xyz` equities dex | GOOGLC-USDC (Alphabet) prices off `hyperliquid:xyz:GOOGL` |
 
-Coinbase Exchange lists no stocks, so a stock book can't use the crypto default. The quoter asks the public asset catalog (`GET /v1/gateway/assets?asset_class=stock`, no key) which listings are tokenized stocks, then takes the ticker from the issuer's naming rule, read from the listing's slug. Coinbase tokenized stocks drop a trailing C (GOOGLC to GOOGL). Robinhood tokens are the ticker itself (NVDA). A stock from any other issuer has no default; name its reference when you add it.
+Coinbase Exchange lists no stocks, so a stock book can't use the crypto default. The quoter asks the public asset catalog (`GET /v1/gateway/assets?asset_class=stock`, no key) which listings are tokenized stocks, then takes the ticker from the issuer's naming rule. The issuer is the catalog's `issuer` field, or the end of the listing's slug when that's missing. Coinbase tokenized stocks drop a trailing C (GOOGLC to GOOGL, ANTC to ANT). Robinhood tokens are the ticker itself (NVDA, SPY). A stock from any other issuer has no default; name its reference when you add it. The ticker is only a guess at what other venues call the stock: a source is suggested only where a venue lists it, so SPY, which has no Hyperliquid perp, gets Kraken's SPYx/USD alone.
 
 Why Hyperliquid: real-time quotes on the stock itself need an account or come 15 minutes late. Hyperliquid's equity perps are keyless, pushed every block, open 24/7 and deep. The cost is that a perp's mid carries its funding premium, usually a few bps, which this quoter doesn't remove.
 
@@ -244,13 +259,13 @@ Before a book sends a new order or a modify, it calls `Ledger.Reserve`. That han
 
 ### Restarts: the state file
 
-Each book's position, average cost, PnL, volume, activity counts and recent events carry across restarts, and so does the trade journal. They live in a state file, one per environment: `state.production.json`, `state.uat.json` or `state.paper.json` (`QUOTER_STATE_FILE` to put it elsewhere). The quoter writes it every two seconds when something changed, and once more on shutdown, in one step so a crash never leaves half a file. Settings stay in `books.json`. The state is about what happened; the books file is about what you want.
+Each book's position, average cost, PnL, fees, volume, activity counts and recent events carry across restarts, and so does the trade journal. They live in a state file, one per environment: `state.production.json`, `state.uat.json` or `state.paper.json` (`QUOTER_STATE_FILE` to put it elsewhere). The quoter writes it every two seconds when something changed, and once more on shutdown, in one step so a crash never leaves half a file. Settings stay in `books.json`. The state is about what happened; the books file is about what you want.
 
-- **The position counts from a point you choose.** Each book's Position card says since when: its first start, or the last time you pressed **Reset** (`POST /api/books/{symbol}/reset`). The max position change is measured from there. Reset starts the position, PnL, volume and counts from zero. It trades nothing, changes no balance, and leaves the trade journal alone.
+- **The position counts from a point you choose.** Each book's Position card says since when: its first start, or the last time you pressed **Reset** (`POST /api/books/{symbol}/reset`). The max position change is measured from there. Reset starts the position, PnL, fees, volume and counts from zero. It trades nothing, changes no balance, and leaves the trade journal alone.
 - **A crash doesn't lose fills.** A clean shutdown pulls every quote first, so nothing can fill while the quoter is down. A crash (or `kill -9`) can leave quotes resting, and they can keep filling until the next start cancels them. The state lists what each book had resting and how much of each order had filled. On the next start, after those orders are canceled, the quoter reads the exchange's recent order history. Whatever filled since the save goes into the position, priced at the order's last price (what a resting post-only order trades at). The log, the event feed and the trade journal mark these fills as filled while the quoter was down. They're left out of the edge averages, since there was no fair value at the time to measure them against.
 - **Mark-outs that came due while it was down stay empty.** The price at that moment is gone, and marking late would be wrong. Ones still to come are taken as usual.
 - **Each book waits for its reference sources.** They connect one at a time and rarely agree to the bps, so for the first 10 seconds a book with a blend waits for every weighted source to report before it prices off the ones that have. Quoting around the first source alone gets picked off as the rest arrive.
-- **Paper mode carries its account too.** `state.paper.json` keeps the paper balances, so restored positions still match them. `PAPER_BALANCES` only sets the balances the first time.
+- **Paper mode carries its account too.** `state.paper.json` keeps the paper balances, so restored positions still match them. `PAPER_BALANCES` only sets the balances the first time. Paper fills pay `PAPER_MAKER_FEE_BPS` or `PAPER_TAKER_FEE_BPS` (0 by default, like the published CeFi schedule) out of the USDC balance.
 - **It belongs to one account.** A state file from another client is refused at start, rather than overwritten. Books start stopped, as always, unless `QUOTER_AUTOSTART` is on.
 
 To start everything from zero, stop the quoter and delete the state file.
@@ -286,7 +301,10 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `TAKE_FLATTEN_FLOOR_BPS` | 2 | The least edge a profit take accepts, reached at the max position change |
 | `TAKE_MAX_SIZE` | 20 | Largest single take, in `SIZE_UNIT` |
 | `TAKE_COOL_DOWN_MS` | 3000 | Least time between two takes on a book |
-| `TAKER_FEE_BPS` | 0 | Your taker fee. Every take edge is counted after it; the published CeFi schedule is 0 |
+| `OVERRIDE_FEES` | false | Price with the fee parameters below instead of the account's rates from the exchange |
+| `MAKER_FEE_BPS` | 0 | Maker fee, until the exchange's is read or when overriding. Every level's spread is counted after it |
+| `TAKER_FEE_BPS` | 0 | Taker fee, likewise. Every take edge is counted after it |
+| `SETTER_FEE_BPS` | 0 | Setter fee, likewise. Negative is a rebate, which lets the first level sit tighter to set the best price |
 
 Sizes in USDC are the easy default: one set of numbers works on any book, from BTC to a $270 tokenized stock, and a $10 level stays $10 as the price moves. The exchange still sizes orders in the base asset, so each level is rounded down to the book's lot: $2.18 of GOOGLC at $272 is 0.008, which the 0.001 lot leaves as 0.007 ($1.91). Each book has its own **Sizes in** switch at the top of its parameters on the Quoter screen; flipping it converts that book's sizes at the current reference price. Books saved before this setting existed keep their sizes in the base asset.
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -76,36 +77,41 @@ type Engine struct {
 	book   *Book
 	wake   chan struct{}
 
-	mu          sync.Mutex
-	params      Params
-	enabled     bool
-	started     time.Time
-	since       time.Time // when the position started counting: the first start, or the last reset
-	ref         *reference.Tick
-	refProblem  string // why the blended reference has no price, if it hasn't
-	bestBid     *decimal.Decimal
-	bestAsk     *decimal.Decimal
-	bestBidQty  decimal.Decimal
-	bestAskQty  decimal.Decimal
-	ebboAt      time.Time
-	lastTake    time.Time
-	takeView    *TakeView
-	journal     *Journal
-	conns       map[string]*ConnState
-	budgetBase  decimal.Decimal
-	budgetQuote decimal.Decimal
-	pos         position
-	stats       Stats
-	events      []Event
-	cooldown    map[string]time.Time
-	needResync  bool
-	resyncAt    time.Time
-	lastSend    time.Time
-	orphans     []string
-	lastLadder  Ladder
-	lastHalt    string
-	bandRejects []time.Time // price-band rejects in the last minute, for the band reject limit
-	rejects     []Reject    // the latest rejects and failed requests, oldest first
+	mu         sync.Mutex
+	params     Params
+	enabled    bool
+	started    time.Time
+	since      time.Time // when the position started counting: the first start, or the last reset
+	ref        *reference.Tick
+	refProblem string // why the blended reference has no price, if it hasn't
+	bestBid    *decimal.Decimal
+	bestAsk    *decimal.Decimal
+	bestBidQty decimal.Decimal
+	bestAskQty decimal.Decimal
+	ebboAt     time.Time
+	depth      *depthBook // the exchange's book, for what closing the position would fetch
+	// exchangeFees is the account's fee rates as last read from the exchange, nil until then.
+	exchangeFees *ExchangeFees
+	lastTake     time.Time
+	takeView     *TakeView
+	journal      *Journal
+	conns        map[string]*ConnState
+	budgetBase   decimal.Decimal
+	budgetQuote  decimal.Decimal
+	pos          position
+	stats        Stats
+	events       []Event
+	cooldown     map[string]time.Time
+	needResync   bool
+	resyncAt     time.Time
+	lastSend     time.Time
+	orphans      []string
+	lastLadder   Ladder
+	lastHalt     string
+	lastHaltLog  time.Time   // when the halt was last logged
+	haltSince    time.Time   // when the current halt began
+	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
+	rejects      []Reject    // the latest rejects and failed requests, oldest first
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -155,6 +161,7 @@ type Event struct {
 
 func NewEngine(market Market, params Params, venue Venue, ledger *Ledger, tx Transport, book *Book, enabled bool, log *slog.Logger) *Engine {
 	e := &Engine{
+		depth:    newDepthBook(),
 		market:   market,
 		log:      log,
 		venue:    venue,
@@ -238,6 +245,25 @@ func (e *Engine) OnEBBO(d tm.EBBO) {
 		e.bestAskQty = dec(d.Info.BestAsk.Qty)
 	}
 	e.ebboAt = time.Now()
+	e.mu.Unlock()
+}
+
+// OnDepth takes one DEPTH message for this book. It returns false when an update was missed, so
+// the caller can ask the exchange for a fresh snapshot.
+func (e *Engine) OnDepth(update string, d tm.Depth, seqnum string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.depth.apply(update, d, seqnum)
+}
+
+// AddFee adds what the exchange charged for one of this book's fills, once it's known: the fee
+// isn't on the drop copy, so it comes later from the account's fills. A fill from before the
+// position was last reset isn't counted in it, so neither is its fee.
+func (e *Engine) AddFee(f FeeAt) {
+	e.mu.Lock()
+	if !f.At.Before(e.since) {
+		e.pos.fees = e.pos.fees.Add(f.Fee)
+	}
 	e.mu.Unlock()
 }
 
@@ -445,14 +471,18 @@ func (e *Engine) cycle(ctx context.Context) {
 	e.takeView = view
 
 	halt, pull := e.haltReasonLocked()
-	// Logged when the reason changes, not every cycle: "(1.2s)" ticking up isn't a new reason.
-	if kind, _, _ := strings.Cut(halt, " ("); kind != e.lastHalt {
-		if halt != "" {
-			e.log.Info("not quoting", "reason", halt)
-		} else {
+	// Logged when the reason changes, not every cycle: a figure in it moving ("571 bps", "(1.2s)")
+	// isn't a new reason. A halt that lasts is logged again every haltRelog, with its figures now.
+	if kind := haltKind(halt); kind != e.lastHalt || (halt != "" && time.Since(e.lastHaltLog) >= haltRelog) {
+		if halt == "" {
 			e.log.Info("quoting")
+		} else if kind == e.lastHalt {
+			e.log.Info("still not quoting", "reason", halt, "since", e.haltSince.Format(time.RFC3339))
+		} else {
+			e.log.Info("not quoting", "reason", halt)
+			e.haltSince = time.Now()
 		}
-		e.lastHalt = kind
+		e.lastHalt, e.lastHaltLog = kind, time.Now()
 	}
 	if halt != "" {
 		e.mu.Unlock()
@@ -510,13 +540,53 @@ func (e *Engine) ladderLocked(p Params) Ladder {
 	p = p.InBase(e.ref.Mid) // sizes set in the quote currency become base at this price
 	e.budgetQuote = e.ledger.Budget(e.book, e.market.QuoteAssetID, p.MaxQuoteAlloc).Mul(feeHeadroom)
 	e.budgetBase = e.ledger.Budget(e.book, e.market.BaseAssetID, p.MaxBaseAlloc)
+	orders := e.book.Snapshot()
 	return BuildLadder(LadderInput{
 		Reference:   e.ref.Mid,
 		Params:      p,
 		Position:    e.pos.qty,
 		BudgetQuote: e.budgetQuote,
 		BudgetBase:  e.budgetBase,
+		Fees:        e.feesLocked(p).FeeRates,
+		OtherBid:    e.otherBestLocked(Buy, orders),
+		OtherAsk:    e.otherBestLocked(Sell, orders),
 	})
+}
+
+// otherBestLocked is the best price other people show on one side, our own resting quotes left
+// out: from the full book when it's in, else from the best bid and ask, which only tell it when
+// someone other than us is at the best price.
+func (e *Engine) otherBestLocked(side Side, orders []Order) OtherBest {
+	own := map[string]decimal.Decimal{}
+	for _, o := range orders {
+		if !o.Take && o.Side == side {
+			k := o.EffectivePrice().String()
+			own[k] = own[k].Add(o.EffectiveLeaves())
+		}
+	}
+	if e.depth.ok {
+		for _, l := range e.depth.levels(side) {
+			if l.qty.GreaterThan(own[l.price.String()]) {
+				price := l.price
+				return OtherBest{Price: &price, Known: true}
+			}
+		}
+		return OtherBest{Known: true}
+	}
+	best, qty := e.bestBid, e.bestBidQty
+	if side == Sell {
+		best, qty = e.bestAsk, e.bestAskQty
+	}
+	switch {
+	case e.ebboAt.IsZero():
+		return OtherBest{}
+	case best == nil:
+		return OtherBest{Known: true}
+	case qty.GreaterThan(own[best.String()]):
+		price := *best
+		return OtherBest{Price: &price, Known: true}
+	}
+	return OtherBest{}
 }
 
 // haltReasonLocked says why the quoter shouldn't send new quotes right now ("" if it should),
@@ -794,7 +864,8 @@ func (e *Engine) maybeResync(ctx context.Context) {
 type position struct {
 	qty      decimal.Decimal // + long, - short, in base
 	avgCost  decimal.Decimal
-	realized decimal.Decimal // in quote
+	realized decimal.Decimal // in quote, before fees
+	fees     decimal.Decimal // in quote: what the exchange charged for the fills counted here
 	volBase  decimal.Decimal
 	volQuote decimal.Decimal
 }
@@ -996,8 +1067,11 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 		}
 		return decimal.Max(qty, decimal.Zero)
 	}
+	// Takes pay the taker fee in use (the exchange's, or the book's override).
+	tp := set.InBase(e.ref.Mid)
+	tp.TakerFeeBps = e.feesLocked(set).TakerBps
 	view, d := evaluateTakes(takeInput{
-		Params:    set.InBase(e.ref.Mid),
+		Params:    tp,
 		Mid:       mid,
 		Position:  e.pos.qty,
 		AvgCost:   e.pos.avgCost,
@@ -1089,4 +1163,15 @@ func (e *Engine) executeTake(ctx context.Context, d *takeDecision, quotes []Orde
 		e.book.SetOrderID(o.ExternalID, id)
 	}
 	e.after(Step{Kind: Create, Side: d.Side, Level: TakeLevel, Price: o.Price, Qty: o.Qty}, o.ExternalID, err)
+}
+
+// haltRelog is how often a halt that lasts is logged again.
+const haltRelog = 10 * time.Second
+
+var haltFigures = regexp.MustCompile(`-?\d[\d.,]*`)
+
+// haltKind is a halt reason without its figures, so the same halt with a number that moves each
+// cycle ("571 bps above", "(1.2s)") reads as the same halt.
+func haltKind(halt string) string {
+	return haltFigures.ReplaceAllString(halt, "#")
 }

@@ -279,6 +279,49 @@ func (c *REST) Clients(ctx context.Context) ([]struct {
 	return p.Data, err
 }
 
+// ClientFees is the account's fee rates (GET /clients/fees), in bps of notional as strings;
+// negative is a rebate. A setter fill (a resting order that set the best bid or ask) is charged
+// the maker rate unless the exchange returns a setter rate of its own. SetterFeeBps is empty
+// while it doesn't.
+type ClientFees struct {
+	ClientID     Str    `json:"client_id"`
+	MakerFeeBps  string `json:"maker_fee_bps"`
+	TakerFeeBps  string `json:"taker_fee_bps"`
+	SetterFeeBps string `json:"setter_fee_bps"`
+}
+
+// ClientFees reads this client's fee rates. The response is read either bare or in the usual
+// {"data": [...]} page.
+func (c *REST) ClientFees(ctx context.Context) (*ClientFees, error) {
+	var raw json.RawMessage
+	if err := c.do(ctx, http.MethodGet, "/clients/fees", nil, nil, &raw); err != nil {
+		return nil, err
+	}
+	var paged struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &paged) == nil && len(paged.Data) > 0 && string(paged.Data) != "null" {
+		raw = paged.Data
+	}
+	var out ClientFees
+	if len(raw) > 0 && raw[0] == '[' {
+		var list []ClientFees
+		if err := json.Unmarshal(raw, &list); err != nil {
+			return nil, err
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("GET /clients/fees: no rates returned")
+		}
+		out = list[0]
+	} else if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out.MakerFeeBps == "" && out.TakerFeeBps == "" {
+		return nil, fmt.Errorf("GET /clients/fees: no maker_fee_bps or taker_fee_bps in the response")
+	}
+	return &out, nil
+}
+
 // Balances is one CeFi client's balances (GET /balances).
 type Balances struct {
 	FeesHold      string `json:"fees_hold"`
@@ -349,6 +392,25 @@ func (c *REST) ActiveOrders(ctx context.Context) ([]RestOrder, error) {
 // quoter was down.
 func (c *REST) RecentOrders(ctx context.Context) ([]RestOrder, error) {
 	return pages[RestOrder](ctx, c, "/orders", nil, 20)
+}
+
+// TradeFill is one of the account's fills from GET /orders/trade: one match on one order, with
+// the fee the exchange charged for it.
+type TradeFill struct {
+	OrderID   Str    `json:"order_id"`
+	MatchID   Str    `json:"match_id"`
+	Side      string `json:"side"`
+	Price     string `json:"trade_price"`
+	Qty       string `json:"trade_qty"`
+	FeeBps    string `json:"trade_fee_bps"`
+	Liquidity string `json:"liq_flag"` // MAKER, TAKER or SETTER
+	Timestamp string `json:"timestamp"`
+}
+
+// Trades is the account's fills, newest first, up to max pages of 100.
+func (c *REST) Trades(ctx context.Context, max int) ([]TradeFill, error) {
+	q := url.Values{"timestamp": {strconv.FormatInt(time.Now().UnixNano(), 10)}}
+	return pages[TradeFill](ctx, c, "/orders/trade", q, max)
 }
 
 // NewOrder is the body of POST /orders.

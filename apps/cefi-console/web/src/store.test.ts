@@ -48,3 +48,33 @@ describe("fills", () => {
     expect(store.fills.map((f) => f.id).sort()).toEqual(["M2:O2", "M3:O2"]);
   });
 });
+
+describe("orders after a reconnect", () => {
+  const order = (id: string, ts: string, status: "ACTIVE" | "FILLED" = "ACTIVE") =>
+    ({ order_id: id, symbol: "TSLA-USDC", side: "BUY", order_type: "LIMIT", time_in_force: "GTC", status, price: "390", quantity: "0.1", timestamp: ts }) as const;
+  const dropcopy = (update: "SNAPSHOT" | "UPDATE", o: ReturnType<typeof order>) => store.handle({ seqnum: "1", channel: "DROPCOPY", update, data: o });
+  const complete = () => store.handle({ seqnum: "1", channel: "DROPCOPY", update: "SNAPSHOT_COMPLETE", item: "CLIENT/x" });
+
+  it("closes an order the new snapshot leaves out, so pulled quotes don't stay open beside their replacements", () => {
+    store.beginDropcopySnapshot();
+    dropcopy("SNAPSHOT", order("old", "1000"));
+    complete();
+    // The line drops; the quoter pulls "old" and places "new" while we're away.
+    store.beginDropcopySnapshot();
+    dropcopy("UPDATE", order("placed-during", "3000"));
+    dropcopy("SNAPSHOT", order("new", "2000"));
+    complete();
+    expect(store.orders.get("old")?.status).toBe("CANCELED");
+    expect(store.orders.get("new")?.status).toBe("ACTIVE");
+    expect(store.orders.get("placed-during")?.status).toBe("ACTIVE");
+    // REST can still say it filled instead: its newer timestamp wins.
+    store.seedOrders([{ ...store.orders.get("old")!, status: "FILLED", updatedNs: "1500" }]);
+    expect(store.orders.get("old")?.status).toBe("FILLED");
+  });
+
+  it("closes everything when the snapshot is empty", () => {
+    store.beginDropcopySnapshot();
+    complete();
+    expect([...store.orders.values()].filter((o) => o.status === "ACTIVE")).toEqual([]);
+  });
+});

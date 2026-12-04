@@ -34,14 +34,20 @@ type Params struct {
 	BandRejectLimit    int             `json:"bandRejectLimit" param:"Band reject limit||Stop the book and pull its quotes after this many orders rejected for the exchange's price band within a minute. The band sits around the exchange's own reference price, so repeated band rejects mean it and your reference disagree. Start the book again once they agree. 0 turns it off|0|1000"`
 	MinRequoteMs       int             `json:"minRequoteMs" param:"Min requote interval|ms|Smallest gap between two rounds of order changes|0|10000"`
 
+	// Fees: the account's rates, read from the exchange (GET /clients/fees), unless overridden
+	// here. See fees.go.
+	OverrideFees bool    `json:"overrideFees" param:"Override exchange fees||Price with the maker, taker and setter fees below instead of the account's rates read from the exchange. Off, the exchange's rates are used, and these only until they're first read||"`
+	MakerFeeBps  float64 `json:"makerFeeBps" param:"Maker fee|bps|Charged when a resting order fills. Negative is a rebate. Every level's spread is counted after it: a 1 bps fee widens each quote 1 bps, so Spread stays your edge|-1000|1000"`
+	TakerFeeBps  float64 `json:"takerFeeBps" param:"Taker fee|bps|Charged when an order crosses the spread: every take, profit take and takeout pays it. A take's edge is counted after it, so a 5 bps fee means a takeout needs the book 5 bps further past fair value than Take edge|-1000|1000"`
+	SetterFeeBps float64 `json:"setterFeeBps" param:"Setter fee|bps|Charged when a resting order that set a new best bid or ask fills. Negative is a rebate: the first level may then quote up to the rebate tighter whenever that sets the best price, as the rebate makes up the edge|-1000|1000"`
+
 	// Taking: crossing the spread with an IOC instead of waiting to be filled. See taker.go.
 	ProfitTaker         bool            `json:"profitTaker" param:"Profit taker||Cross the spread to close inventory when the exchange's book pays enough over the skewed mid, and only above what the position cost. The edge it needs falls toward the flatten floor as the position nears the max position change, so a full book gets out more readily||"`
 	Takeout             bool            `json:"takeout" param:"Takeout||Cross the spread to build inventory when the exchange's book sits at least the take edge past fair value. Opportunistic: it bets the dislocation closes. Off unless you turn it on||"`
-	TakeEdgeBps         float64         `json:"takeEdgeBps" param:"Take edge|bps|Net edge over the skewed mid, after the taker fee, that a take needs. Takeout needs more as the position grows|0|10000"`
+	TakeEdgeBps         float64         `json:"takeEdgeBps" param:"Take edge|bps|Net edge over the skewed mid that a take needs, after the taker fee: the book has to sit Take edge plus the taker fee past fair value. Takeout needs more as the position grows|0|10000"`
 	TakeFlattenFloorBps float64         `json:"takeFlattenFloorBps" param:"Flatten floor|bps|The least net edge a profit take accepts, reached at the max position change|0|10000"`
 	TakeMaxSize         decimal.Decimal `json:"takeMaxSize" param:"Max take size|size|Largest single take|0|"`
 	TakeCoolDownMs      int             `json:"takeCoolDownMs" param:"Take cool-down|ms|Least time between two takes on this book, so one move isn't chased over and over|0|600000"`
-	TakerFeeBps         float64         `json:"takerFeeBps" param:"Taker fee|bps|What the exchange charges you to take. Every take edge is counted after it. The published CeFi schedule is 0|0|1000"`
 }
 
 // Size units. Quote size, max position change and max base to use are in one or the other.

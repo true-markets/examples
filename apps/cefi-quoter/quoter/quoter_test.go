@@ -90,8 +90,8 @@ func TestPlanModifiesInPlace(t *testing.T) {
 		resting("a0", Sell, 0, "50050", "0.001"),
 	}
 	// The market moved up 10bps.
-	bids := []Target{{Buy, 0, d("50000"), d("0.001")}}
-	asks := []Target{{Sell, 0, d("50100"), d("0.001")}}
+	bids := []Target{{Buy, 0, d("50000"), d("0.001"), false}}
+	asks := []Target{{Sell, 0, d("50100"), d("0.001"), false}}
 	steps := Plan(PlanInput{Bids: bids, Asks: asks, Orders: orders, ThresholdBps: 2})
 	if len(steps) != 2 {
 		t.Fatalf("want 2 modifies, got %+v", steps)
@@ -115,7 +115,7 @@ func TestPlanReleasesBeforeReserving(t *testing.T) {
 		resting("b0", Buy, 0, "100", "1"),
 		resting("b1", Buy, 1, "99", "3"),
 	}
-	bids := []Target{{Buy, 0, d("100"), d("2")}, {Buy, 1, d("99"), d("2")}}
+	bids := []Target{{Buy, 0, d("100"), d("2"), false}, {Buy, 1, d("99"), d("2"), false}}
 	steps := Plan(PlanInput{Bids: bids, Orders: orders, ThresholdBps: 1})
 	if len(steps) != 2 || steps[0].ExternalID != "b1" || steps[1].ExternalID != "b0" {
 		t.Fatalf("shrink before grow: %+v", steps)
@@ -130,7 +130,7 @@ func TestPlanThresholdPartialFillAndCancel(t *testing.T) {
 	// Half filled: 0.001 rests. Target is still 0.002 resting, so the total goes to 0.003.
 	o.Executed, o.Leaves = d("0.001"), d("0.001")
 	extra := resting("b1", Buy, 1, "49000", "0.001")
-	bids := []Target{{Buy, 0, d("50005"), d("0.002")}} // 1bp move: under the threshold
+	bids := []Target{{Buy, 0, d("50005"), d("0.002"), false}} // 1bp move: under the threshold
 	steps := Plan(PlanInput{Bids: bids, Orders: []Order{o, extra}, ThresholdBps: 2})
 	if len(steps) != 2 {
 		t.Fatalf("%+v", steps)
@@ -149,13 +149,13 @@ func TestPlanClamps(t *testing.T) {
 	ask := resting("a0", Sell, 0, "50010", "0.001")
 	ask.PendingPrice = dp("50005")
 	ask.InFlight = Modify
-	bids := []Target{{Buy, 0, d("50010"), d("0.001")}}
+	bids := []Target{{Buy, 0, d("50010"), d("0.001"), false}}
 	steps := Plan(PlanInput{Bids: bids, Orders: []Order{ask}, BestAsk: dp("50020"), ThresholdBps: 2})
 	if len(steps) != 1 || steps[0].Kind != Create || !steps[0].Price.Equal(d("50004.9")) {
 		t.Fatalf("%+v", steps)
 	}
 	// An order with a request out is never touched.
-	bids = []Target{{Buy, 0, d("49000"), d("0.001")}}
+	bids = []Target{{Buy, 0, d("49000"), d("0.001"), false}}
 	busy := resting("b0", Buy, 0, "48000", "0.001")
 	busy.InFlight = Modify
 	if steps := Plan(PlanInput{Bids: bids, Orders: []Order{busy}, ThresholdBps: 2}); len(steps) != 0 {
@@ -279,7 +279,7 @@ func TestParamsMerge(t *testing.T) {
 	if _, err := p.Merge([]byte(`{"nope": 1}`)); err == nil {
 		t.Fatal("unknown key accepted")
 	}
-	if len(Schema()) != 22 {
+	if len(Schema()) != 25 {
 		t.Fatalf("schema has %d params", len(Schema()))
 	}
 }

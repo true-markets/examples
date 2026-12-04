@@ -38,6 +38,8 @@ export interface FillRecord extends FillRow {
   qtyN: number;
   notionalN: number;
   feeBpsN: number | null;
+  // The fee as it counts toward PnL, as the quoter's trades show it: negative is paid, positive a rebate.
+  feePnlBpsN: number | null;
   timeMs: number;
 }
 
@@ -69,7 +71,15 @@ export function toOrderRecord(o: OrderRow): OrderRecord {
 export function toFillRecord(f: FillRow): FillRecord {
   const priceN = Number(f.price);
   const qtyN = Number(f.qty);
-  return { ...f, priceN, qtyN, notionalN: priceN * qtyN, feeBpsN: num(f.feeBps), timeMs: nsToMs(f.timestampNs) };
+  return {
+    ...f,
+    priceN,
+    qtyN,
+    notionalN: priceN * qtyN,
+    feeBpsN: num(f.feeBps),
+    feePnlBpsN: f.feeBps ? -Number(f.feeBps) : null,
+    timeMs: nsToMs(f.timestampNs),
+  };
 }
 
 // A collection whose rows are pushed from outside (the stream store) rather than fetched by the
