@@ -5,6 +5,7 @@ import { useAllQuoterParams, useBulkUpdateQuoterParams } from "../api.ts";
 import { applyOp, opAllowed, paramSections, type BulkOp } from "../bulk-params.ts";
 import { quoteUnit } from "../format.ts";
 import { useShowHelp } from "./help.tsx";
+import { HelpTip } from "./HelpTip.tsx";
 import { validate } from "./Quoter.tsx";
 import { Button, cx, Empty, Modal, Panel } from "./ui.tsx";
 
@@ -159,7 +160,8 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
             const units = [...new Set(books.map((b) => unitFor(s, b, current[b.market.symbol])))].filter(Boolean);
             const rate = x && FEE_RATE[s.key];
             return (
-              <th key={s.key} className="border-b border-line px-2 py-1.5 text-right whitespace-nowrap" title={s.help}>
+              <th key={s.key} className="border-b border-line px-2 py-1.5 text-right whitespace-nowrap">
+                {s.help && <HelpTip text={s.help} label={s.label} className="mr-1" />}
                 {s.label}
                 {units.length > 0 && <span className="ml-1 font-normal tracking-normal normal-case">{units.length === 1 ? units[0] : "mixed"}</span>}
                 {rate && (
