@@ -7,6 +7,7 @@ import { quoteUnit } from "../format.ts";
 import { useShowHelp } from "./help.tsx";
 import { HelpTip } from "./HelpTip.tsx";
 import { validate } from "./Quoter.tsx";
+import { usePhone } from "./Phone.tsx";
 import { Button, cx, Empty, Modal, Panel } from "./ui.tsx";
 
 // Every book's parameters, opened from the All books bar: one table per section of knobs that
@@ -46,6 +47,7 @@ function unitFor(spec: QuoterParamSpec, b: QuoterBookSummary, params: QuoterPara
 
 export function BulkParams({ d }: { d: QuoterDeskStatus }) {
   const help = useShowHelp();
+  const phone = usePhone();
   const books = d.books;
   const results = useAllQuoterParams(
     books.map((b) => b.market.symbol),
@@ -145,7 +147,8 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
   // One section's table: the tick column, the books, and the section's shown parameters.
   const table = (shown: QuoterParamSpec[]) => (
     <table className="num w-max min-w-full border-separate border-spacing-0 text-xs">
-      <thead className="sticky top-0 z-10 bg-panel text-[10px] font-semibold tracking-wider text-faint uppercase">
+      {/* Under the section's sticky name (h-7). */}
+      <thead className="sticky top-7 z-10 bg-panel text-[10px] font-semibold tracking-wider text-faint uppercase">
         <tr>
           <th className="w-7 border-b border-line px-2 py-1.5 text-left">
             <input
@@ -322,13 +325,19 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
             const secInvalid = invalid.filter((c) => keys.has(c.key)).length;
             const hasFees = sec.specs.some((sp) => sp.key in FEE_RATE);
             return (
-              <section key={sec.group} className="border-b border-line">
+              // As wide as its table, so the sticky name can slide along it when the table scrolls sideways.
+              <section key={sec.group} className="w-max min-w-full border-b border-line">
+                {/* The section's name stays at the top while its table scrolls under it. On a phone the
+                    sections are an accordion: opening one folds the rest. */}
                 <button
                   type="button"
-                  onClick={() => setFolded(isFolded ? folded.filter((g) => g !== sec.group) : [...folded, sec.group])}
+                  onClick={() =>
+                    setFolded(isFolded ? (phone ? sections.map((x) => x.group).filter((g) => g !== sec.group) : folded.filter((g) => g !== sec.group)) : [...folded, sec.group])
+                  }
                   aria-expanded={!isFolded}
-                  className="flex w-full items-center gap-1.5 bg-raised/40 px-2 py-1.5 text-left text-[11px] hover:bg-raised"
+                  className="group sticky top-0 z-20 flex h-7 w-full items-center bg-raised text-left text-[11px]"
                 >
+                  <span className="sticky left-0 flex h-full items-center gap-1.5 bg-raised px-2 whitespace-nowrap group-hover:text-ink">
                   {isFolded ? <ChevronRight size={12} className="text-faint" /> : <ChevronDown size={12} className="text-faint" />}
                   <span className="font-semibold tracking-wider text-ink uppercase">{sec.group}</span>
                   <span className="text-faint">
@@ -336,6 +345,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                   </span>
                   {secChanges.length > 0 && <span className="text-accent">· {secChanges.length} changed</span>}
                   {secInvalid > 0 && <span className="text-sell">· {secInvalid} to fix</span>}
+                  </span>
                 </button>
                 {!isFolded && (
                   <>
