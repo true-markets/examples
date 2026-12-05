@@ -192,7 +192,7 @@ export function QuoterScreen() {
               },
               { key: "balances", label: "Balances", icon: Wallet, group: desk_, node: <SharedBalancesPanel d={desk} onOpen={select} /> },
               { key: "trades", label: "Trades", icon: Receipt, group: desk_, note: desk.trades.trades || undefined, node: <TradesView onOpen={select} /> },
-              { key: "open-pnl", label: "Open PnL", icon: Scale, group: desk_, node: <OpenPnlView d={desk} onOpen={select} /> },
+              { key: "open-pnl", label: "PnL", icon: Scale, group: desk_, node: <OpenPnlView d={desk} onOpen={select} /> },
               { key: "quoting", label: "Quoting", icon: Radar, group: desk_, node: <QuotingView d={desk} onOpen={select} /> },
               {
                 key: "all-params",
@@ -2074,7 +2074,7 @@ function AllBooksBar({ d, open, onToggle, onUnits }: { d: QuoterDeskStatus; open
             onToggle={onToggle}
             icon={<Radar size={12} />}
             label="Monitor"
-            title={open ? "Close the monitor" : "Every book at once: its open PnL, and what it's quoting against the exchange"}
+            title={open ? "Close the monitor" : "Every book at once: its PnL, and what it's quoting against the exchange"}
           />
         </>
       }

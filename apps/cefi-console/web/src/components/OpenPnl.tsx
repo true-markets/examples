@@ -10,7 +10,7 @@ import { usePhone } from "./Phone.tsx";
 import { InventoryBar } from "./InventoryBar.tsx";
 import { cx, Empty, Panel, SymbolLink } from "./ui.tsx";
 
-// The open PnL, book by book: what each book started with, its own position since then, and that
+// The PnL, book by book: what each book started with, its own position since then, and that
 // position marked to the reference mid.
 
 const RULE =
@@ -40,7 +40,7 @@ export function OpenPnlView({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symbo
     </Help>
   );
   return (
-    <Panel title="Open PnL" className="h-full" actions={<Totals totals={r.totals} />}>
+    <Panel title="PnL" className="h-full" actions={<Totals totals={r.totals} />}>
       {phone ? (
         <div className="h-full overflow-y-auto">
           {rule}
