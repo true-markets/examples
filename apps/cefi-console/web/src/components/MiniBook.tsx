@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState, type PointerEvent } from "react";
 import { canonical, type BookLevel } from "../../../shared/book.ts";
 import { isOpen } from "../../../shared/orders.ts";
 import type { Side } from "../../../shared/wire.ts";
@@ -33,6 +33,9 @@ export function takeoutQty(levels: BookLevel[], i: number, mine: Map<string, num
 // A short book for the phone ticket: bids on the left and asks on the right, best at the top. A tap
 // sets up a takeout down to that level, as a click on the full book does. Sizes show in the ticket's
 // unit: USD (quantity × the level's price) or the asset.
+//
+// Press and drag to pick: the level under your finger is highlighted, with the levels it would
+// take out, and the ticket fills in when you let go. Sliding off the book cancels.
 export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: SizeUnit; depth?: number }) {
   const { prefillTicket } = useUi();
   useMarket();
@@ -42,6 +45,39 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
   const a = asks.slice(0, depth);
   const size = (l: BookLevel) => (unit === "USD" ? l.qty * l.price : l.qty);
   const max = Math.max(1e-12, ...b.map(size), ...a.map(size));
+  const [active, setActive] = useState<{ side: Side; i: number }>();
+
+  // The level under a point, from the rows' data attributes.
+  const levelAt = (x: number, y: number): { side: Side; i: number } | undefined => {
+    const el = (document.elementFromPoint(x, y) as HTMLElement | null)?.closest<HTMLElement>("[data-level]");
+    if (!el) return undefined;
+    const [sd, i] = el.dataset.level!.split(":");
+    return { side: sd as Side, i: Number(i) };
+  };
+  const pick = (at: { side: Side; i: number }) => {
+    const levels = at.side === "BUY" ? b : a;
+    const l = levels[at.i];
+    if (l) prefillTicket({ price: l.priceText, side: at.side === "BUY" ? "SELL" : "BUY", qty: takeoutQty(levels, at.i, mine[at.side]) });
+  };
+  const handlers = {
+    onPointerDown: (e: PointerEvent<HTMLDivElement>) => {
+      const at = levelAt(e.clientX, e.clientY);
+      if (!at) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setActive(at);
+    },
+    onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
+      if (!active) return;
+      const at = levelAt(e.clientX, e.clientY);
+      if (at?.side !== active.side || at?.i !== active.i) setActive(at);
+    },
+    onPointerUp: (e: PointerEvent<HTMLDivElement>) => {
+      const at = active && levelAt(e.clientX, e.clientY);
+      setActive(undefined);
+      if (at) pick(at);
+    },
+    onPointerCancel: () => setActive(undefined),
+  };
 
   const side = (levels: BookLevel[], s: Side) => (
     <div className="min-w-0">
@@ -49,13 +85,19 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
         const l = levels[i];
         if (!l) return <div key={i} className="h-[22px]" />;
         const yours = mine[s].has(canonical(l.priceText));
+        // The level being picked, and the better ones it would take out on the way.
+        const on = active?.side === s && active.i === i;
+        const taken = active?.side === s && i < active.i;
         return (
-          <button
+          <div
             key={l.priceText}
-            type="button"
-            className={cx("relative flex h-[22px] w-full items-center px-1.5 text-[11px] hover:bg-raised", s === "BUY" ? "flex-row" : "flex-row-reverse")}
-            onClick={() => prefillTicket({ price: l.priceText, side: s === "BUY" ? "SELL" : "BUY", qty: takeoutQty(levels, i, mine[s]) })}
-            title="Take out the book to this price: the price and the size down to it go into the ticket"
+            data-level={`${s}:${i}`}
+            className={cx(
+              "relative flex h-[22px] w-full cursor-pointer items-center px-1.5 text-[11px] select-none",
+              s === "BUY" ? "flex-row" : "flex-row-reverse",
+              on ? "bg-accent-soft outline outline-1 -outline-offset-1 outline-accent" : taken ? "bg-raised" : !active && "hover:bg-raised",
+            )}
+            title="Press and drag to a level, then let go: the price and the size to take out the book down to it go into the ticket"
           >
             <span
               className={cx("absolute inset-y-0.5", s === "BUY" ? "right-0 bg-buy-soft" : "left-0 bg-sell-soft")}
@@ -63,7 +105,7 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
             />
             <span className={cx("num relative text-muted", yours && "font-semibold text-accent")}>{unit === "USD" ? usd(size(l)) : fmtQty(l.qty)}</span>
             <span className={cx("num relative font-medium", s === "BUY" ? "ml-auto text-buy" : "mr-auto text-sell")}>{fmtPrice(l.priceText)}</span>
-          </button>
+          </div>
         );
       })}
     </div>
@@ -82,7 +124,8 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
       {b.length === 0 && a.length === 0 ? (
         <p className="py-3 text-center text-[11px] text-faint">No book yet.</p>
       ) : (
-        <div className="grid grid-cols-2 divide-x divide-line">
+        // touch-none: a drag picks a level instead of scrolling the ticket.
+        <div className="grid touch-none grid-cols-2 divide-x divide-line" {...handlers}>
           {side(b, "BUY")}
           {side(a, "SELL")}
         </div>
