@@ -864,7 +864,7 @@ function SharedBalancesPanel({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symb
     <Panel
       title={
         <span className="flex items-center gap-2">
-          Shared balances
+          Balances
           {rows.some((r) => r.price !== null) && (
             <span className="num rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-ink normal-case" title="Balance, in USD">
               {fmtUsd(total("balance"))}
