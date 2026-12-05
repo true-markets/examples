@@ -325,19 +325,21 @@ function SourcesTable({
                   />
                 </td>
                 <td className={td}>
-                  <input
-                    className={cx(sizedInput, "h-7 w-24 text-right")}
-                    value={r.multiplier}
-                    onChange={(e) => onChange(i, { multiplier: e.target.value })}
-                    inputMode="decimal"
-                    aria-label={`${r.ref} multiplier`}
-                  />
-                  <label
-                    className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-faint"
-                    title="The quoter keeps this multiplier lined up with the other sources, slowly (most of a lasting gap within a few hours), learning only while a source without auto is in the price, and never chasing one beyond the max deviation"
-                  >
-                    <input type="checkbox" checked={r.auto} onChange={(e) => onChange(i, { auto: e.target.checked })} /> auto
-                  </label>
+                  <div className="flex items-center justify-end gap-1.5">
+                    <input
+                      className={cx(sizedInput, "h-7 w-24 text-right")}
+                      value={r.multiplier}
+                      onChange={(e) => onChange(i, { multiplier: e.target.value })}
+                      inputMode="decimal"
+                      aria-label={`${r.ref} multiplier`}
+                    />
+                    <label
+                      className="flex shrink-0 items-center gap-1 text-[10px] text-faint"
+                      title="The quoter keeps this multiplier lined up with the other sources, slowly (most of a lasting gap within a few hours), learning only while a source without auto is in the price, and never chasing one beyond the max deviation"
+                    >
+                      <input type="checkbox" checked={r.auto} onChange={(e) => onChange(i, { auto: e.target.checked })} /> auto
+                    </label>
+                  </div>
                 </td>
                 <td className={td}>
                   {v?.bid ? (
