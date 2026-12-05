@@ -34,7 +34,7 @@ export function takeoutQty(levels: BookLevel[], i: number, mine: Map<string, num
 // sets up a takeout down to that level, as a click on the full book does. Sizes show in the ticket's
 // unit: USD (quantity × the level's price) or the asset.
 //
-// The bars are cumulative from the best price. Levels with your orders on them are yellow.
+// Sizes and bars are cumulative from the best price: what it takes to clear the book to that level. Levels with your orders on them are yellow.
 // Press and drag to pick: the level under your finger is highlighted in blue, with the levels it would
 // take out, and the ticket fills in when you let go. Sliding off the book cancels.
 export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: SizeUnit; depth?: number }) {
@@ -45,7 +45,7 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
   const b = bids.slice(0, depth);
   const a = asks.slice(0, depth);
   const size = (l: BookLevel) => (unit === "USD" ? l.qty * l.price : l.qty);
-  // The bars add up from the best price: each shows the size down to and including its level.
+  // Sizes add up from the best price: each shows the size down to and including its level.
   const cumulative = (levels: BookLevel[]) => {
     let c = 0;
     return levels.map((l) => (c += size(l)));
@@ -111,7 +111,7 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
               className={cx("absolute inset-y-0.5", s === "BUY" ? "right-0 bg-buy-soft" : "left-0 bg-sell-soft")}
               style={{ width: `${(cum[s][i]! / max) * 100}%` }}
             />
-            <span className={cx("num relative text-muted", yours && "font-semibold text-accent")}>{unit === "USD" ? usd(size(l)) : fmtQty(l.qty)}</span>
+            <span className={cx("num relative text-muted", yours && "font-semibold text-accent")}>{unit === "USD" ? usd(cum[s][i]!) : fmtQty(cum[s][i]!)}</span>
             <span className={cx("num relative font-medium", s === "BUY" ? "ml-auto text-buy" : "mr-auto text-sell")}>{fmtPrice(l.priceText)}</span>
           </div>
         );
@@ -123,10 +123,10 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
     <div className="rounded border border-line">
       <div className="grid grid-cols-2 border-b border-line text-[10px] font-semibold tracking-wider text-faint uppercase">
         <span className="flex px-1.5 py-0.5">
-          Size<span className="ml-auto">Bid</span>
+          Total<span className="ml-auto">Bid</span>
         </span>
         <span className="flex px-1.5 py-0.5">
-          Ask<span className="ml-auto">Size</span>
+          Ask<span className="ml-auto">Total</span>
         </span>
       </div>
       {b.length === 0 && a.length === 0 ? (
