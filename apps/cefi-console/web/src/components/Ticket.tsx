@@ -2,12 +2,13 @@ import { ExternalLink, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { DefiQuote } from "../../../shared/api.ts";
 import { isDefiDone } from "../../../shared/api.ts";
-import type { Side, TimeInForce } from "../../../shared/wire.ts";
+import type { Level, Side, TimeInForce } from "../../../shared/wire.ts";
 import { useDefiExecute, useDefiOrder, useDefiQuote, useInstruments, usePlaceOrder, useSession } from "../api.ts";
 import { price as fmtPrice, qty as fmtQty, usd } from "../format.ts";
 import { store, useMarket } from "../store.ts";
 import { sizeOrder, type SizeUnit } from "../order-size.ts";
 import { useUi } from "../ui-state.tsx";
+import { usePhone } from "./Phone.tsx";
 import { Button, Field, Modal, Panel, Segmented, cx, inputClass } from "./ui.tsx";
 
 type Venue = "CEFI" | "DEFI";
@@ -16,7 +17,8 @@ type Venue = "CEFI" | "DEFI";
 // CeFi orders go straight to the exchange (limit or market). DeFi orders go through the gateway as
 // market swaps on the asset's DeFi listing: quoted first, then signed by the server and executed.
 export function Ticket() {
-  const { symbol, ticket } = useUi();
+  const { symbol, ticket, prefillTicket } = useUi();
+  const phone = usePhone();
   const { data: session } = useSession();
   const { data: instruments } = useInstruments();
   useMarket();
@@ -161,6 +163,14 @@ export function Ticket() {
           ))}
         </div>
 
+        {/* On a phone the book is another pane, so the best bid and ask show here. */}
+        {phone && !onDefi && ebbo && (
+          <div className="grid grid-cols-2 gap-1">
+            <BboCell label="Bid" level={ebbo.info.best_bid} base={baseSymbol} tone="text-buy" onPick={(p) => prefillTicket({ price: p, side: "SELL" })} />
+            <BboCell label="Ask" level={ebbo.info.best_ask} base={baseSymbol} tone="text-sell" onPick={(p) => prefillTicket({ price: p, side: "BUY" })} />
+          </div>
+        )}
+
         {onDefi ? (
           <>
             <p className="text-[11px] leading-relaxed text-muted">
@@ -225,6 +235,27 @@ export function Ticket() {
         />
       )}
     </Panel>
+  );
+}
+
+// The best bid or ask on the CeFi book: its price and size. A tap takes it into the ticket, as a
+// click on the book does: the price, and the side that trades against it.
+function BboCell({ label, level, base, tone, onPick }: { label: string; level?: Level; base: string; tone: string; onPick: (price: string) => void }) {
+  const ok = !!level && Number(level.price) > 0;
+  return (
+    <button
+      type="button"
+      disabled={!ok}
+      onClick={() => ok && onPick(level.price)}
+      className="rounded border border-line bg-raised px-2 py-1 text-left disabled:opacity-50"
+      title={ok ? "Use this price in the ticket" : undefined}
+    >
+      <span className="block text-[10px] font-semibold tracking-wider text-faint uppercase">{label}</span>
+      <span className={cx("num block text-xs font-medium", tone)}>{ok ? fmtPrice(level.price) : "—"}</span>
+      <span className="num block text-[10px] text-muted">
+        {ok ? fmtQty(level.qty) : ""} {ok ? base : ""}
+      </span>
+    </button>
   );
 }
 
