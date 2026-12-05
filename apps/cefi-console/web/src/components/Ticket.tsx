@@ -2,13 +2,13 @@ import { ExternalLink, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { DefiQuote } from "../../../shared/api.ts";
 import { isDefiDone } from "../../../shared/api.ts";
-import type { Level, Side, TimeInForce } from "../../../shared/wire.ts";
+import type { Side, TimeInForce } from "../../../shared/wire.ts";
 import { useDefiExecute, useDefiOrder, useDefiQuote, useInstruments, usePlaceOrder, useSession } from "../api.ts";
 import { price as fmtPrice, qty as fmtQty, usd } from "../format.ts";
-import { isOpen } from "../../../shared/orders.ts";
-import { store, useMarket, useOrders } from "../store.ts";
+import { store, useMarket } from "../store.ts";
 import { sizeOrder, type SizeUnit } from "../order-size.ts";
 import { useUi } from "../ui-state.tsx";
+import { MiniBook } from "./MiniBook.tsx";
 import { usePhone } from "./Phone.tsx";
 import { Button, Field, Modal, Panel, Segmented, cx, inputClass } from "./ui.tsx";
 
@@ -18,7 +18,7 @@ type Venue = "CEFI" | "DEFI";
 // CeFi orders go straight to the exchange (limit or market). DeFi orders go through the gateway as
 // market swaps on the asset's DeFi listing: quoted first, then signed by the server and executed.
 export function Ticket() {
-  const { symbol, ticket, prefillTicket } = useUi();
+  const { symbol, ticket } = useUi();
   const phone = usePhone();
   const { data: session } = useSession();
   const { data: instruments } = useInstruments();
@@ -74,10 +74,6 @@ export function Ticket() {
   const ebbo = symbol ? store.ebbo.get(symbol) : undefined;
   const bid = Number(ebbo?.info.best_bid?.price ?? 0);
   const ask = Number(ebbo?.info.best_ask?.price ?? 0);
-  // Your resting quantity at a level, left out of a takeout's size.
-  const orders = useOrders();
-  const own = (side: Side, level?: Level) =>
-    level ? orders.filter((o) => o.symbol === symbol && o.side === side && isOpen(o.status) && o.price && Number(o.price) === Number(level.price)).reduce((a, o) => a + Number(o.leavesQty), 0) : 0;
   const baseSymbol = defi?.symbol ?? symbol?.split("-")[0] ?? "";
   const live = session?.mode === "live";
 
@@ -176,13 +172,8 @@ export function Ticket() {
           ))}
         </div>
 
-        {/* On a phone the book is another pane, so the best bid and ask show here. */}
-        {phone && !onDefi && ebbo && (
-          <div className="grid grid-cols-2 gap-1">
-            <BboCell label="Bid" level={ebbo.info.best_bid} own={own("BUY", ebbo.info.best_bid)} base={baseSymbol} tone="text-buy" onPick={(p, q) => prefillTicket({ price: p, side: "SELL", qty: q })} />
-            <BboCell label="Ask" level={ebbo.info.best_ask} own={own("SELL", ebbo.info.best_ask)} base={baseSymbol} tone="text-sell" onPick={(p, q) => prefillTicket({ price: p, side: "BUY", qty: q })} />
-          </div>
-        )}
+        {/* On a phone the book is another pane, so a short one shows here. */}
+        {phone && !onDefi && symbol && <MiniBook symbol={symbol} />}
 
         {onDefi ? (
           <>
@@ -196,10 +187,16 @@ export function Ticket() {
             <div className="flex items-center gap-2">
               <Segmented value={type} onChange={setType} options={[{ value: "LIMIT", label: "Limit" }, { value: "MARKET", label: "Market" }]} />
               {type === "LIMIT" && <Segmented value={tif} onChange={setTif} options={[{ value: "GTC", label: "GTC" }, { value: "IOC", label: "IOC" }]} />}
+              {/* On a phone the amount's unit sits up here, to save a line. */}
+              {phone && (
+                <span className="ml-auto">
+                  <UnitPicker unit={unit} setUnit={setUnit} base={baseSymbol} />
+                </span>
+              )}
             </div>
             {/* Bottom-aligned, so the two inputs line up under labels of different heights. */}
             <div className="grid grid-cols-2 items-end gap-2">
-              <AmountField unit={unit} setUnit={setUnit} base={baseSymbol} value={qty} onChange={setQty} />
+              <AmountField unit={unit} setUnit={setUnit} base={baseSymbol} value={qty} onChange={setQty} inlineUnit={phone} />
               <Field label="Limit price">
                 <input
                   className={inputClass}
@@ -251,44 +248,31 @@ export function Ticket() {
   );
 }
 
-// The best bid or ask on the CeFi book: its price and size. A tap sets up a takeout, as a click on
-// the book does: the price, the side that trades against it, and its size less your own orders.
-function BboCell({ label, level, own, base, tone, onPick }: { label: string; level?: Level; own: number; base: string; tone: string; onPick: (price: string, qty?: string) => void }) {
-  const ok = !!level && Number(level.price) > 0;
-  const take = ok ? Math.max(0, Number(level.qty) - own) : 0;
+// The amount input with its unit: USD by default, or a quantity of the asset.
+function UnitPicker({ unit, setUnit, base }: { unit: SizeUnit; setUnit: (u: SizeUnit) => void; base: string }) {
   return (
-    <button
-      type="button"
-      disabled={!ok}
-      onClick={() => ok && onPick(level.price, take > 0 ? String(Number(take.toFixed(10))) : undefined)}
-      className="rounded border border-line bg-raised px-2 py-1 text-left disabled:opacity-50"
-      title={ok ? "Take this level out: its price and size go into the ticket" : undefined}
-    >
-      <span className="block text-[10px] font-semibold tracking-wider text-faint uppercase">{label}</span>
-      <span className={cx("num block text-xs font-medium", tone)}>{ok ? fmtPrice(level.price) : "—"}</span>
-      <span className="num block text-[10px] text-muted">
-        {ok ? fmtQty(level.qty) : ""} {ok ? base : ""}
-      </span>
-    </button>
+    <Segmented<SizeUnit>
+      value={unit}
+      onChange={setUnit}
+      options={[
+        { value: "USD", label: "USD" },
+        { value: "QTY", label: base || "Qty" },
+      ]}
+    />
   );
 }
 
-// The amount input with its unit: USD by default, or a quantity of the asset.
-function AmountField({ unit, setUnit, base, value, onChange }: { unit: SizeUnit; setUnit: (u: SizeUnit) => void; base: string; value: string; onChange: (v: string) => void }) {
+// inlineUnit: the unit picker is elsewhere (beside the order type, on a phone), so only the label shows.
+function AmountField({ unit, setUnit, base, value, onChange, inlineUnit }: { unit: SizeUnit; setUnit: (u: SizeUnit) => void; base: string; value: string; onChange: (v: string) => void; inlineUnit?: boolean }) {
   return (
     <div>
       <div className="mb-1 flex items-center">
         <span className="text-[11px] font-medium text-muted">{unit === "USD" ? "Amount (USD)" : `Quantity (${base})`}</span>
-        <span className="ml-auto">
-          <Segmented<SizeUnit>
-            value={unit}
-            onChange={setUnit}
-            options={[
-              { value: "USD", label: "USD" },
-              { value: "QTY", label: base || "Qty" },
-            ]}
-          />
-        </span>
+        {!inlineUnit && (
+          <span className="ml-auto">
+            <UnitPicker unit={unit} setUnit={setUnit} base={base} />
+          </span>
+        )}
       </div>
       <input className={inputClass} value={value} onChange={(e) => onChange(e.target.value)} placeholder={unit === "USD" ? "$0.00" : "0.00"} inputMode="decimal" aria-label={unit === "USD" ? "Amount in USD" : `Quantity of ${base}`} />
     </div>

@@ -8,6 +8,7 @@ import { decimalsOf, price as fmtPrice, qty as fmtQty, usd } from "../format.ts"
 import { store, useMarket, useOrders } from "../store.ts";
 import { useUi } from "../ui-state.tsx";
 import { ConfirmCancel } from "./ConfirmCancel.tsx";
+import { takeoutQty } from "./MiniBook.tsx";
 import { Empty, Panel, Segmented, cx } from "./ui.tsx";
 
 const DEPTHS = ["10", "20", "50"] as const;
@@ -106,13 +107,7 @@ export function OrderBook() {
   const myBids = resting("BUY");
   const myAsks = resting("SELL");
 
-  // What it takes to clear one side down to and including a level, less your own orders there
-  // (they wouldn't trade with you): the size for a takeout at that price.
-  const takeout = (levels: BookLevel[], side: "BUY" | "SELL", i: number) => {
-    let q = 0;
-    for (const l of levels.slice(0, i + 1)) q += Math.max(0, l.qty - (mine[side].get(canonical(l.priceText))?.qty ?? 0));
-    return q > 0 ? String(Number(q.toFixed(10))) : undefined;
-  };
+  const mineQty = useMemo(() => ({ BUY: new Map([...mine.BUY].map(([p, l]) => [p, l.qty])), SELL: new Map([...mine.SELL].map(([p, l]) => [p, l.qty])) }), [mine]);
 
   const row = (l: BookLevel, side: "BUY" | "SELL", cum: number, i: number) => {
     const my = mine[side].get(canonical(l.priceText));
@@ -126,7 +121,7 @@ export function OrderBook() {
           my && "bg-accent-soft/60",
           focused && "outline outline-1 -outline-offset-1 outline-accent",
         )}
-        onClick={() => prefillTicket({ price: l.priceText, side: side === "BUY" ? "SELL" : "BUY", qty: takeout(side === "BUY" ? bids : asks, side, i) })}
+        onClick={() => prefillTicket({ price: l.priceText, side: side === "BUY" ? "SELL" : "BUY", qty: takeoutQty(side === "BUY" ? bids : asks, i, mineQty[side]) })}
         title="Click to take out the book to this price: the price, and the size down to it, go into the order ticket"
       >
         {/* Depth bar, and the slice of it that is yours. */}
