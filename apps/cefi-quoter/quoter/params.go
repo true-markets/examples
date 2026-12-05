@@ -16,38 +16,49 @@ import (
 // Start-up values come from the environment (see config.go).
 //
 // The `param` tags describe each knob for the management API's schema, so a new field shows up
-// in the console's form without touching the console.
+// in the console's form without touching the console. A `group` tag starts a section of knobs
+// that work together; the fields after it belong to it until the next one.
 type Params struct {
-	SizeUnit           string          `json:"sizeUnit" param:"Sizes in||Whether quote size, max position change and max base to use are in the base asset (0.01 BTC) or the quote currency (500 USDC, converted at the reference price every cycle, so a size in dollars stays the same as the price moves)|base,quote|"`
+	SizeUnit           string          `json:"sizeUnit" group:"Ladder" param:"Sizes in||Whether quote size, max position change and max base to use are in the base asset (0.01 BTC) or the quote currency (500 USDC, converted at the reference price every cycle, so a size in dollars stays the same as the price moves)|base,quote|"`
 	SpreadBps          float64         `json:"spreadBps" param:"Spread|bps|Distance from the mid to the first bid and the first ask, each side|0.1|10000"`
 	Levels             int             `json:"levels" param:"Levels||Orders per side|1|10"`
 	LevelSpreadMult    float64         `json:"levelSpreadMult" param:"Level spread multiplier|x|Each level further out is this many times the spread of the one inside it|1|10"`
 	QuoteSize          decimal.Decimal `json:"quoteSize" param:"Quote size|size|Size of the first level|0|"`
 	LevelSizeMult      float64         `json:"levelSizeMult" param:"Level size multiplier|x|Each level further out is this many times the size of the one inside it|0.1|10"`
 	ModifyThresholdBps float64         `json:"modifyThresholdBps" param:"Modify threshold|bps|Leave an order alone until its target price moves at least this far. Lower is tighter tracking, higher is fewer modifies|0|1000"`
-	MaxPosition        decimal.Decimal `json:"maxPosition" param:"Max position change|size|How far this book may move your holdings from where they were when it started counting: what it has bought minus what it has sold since then, long or short. A side stops quoting at the limit. The count carries across restarts and starts again from 0 when you reset the book's position. 0 turns the limit and skew off|0|"`
+	MaxPosition        decimal.Decimal `json:"maxPosition" group:"Inventory and funds" param:"Max position change|size|How far this book may move your holdings from where they were when it started counting: what it has bought minus what it has sold since then, long or short. A side stops quoting at the limit. The count carries across restarts and starts again from 0 when you reset the book's position. 0 turns the limit and skew off|0|"`
 	SkewBps            float64         `json:"skewBps" param:"Inventory skew|bps|How far to shift the mid toward getting flat when the position is at its limit (scaled in between)|0|1000"`
 	MaxQuoteAlloc      decimal.Decimal `json:"maxQuoteAlloc" param:"Max quote to use|quote|Most of the quote currency the bids may hold at once. 0 means all of the free balance|0|"`
 	MaxBaseAlloc       decimal.Decimal `json:"maxBaseAlloc" param:"Max base to use|size|Most of the base asset the asks may hold at once. 0 means all of the free balance|0|"`
-	RefStaleMs         int             `json:"refStaleMs" param:"Reference stale after|ms|Pull every quote if the reference price is older than this|500|60000"`
+	RefStaleMs         int             `json:"refStaleMs" group:"Safety and pacing" param:"Reference stale after|ms|Pull every quote if the reference price is older than this|500|60000"`
 	MaxRefGapBps       float64         `json:"maxRefGapBps" param:"Reference guard|bps|Stop quoting while other people's orders on this book sit this far past the reference: a bid this far above it, or an ask this far below. That is more likely a corporate action or multiplier the reference hasn't caught, or a bad reference, than an opportunity. 0 turns it off|0|5000"`
 	BandRejectLimit    int             `json:"bandRejectLimit" param:"Band reject limit||Stop the book and pull its quotes after this many orders rejected for the exchange's price band within a minute. The band sits around the exchange's own reference price, so repeated band rejects mean it and your reference disagree. Start the book again once they agree. 0 turns it off|0|1000"`
 	MinRequoteMs       int             `json:"minRequoteMs" param:"Min requote interval|ms|Smallest gap between two rounds of order changes|0|10000"`
 
 	// Fees: the account's rates, read from the exchange (GET /clients/fees), unless overridden
 	// here. See fees.go.
-	OverrideFees bool    `json:"overrideFees" param:"Override exchange fees||Price with the maker, taker and setter fees below instead of the account's rates read from the exchange. Off, the exchange's rates are used, and these only until they're first read||"`
+	OverrideFees bool    `json:"overrideFees" group:"Fees" param:"Override exchange fees||Price with the maker, taker and setter fees below instead of the account's rates read from the exchange. Off, the exchange's rates are used, and these only until they're first read||"`
 	MakerFeeBps  float64 `json:"makerFeeBps" param:"Maker fee|bps|Charged when a resting order fills. Negative is a rebate. Every level's spread is counted after it: a 1 bps fee widens each quote 1 bps, so Spread stays your edge|-1000|1000"`
 	TakerFeeBps  float64 `json:"takerFeeBps" param:"Taker fee|bps|Charged when an order crosses the spread: every take, profit take and takeout pays it. A take's edge is counted after it, so a 5 bps fee means a takeout needs the book 5 bps further past fair value than Take edge|-1000|1000"`
 	SetterFeeBps float64 `json:"setterFeeBps" param:"Setter fee|bps|Charged when a resting order that set a new best bid or ask fills. Negative is a rebate: the first level may then quote up to the rebate tighter whenever that sets the best price, as the rebate makes up the edge|-1000|1000"`
 
 	// Taking: crossing the spread with an IOC instead of waiting to be filled. See taker.go.
-	ProfitTaker         bool            `json:"profitTaker" param:"Profit taker||Cross the spread to close inventory when the exchange's book pays enough over the skewed mid, and only above what the position cost. The edge it needs falls toward the flatten floor as the position nears the max position change, so a full book gets out more readily||"`
+	ProfitTaker         bool            `json:"profitTaker" group:"Taking" param:"Profit taker||Cross the spread to close inventory when the exchange's book pays enough over the skewed mid, and only above what the position cost. The edge it needs falls toward the flatten floor as the position nears the max position change, so a full book gets out more readily||"`
 	Takeout             bool            `json:"takeout" param:"Takeout||Cross the spread to build inventory when the exchange's book sits at least the take edge past fair value. Opportunistic: it bets the dislocation closes. Off unless you turn it on||"`
 	TakeEdgeBps         float64         `json:"takeEdgeBps" param:"Take edge|bps|Net edge over the skewed mid that a take needs, after the taker fee: the book has to sit Take edge plus the taker fee past fair value. Takeout needs more as the position grows|0|10000"`
 	TakeFlattenFloorBps float64         `json:"takeFlattenFloorBps" param:"Flatten floor|bps|The least net edge a profit take accepts, reached at the max position change|0|10000"`
 	TakeMaxSize         decimal.Decimal `json:"takeMaxSize" param:"Max take size|size|Largest single take|0|"`
 	TakeCoolDownMs      int             `json:"takeCoolDownMs" param:"Take cool-down|ms|Least time between two takes on this book, so one move isn't chased over and over|0|600000"`
+
+	// DeFi top-up: buying the base asset back on DeFi when the ladder has sold it down. See topup.go.
+	TopUp             bool            `json:"topUp" group:"DeFi top-up" param:"DeFi top-up||When this book has sold its base asset down, buy it back on DeFi through the gateway, but only when that's well under the CeFi best ask, then allocate it to CeFi and keep quoting. Needs a max position change||"`
+	TopUpTriggerPct   float64         `json:"topUpTriggerPct" param:"Top-up trigger|%|Start checking DeFi once the position is this short, as a share of the max position change|0|100"`
+	TopUpTargetPct    float64         `json:"topUpTargetPct" param:"Top-up target|%|Buy back until the position is only this short, as a share of the max position change. Keep it under the trigger, so a top-up doesn't leave the book about to trigger again|0|99"`
+	TopUpMinEdgeBps   float64         `json:"topUpMinEdgeBps" param:"Top-up edge|bps|How far under the CeFi best ask the DeFi price must be, after the DeFi fee, to buy|0|10000"`
+	TopUpRefCheckBps  float64         `json:"topUpRefCheckBps" param:"Top-up pre-check|bps|Skip the DeFi quote unless the CeFi best ask is at least this far above the reference price. Free: DeFi usually trades close to the reference, so this saves quotes that would come back with no edge. 0 turns the check off|0|10000"`
+	TopUpCheckSecs    int             `json:"topUpCheckSecs" param:"Top-up check every|s|Least time between two DeFi quotes for this book. DeFi quotes share one rate limit with every user of the gateway, so keep this long. At least 5 while top-ups are on|0|86400"`
+	TopUpMaxSize      decimal.Decimal `json:"topUpMaxSize" param:"Max top-up size|size|Largest single top-up. 0 means only the target limits it|0|"`
+	TopUpBelowAvgSale bool            `json:"topUpBelowAvgSale" param:"Top-up below sale price||Only buy back below the average price the short was sold at, so a top-up never locks in a loss on it||"`
 }
 
 // Size units. Quote size, max position change and max base to use are in one or the other.
@@ -65,13 +76,14 @@ func (p Params) InBase(price decimal.Decimal) Params {
 	}
 	if !price.IsPositive() {
 		// No price, no conversion: size nothing rather than misread dollars as coins.
-		p.QuoteSize, p.MaxPosition, p.MaxBaseAlloc, p.TakeMaxSize = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+		p.QuoteSize, p.MaxPosition, p.MaxBaseAlloc, p.TakeMaxSize, p.TopUpMaxSize = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
 		return p
 	}
 	p.QuoteSize = p.QuoteSize.Div(price)
 	p.MaxPosition = p.MaxPosition.Div(price)
 	p.MaxBaseAlloc = p.MaxBaseAlloc.Div(price)
 	p.TakeMaxSize = p.TakeMaxSize.Div(price)
+	p.TopUpMaxSize = p.TopUpMaxSize.Div(price)
 	p.SizeUnit = SizeInBase
 	return p
 }
@@ -84,6 +96,7 @@ type ParamSpec struct {
 	// Unit is a fixed unit (bps, ms, x), "quote" for the quote currency, or "size" for a size
 	// in whichever unit sizeUnit chooses.
 	Unit    string   `json:"unit,omitempty"`
+	Group   string   `json:"group,omitempty"`   // the section it's shown in, from the last `group` tag
 	Options []string `json:"options,omitempty"` // choice only
 	Help    string   `json:"help"`
 	Min     *float64 `json:"min,omitempty"`
@@ -96,10 +109,14 @@ func Schema() []ParamSpec { return schemaOf(reflect.TypeFor[Params]()) }
 // schemaOf reads the `param` tags of a settings struct.
 func schemaOf(t reflect.Type) []ParamSpec {
 	var out []ParamSpec
+	group := ""
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
+		if g := f.Tag.Get("group"); g != "" {
+			group = g
+		}
 		parts := strings.Split(f.Tag.Get("param"), "|")
-		spec := ParamSpec{Key: strings.Split(f.Tag.Get("json"), ",")[0], Label: parts[0], Unit: parts[1], Help: parts[2]}
+		spec := ParamSpec{Key: strings.Split(f.Tag.Get("json"), ",")[0], Label: parts[0], Unit: parts[1], Group: group, Help: parts[2]}
 		switch f.Type.Kind() {
 		case reflect.Int:
 			spec.Type = "integer"
@@ -139,6 +156,12 @@ func (p Params) Validate() error {
 	}
 	if !p.QuoteSize.IsPositive() {
 		return fmt.Errorf("quoteSize must be more than 0")
+	}
+	if p.TopUp && p.TopUpCheckSecs < minTopUpCheckSecs {
+		return fmt.Errorf("topUpCheckSecs must be at least %d while top-ups are on: DeFi quotes share one rate limit with every user of the gateway", minTopUpCheckSecs)
+	}
+	if p.TopUp && p.TopUpTargetPct >= p.TopUpTriggerPct {
+		return fmt.Errorf("topUpTargetPct (%v%%) must be under topUpTriggerPct (%v%%): a top-up buys back from the trigger to the target", p.TopUpTargetPct, p.TopUpTriggerPct)
 	}
 	return nil
 }

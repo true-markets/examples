@@ -10,7 +10,7 @@ import { usePhone } from "./Phone.tsx";
 import { InventoryBar } from "./InventoryBar.tsx";
 import { cx, Empty, Panel, SymbolLink } from "./ui.tsx";
 
-// The open PnL, book by book: what each book started with, its own position since then, and that
+// The PnL, book by book: what each book started with, its own position since then, and that
 // position marked to the reference mid.
 
 const RULE =
@@ -40,7 +40,7 @@ export function OpenPnlView({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symbo
     </Help>
   );
   return (
-    <Panel title="Open PnL" className="h-full" actions={<Totals totals={r.totals} />}>
+    <Panel title="PnL" className="h-full" actions={<Totals totals={r.totals} />}>
       {phone ? (
         <div className="h-full overflow-y-auto">
           {rule}
@@ -146,12 +146,22 @@ function BookTable({ rows, onOpen }: { rows: OpenPnlRow[]; onOpen: (symbol: stri
           ...num("Mark", "The book's reference mid, what the position is marked to"),
           cell: (c) => (c.getValue() === undefined ? <Dash /> : fmtPrice(c.getValue()!)),
         }),
-        col.accessor((r) => r.moveBps ?? undefined, {
+        col.accessor((r) => r.move ?? undefined, {
           id: "move",
           header: "Move",
           size: 88,
-          ...num("Move", "How far the mark is from the average cost, in bps of the cost"),
-          cell: (c) => <Bps v={c.getValue() ?? null} />,
+          ...num("Move", "How far the mark is from the average cost, per unit: mark − avg cost. Hover a figure for it in bps of the cost", "$"),
+          cell: (c) => {
+            const v = c.getValue();
+            const bps = c.row.original.moveBps;
+            return v === undefined ? (
+              <Dash />
+            ) : (
+              <span title={bps === null ? undefined : `${bps > 0 ? "+" : bps < 0 ? "−" : ""}${Math.abs(bps).toFixed(1)} bps of the cost`}>
+                <Money v={v} />
+              </span>
+            );
+          },
         }),
         col.accessor("open", {
           id: "open",
@@ -258,7 +268,7 @@ function BookCard({ r, onOpen }: { r: OpenPnlRow; onOpen: (symbol: string) => vo
           <div className="flex justify-between text-faint">
             <span>avg {r.avgCost === null ? "—" : fmtPrice(r.avgCost)}</span>
             <span>
-              mark {r.mark === null ? "—" : fmtPrice(r.mark)} · <Bps v={r.moveBps} />
+              mark {r.mark === null ? "—" : fmtPrice(r.mark)} · {r.move === null ? <Dash /> : <Money v={r.move} />}
             </span>
           </div>
           <div className="flex justify-between text-muted">
@@ -374,11 +384,6 @@ function Money({ v }: { v: number }) {
 
 function Signed({ v }: { v: number }) {
   return <span className={v > 0 ? "text-buy" : v < 0 ? "text-sell" : ""}>{(v > 0 ? "+" : v < 0 ? "−" : "") + fmtQty(Math.abs(v), 6)}</span>;
-}
-
-function Bps({ v }: { v: number | null }) {
-  if (v === null) return <Dash />;
-  return <span className={v > 0 ? "text-buy" : v < 0 ? "text-sell" : ""}>{(v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(1)} bps</span>;
 }
 
 function since(iso: string | null) {

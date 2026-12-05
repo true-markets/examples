@@ -57,6 +57,16 @@ type Trade struct {
 	// Unpriced: filled while the book had no reference price (just after a start, or with the
 	// sources down). Like a recovered fill, it's counted but left out of the averages.
 	Unpriced bool `json:"unpriced,omitempty"`
+	// Benchmark is what RefMid and EdgeBps measure against when it isn't the reference mid:
+	// "cefi ask" for a DeFi top-up, an inventory buy whose point is to beat buying on the CeFi
+	// book. Such a trade gets no mark-outs and stays out of the edge and mark-out averages.
+	Benchmark string `json:"benchmark,omitempty"`
+	// Manual: a fill of yours from outside the quoter (an order placed by hand) that you added to
+	// the book's position, so selling it off counts against what it cost. It was no quoting
+	// decision, so it gets no mark-outs and stays out of the edge and mark-out averages. FillID is
+	// the account fill it came from, so it can't be added twice.
+	Manual bool   `json:"manual,omitempty"`
+	FillID string `json:"fillId,omitempty"`
 	// OrderID is the exchange's id for the order that filled; the fee is found by it. Empty for a
 	// fill the quoter couldn't tie to an exchange order, which then never gets a fee.
 	OrderID string `json:"orderId,omitempty"`
@@ -64,10 +74,23 @@ type Trade struct {
 	// doesn't carry it, so it's nil until the account's fills are next read (every few seconds).
 	Fee       *decimal.Decimal `json:"fee"`
 	FeeBps    *float64         `json:"feeBps"`
-	Liquidity string           `json:"liquidity,omitempty"` // MAKER, TAKER or SETTER
+	Liquidity string           `json:"liquidity,omitempty"` // MAKER, TAKER, SETTER, or DEFI for a top-up
 	// resumed is when this run restored the trade: a mark-out that came due before then was
 	// missed, however recently.
 	resumed time.Time
+}
+
+// knownFee puts on the fee a fill came with (a DeFi top-up's); Liquidity reads DEFI.
+func (t *Trade) knownFee(f Fill) {
+	if f.Fee == nil {
+		return
+	}
+	fee := *f.Fee
+	t.Fee, t.Liquidity = &fee, "DEFI"
+	if t.Notional.IsPositive() {
+		bps := fee.Div(t.Notional).Mul(tenK).InexactFloat64()
+		t.FeeBps = &bps
+	}
 }
 
 // Journal is the desk's trade log, shared by every book.
@@ -95,11 +118,19 @@ func favor(side Side, price, mid decimal.Decimal) float64 {
 }
 
 // Add records a fill.
-func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
-	kind := "maker"
-	if f.Level == TakeLevel {
-		kind = string(f.TakeKind)
+// fillKind is how a fill shows in the journal: maker, the taker that sent it, or a DeFi top-up.
+func fillKind(f Fill) string {
+	switch f.Level {
+	case TakeLevel:
+		return string(f.TakeKind)
+	case TopUpLevel:
+		return TopUpKind
 	}
+	return "maker"
+}
+
+func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
+	kind := fillKind(f)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.nextID++
@@ -111,11 +142,87 @@ func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
 	if t.Time.IsZero() {
 		t.Time = time.Now()
 	}
+	t.knownFee(f)
 	j.trades = append(j.trades, t)
 	if len(j.trades) > journalSize {
 		j.trades = j.trades[len(j.trades)-journalSize:]
 	}
 	j.pending[m.Symbol] = append(j.pending[m.Symbol], t)
+}
+
+// BenchmarkCefiAsk marks a DeFi top-up measured against the CeFi best ask it was bought under.
+const BenchmarkCefiAsk = "cefi ask"
+
+// AddTopUp records a DeFi top-up, measured against the CeFi best ask when it was bought: its edge
+// is what it saved over buying on the CeFi book, before its fee. A top-up isn't a trading
+// decision to mark out, so it gets no mark-outs and stays out of the averages.
+func (j *Journal) AddTopUp(m Market, f Fill, cefiAsk decimal.Decimal) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.nextID++
+	t := &Trade{
+		ID: j.nextID, Time: f.Time, Symbol: m.Symbol, Quote: m.QuoteSymbol, Side: f.Side, Kind: fillKind(f), Level: f.Level,
+		Qty: f.Qty, Price: f.Price, Notional: f.Qty.Mul(f.Price), RefMid: cefiAsk, EdgeBps: favor(f.Side, f.Price, cefiAsk),
+		Markouts: make([]*float64, len(MarkoutHorizons)), OrderID: f.OrderID, Benchmark: BenchmarkCefiAsk,
+	}
+	if t.Time.IsZero() {
+		t.Time = time.Now()
+	}
+	t.knownFee(f)
+	j.trades = append(j.trades, t)
+	if len(j.trades) > journalSize {
+		j.trades = j.trades[len(j.trades)-journalSize:]
+	}
+}
+
+// unmeasured is a trade with no fair value at its fill to measure it against: no mark-outs, and
+// left out of the edge and mark-out averages.
+func (t *Trade) unmeasured() bool {
+	return t.Recovered || t.Unpriced || t.Manual || t.Benchmark != ""
+}
+
+// ManualKind is how a fill added by hand shows in the journal.
+const ManualKind = "manual"
+
+// AddManual records a fill of yours from outside the quoter, added to a book's position. With no
+// fee given, it's found by the order id like any other fill's.
+func (j *Journal) AddManual(m Market, f Fill, fillID, liquidity string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.nextID++
+	t := &Trade{
+		ID: j.nextID, Time: f.Time, Symbol: m.Symbol, Quote: m.QuoteSymbol, Side: f.Side, Kind: ManualKind, Level: f.Level,
+		Qty: f.Qty, Price: f.Price, Notional: f.Qty.Mul(f.Price), Markouts: make([]*float64, len(MarkoutHorizons)),
+		Manual: true, FillID: fillID, OrderID: f.OrderID, Liquidity: liquidity,
+	}
+	if f.Fee != nil {
+		fee := *f.Fee
+		t.Fee = &fee
+		if t.Notional.IsPositive() {
+			bps := fee.Div(t.Notional).Mul(tenK).InexactFloat64()
+			t.FeeBps = &bps
+		}
+	}
+	j.trades = append(j.trades, t)
+	if len(j.trades) > journalSize {
+		j.trades = j.trades[len(j.trades)-journalSize:]
+	}
+}
+
+// Known says whether an account fill is already in the journal: added by hand before (by its fill
+// id), or from one of the quoter's own orders (by its order id).
+func (j *Journal) Known(fillID, orderID string) (bool, string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, t := range j.trades {
+		switch {
+		case fillID != "" && t.FillID == fillID:
+			return true, "already added"
+		case orderID != "" && t.OrderID == orderID && !t.Manual:
+			return true, "from the quoter's own order, so already counted"
+		}
+	}
+	return false, ""
 }
 
 // AddRecovered records a fill found after a restart: no fair value at the time, no mark-outs.
@@ -125,10 +232,7 @@ func (j *Journal) AddRecovered(m Market, f Fill) { j.addUnmeasured(m, f, true) }
 func (j *Journal) AddUnpriced(m Market, f Fill) { j.addUnmeasured(m, f, false) }
 
 func (j *Journal) addUnmeasured(m Market, f Fill, recovered bool) {
-	kind := "maker"
-	if f.Level == TakeLevel {
-		kind = string(f.TakeKind)
-	}
+	kind := fillKind(f)
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.nextID++
@@ -140,6 +244,7 @@ func (j *Journal) addUnmeasured(m Market, f Fill, recovered bool) {
 	if t := j.trades[len(j.trades)-1]; t.Time.IsZero() {
 		t.Time = time.Now()
 	}
+	j.trades[len(j.trades)-1].knownFee(f)
 	if len(j.trades) > journalSize {
 		j.trades = j.trades[len(j.trades)-journalSize:]
 	}
@@ -228,7 +333,7 @@ func (j *Journal) Restore(s JournalState, now time.Time) {
 		}
 		t.resumed = now
 		j.trades = append(j.trades, &t)
-		if t.Recovered || t.Unpriced {
+		if t.unmeasured() {
 			continue
 		}
 		for k, h := range MarkoutHorizons {
@@ -292,6 +397,9 @@ type TradeSummary struct {
 	// NetRetention is Retention after fees: mark-out less the fee, over edge at fill. It counts
 	// only trades whose fee is in.
 	NetRetention []*float64 `json:"netRetention"`
+	// TopUpSavings is what DeFi top-ups saved over buying at the CeFi best ask, after their fee,
+	// in quote currency; nil with no top-ups. They're left out of every edge and mark-out figure.
+	TopUpSavings *float64 `json:"topUpSavings,omitempty"`
 	// NetEdgeBps and NetEdgePnl are edge at fill less the fee, over the trades that have both: a
 	// fill still waiting for its fee, or one with no fair value, is left out of both sides.
 	NetEdgeBps *float64   `json:"netEdgeBps"`
@@ -358,7 +466,19 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 		} else if t.OrderID != "" && time.Since(t.Time) <= feeWait {
 			s.FeesPending++
 		}
-		if t.Recovered || t.Unpriced {
+		if t.Benchmark == BenchmarkCefiAsk {
+			saved := t.RefMid.Sub(t.Price).Mul(t.Qty)
+			if t.Fee != nil {
+				saved = saved.Sub(*t.Fee)
+			}
+			v := saved.InexactFloat64()
+			if s.TopUpSavings != nil {
+				v += *s.TopUpSavings
+			}
+			s.TopUpSavings = &v
+			continue // measured against the CeFi ask, not fair value: not part of the edge
+		}
+		if t.unmeasured() {
 			continue // no fair value to measure it against
 		}
 		notional := t.Notional.InexactFloat64()

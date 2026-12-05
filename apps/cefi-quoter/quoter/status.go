@@ -29,6 +29,7 @@ type Status struct {
 	Warnings  []string         `json:"warnings"`
 	Taking    *TakeView        `json:"taking"` // how close each side is to a take
 	Fees      FeeStatus        `json:"fees"`   // the rates this book prices with, and their source
+	TopUp     *TopUpView       `json:"topUp"`  // buying the base asset back on DeFi
 	// Blend is the reference's sources right now: each one's price, its part in the blend, and
 	// anything that looks like a corporate action. Set by the desk.
 	Blend *reference.BlendView `json:"blend,omitempty"`
@@ -126,6 +127,7 @@ func (e *Engine) Status() Status {
 		Warnings: []string{},
 		Taking:   e.takeView,
 		Fees:     e.feesLocked(e.params),
+		TopUp:    e.topUpViewLocked(),
 	}
 	if e.ref != nil {
 		s.Reference = &Price{Mid: e.ref.Mid, Bid: e.ref.Bid, Ask: e.ref.Ask, AgeMs: time.Since(e.ref.Time).Milliseconds()}
@@ -302,6 +304,22 @@ type Summary struct {
 	SkewMaxBps float64          `json:"skewMaxBps"`
 	Quotes     []OrderStatus    `json:"quotes"`
 	Taking     *TakeView        `json:"taking"`
+	// TopUp is where the book's DeFi top-up stands, for the desk's quoting table: nil without a
+	// DeFi venue.
+	TopUp *TopUpSummary `json:"topUp,omitempty"`
+}
+
+// TopUpSummary is a book's DeFi top-up in brief: how short it is against the trigger, what it's
+// doing now, and its last quote against the edge it needs. The book's own screen has the rest.
+type TopUpSummary struct {
+	Enabled     bool        `json:"enabled"`
+	ShortPct    *float64    `json:"shortPct"`
+	TriggerPct  float64     `json:"triggerPct"`
+	MinEdgeBps  float64     `json:"minEdgeBps"`
+	Blocker     string      `json:"blocker"`
+	NextCheckAt *time.Time  `json:"nextCheckAt,omitempty"`
+	Current     *TopUp      `json:"current,omitempty"`
+	Last        *TopUpCheck `json:"last,omitempty"`
 }
 
 func (e *Engine) Summary() Summary {
@@ -318,6 +336,12 @@ func (e *Engine) Summary() Summary {
 		VolumeQuote: s.Position.VolumeQuote, Stats: s.Stats,
 		BestBid: s.BestBid, BestAsk: s.BestAsk, Mid: s.Mid, SkewBps: s.SkewBps, SkewMaxBps: s.Params.SkewBps,
 		Quotes: []OrderStatus{}, Taking: s.Taking,
+	}
+	if t := s.TopUp; t != nil && t.Available {
+		out.TopUp = &TopUpSummary{
+			Enabled: t.Enabled, ShortPct: t.ShortPct, TriggerPct: t.TriggerPct, MinEdgeBps: s.Params.TopUpMinEdgeBps,
+			Blocker: t.Blocker, NextCheckAt: t.NextCheckAt, Current: t.Current, Last: t.Last,
+		}
 	}
 	for _, o := range s.Orders {
 		if !o.Take {

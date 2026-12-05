@@ -1,7 +1,7 @@
 import { and, createLiveQueryCollection, gt, ilike, inArray, lt } from "@tanstack/react-db";
 import { describe, expect, it } from "vitest";
-import type { OrderRow } from "../../shared/api.ts";
-import { orders, ordersCollection, toOrderRecord } from "./db.ts";
+import type { FillRow, OrderRow } from "../../shared/api.ts";
+import { orders, ordersCollection, toFillRecord, toOrderRecord } from "./db.ts";
 
 const row = (id: string, symbol: string, price: string, status: OrderRow["status"] = "ACTIVE", updated = "1795000000000000000"): OrderRow => ({
   orderId: id,
@@ -51,5 +51,18 @@ describe("orders collection", () => {
     const r = toOrderRecord({ ...row("1", "X", "200"), qty: "2", executedQty: "0.5", leavesQty: "1.5" });
     expect(r).toMatchObject({ priceN: 200, qtyN: 2, executedN: 0.5, filledPct: 0.25, notionalN: 400, open: true, partial: true });
     expect(toOrderRecord({ ...row("2", "X", ""), price: undefined, type: "MARKET" }).priceN).toBeNull();
+  });
+});
+
+describe("toFillRecord", () => {
+  const fill = (feeBps?: string): FillRow => ({ id: "m1-o1", orderId: "o1", symbol: "AAPLC-USDC", side: "SELL", price: "346.9", qty: "0.014", feeBps, timestampNs: "1" });
+  it("multiplies the fee rate out over the fill's notional, signed as it counts toward PnL", () => {
+    const r = toFillRecord(fill("10"));
+    expect(r.feePnlBpsN).toBe(-10);
+    expect(r.feePnlN).toBeCloseTo(-0.0048566, 7); // 10 bps of $4.8566
+    expect(toFillRecord(fill("-2")).feePnlN).toBeCloseTo(0.00097132, 8); // a rebate
+  });
+  it("leaves it unknown until the fee is in", () => {
+    expect(toFillRecord(fill()).feePnlN).toBeNull();
   });
 });

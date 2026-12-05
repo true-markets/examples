@@ -23,6 +23,9 @@ import type {
   QuoterSettingsResponse,
   QuoterTradesReport,
   Session,
+  QuoterManualFill,
+  QuoterManualResult,
+  QuoterResetPart,
 } from "../../shared/api.ts";
 import { isCustodyPending, isCustodySettled, isDefiDone } from "../../shared/api.ts";
 import type { QuoterOwned } from "../../shared/orders.ts";
@@ -351,10 +354,28 @@ export const useQuoterControl = () =>
     },
   );
 
+const resetNames: Record<QuoterResetPart, string> = { position: "position", pnl: "PnL and volume", activity: "activity counts" };
+
+// Start the chosen parts of a book's counts from zero.
 export const useResetQuoterPosition = () =>
-  useAction((symbol: string) => call("POST", `${bookPath(symbol)}/reset`), {
-    success: (_r, symbol) => `${symbol}: position, PnL and counts reset`,
-    invalidate: ["quoter-book", "quoter-status"],
+  useAction(
+    ({ symbol, parts }: { symbol: string; parts: QuoterResetPart[] }) =>
+      call("POST", `${bookPath(symbol)}/reset${parts.length === 3 ? "" : `?parts=${parts.join(",")}`}`),
+    {
+      success: (_r, { symbol, parts }) => `${symbol}: ${parts.length === 3 ? "position, PnL and counts" : parts.map((p) => resetNames[p]).join(", ")} reset`,
+      invalidate: ["quoter-book", "quoter-status"],
+    },
+  );
+
+// Which of these fills the quoter would add to a book's position: a dry run, nothing changes.
+export const checkQuoterFills = (symbol: string, fills: QuoterManualFill[]) =>
+  call<QuoterManualResult>("POST", `${bookPath(symbol)}/fills?dryRun=1`, { fills });
+
+// Count fills of yours from outside the quoter in a book's position.
+export const useAddQuoterFills = () =>
+  useAction(({ symbol, fills }: { symbol: string; fills: QuoterManualFill[] }) => call<QuoterManualResult>("POST", `${bookPath(symbol)}/fills`, { fills }), {
+    success: (r, { symbol }) => `${symbol}: ${r.added} fill${r.added === 1 ? "" : "s"} added to the position`,
+    invalidate: ["quoter-book", "quoter-status", "quoter-trades"],
   });
 
 // Start one book's reject, error and rate-limit counts from zero, or every book's.

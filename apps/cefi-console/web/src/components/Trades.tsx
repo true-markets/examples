@@ -3,7 +3,7 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@ta
 import { useMemo, useState } from "react";
 import { useFillHistory } from "../api.ts";
 import { fillsCollection, type FillRecord } from "../db.ts";
-import { dateTime, nsToMs, price, qty, time, usd, when } from "../format.ts";
+import { dateTime, nsToMs, price, qty, smallUsd, time, usd, when } from "../format.ts";
 import { store, useFills, useMarket, type TapeTrade } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import type { Facet } from "../table/FilterEditor.tsx";
@@ -77,11 +77,11 @@ function Fills({ symbol }: { symbol?: string }) {
           cell: (c) => <span className="num text-muted">{time(c.row.original.timestampNs)}</span>,
         }),
         fcol.accessor("symbol", { id: "symbol", header: "Symbol", size: 116, meta: fm({ label: "Symbol", filter: { kind: "multi" } }) }),
-        fcol.accessor("side", { id: "side", header: "Side", size: 64, meta: fm({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
+        fcol.accessor("side", { id: "side", header: "Side", size: 52, meta: fm({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
         fcol.accessor("priceN", {
           id: "price",
           header: "Price",
-          size: 88,
+          size: 76,
           meta: fm({ label: "Price", align: "right", filter: { kind: "range", field: "priceN", unit: "$" } }),
           cell: (c) => <span className="num">{price(c.row.original.price)}</span>,
         }),
@@ -95,7 +95,7 @@ function Fills({ symbol }: { symbol?: string }) {
         fcol.accessor("notionalN", {
           id: "notional",
           header: "Notional",
-          size: 92,
+          size: 80,
           meta: fm({ label: "Notional", align: "right", filter: { kind: "range", field: "notionalN", unit: "$" } }),
           cell: (c) => <span className="num text-muted">{usd(c.getValue() as number)}</span>,
         }),
@@ -117,6 +117,19 @@ function Fills({ symbol }: { symbol?: string }) {
             const v = c.row.original.feePnlBpsN;
             if (v === null) return <span className="text-faint">—</span>;
             return <span className={cx("num", v < 0 ? "text-sell" : v > 0 ? "text-buy" : "text-muted")}>{(v > 0 ? "+" : "") + v.toFixed(1)}</span>;
+          },
+        }),
+        // What the fee came to: the rate times this fill's notional.
+        fcol.accessor("feePnlN", {
+          id: "feeUsd",
+          header: "Fee $",
+          size: 80,
+          sortUndefined: "last",
+          meta: fm({ label: "Fee $", align: "right", title: "What this fill's fee came to in dollars: negative paid, positive a rebate", filter: { kind: "range", field: "feePnlN", unit: "$" } }),
+          cell: (c) => {
+            const v = c.row.original.feePnlN;
+            if (v === null) return <span className="text-faint">—</span>;
+            return <span className={cx("num", v < 0 ? "text-sell" : v > 0 ? "text-buy" : "text-muted")}>{(v > 0 ? "+" : v < 0 ? "−" : "") + smallUsd(v)}</span>;
           },
         }),
         fcol.accessor("orderId", {

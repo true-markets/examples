@@ -2,7 +2,7 @@
 // and so on one level each, and the take kinds themselves.
 
 export interface KindRow {
-  kind: string; // maker, profit take or takeout
+  kind: string; // maker, profit take, takeout or defi top-up
   level: number;
 }
 

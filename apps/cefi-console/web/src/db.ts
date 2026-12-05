@@ -40,6 +40,8 @@ export interface FillRecord extends FillRow {
   feeBpsN: number | null;
   // The fee as it counts toward PnL, as the quoter's trades show it: negative is paid, positive a rebate.
   feePnlBpsN: number | null;
+  // The same in dollars (quote currency): what the fill actually cost.
+  feePnlN: number | null;
   timeMs: number;
 }
 
@@ -78,6 +80,7 @@ export function toFillRecord(f: FillRow): FillRecord {
     notionalN: priceN * qtyN,
     feeBpsN: num(f.feeBps),
     feePnlBpsN: f.feeBps ? -Number(f.feeBps) : null,
+    feePnlN: f.feeBps ? (-Number(f.feeBps) / 10_000) * priceN * qtyN : null,
     timeMs: nsToMs(f.timestampNs),
   };
 }
