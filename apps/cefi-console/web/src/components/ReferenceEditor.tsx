@@ -110,10 +110,10 @@ export function ReferenceEditor({
   const view = preview.data;
 
   const set = (i: number, patch: Partial<Row>) => setRows(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const addSource = (ref: string, weight = "1") => {
+  const addSource = (ref: string, weight = "1", multiplier = "1") => {
     const r = ref.trim();
     if (!r || list.some((x) => x.ref.toLowerCase() === r.toLowerCase())) return;
-    setRows([...list, { ref: r, weight, multiplier: "1" }]);
+    setRows([...list, { ref: r, weight, multiplier }]);
   };
   const missing = suggested.filter((s) => !list.some((r) => r.ref === s.ref));
 
@@ -150,6 +150,15 @@ export function ReferenceEditor({
         onApplyMultiplier={(ref, m) => setRows(list.map((r) => (r.ref === ref ? { ...r, multiplier: m } : r)))}
       />
 
+      {/* Where a suggested multiplier in use came from: measured when the quoter suggested it. */}
+      {suggested
+        .filter((s) => s.note && list.some((r) => r.ref === s.ref && r.multiplier === (s.multiplier ?? "1")))
+        .map((s) => (
+          <p key={s.ref} className="text-[11px] leading-relaxed text-faint">
+            {describeSource(s.ref)}: {s.note}
+          </p>
+        ))}
+
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <form
           className="flex gap-1.5"
@@ -176,8 +185,8 @@ export function ReferenceEditor({
             key={s.ref}
             size="xs"
             tone="ghost"
-            onClick={() => addSource(s.ref, String(s.weight))}
-            title={s.weight === 0 ? "suggested to watch: weight 0" : undefined}
+            onClick={() => addSource(s.ref, String(s.weight), s.multiplier ?? "1")}
+            title={[s.weight === 0 ? "suggested to watch: weight 0" : "", s.note ?? ""].filter(Boolean).join("\n") || undefined}
           >
             <Plus size={12} /> {describeSource(s.ref)}
             {s.weight === 0 && <span className="text-faint"> (watch)</span>}

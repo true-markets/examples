@@ -321,6 +321,7 @@ export interface QuoterSource {
   ref: string;
   weight: number; // 0 watches the source: checked against the others, not part of the price
   multiplier?: string; // turns the source's price into the price of one share; 1 if left out
+  note?: string; // a suggestion's: where its multiplier came from
 }
 
 export interface QuoterBlend {

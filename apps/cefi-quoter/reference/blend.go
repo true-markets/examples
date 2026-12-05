@@ -60,6 +60,8 @@ type Source struct {
 	// Multiplier turns this source's price into the price of one share. 1 unless the source
 	// quotes something else: a token worth 1/10 of a share has 10.
 	Multiplier decimal.Decimal `json:"multiplier"`
+	// Note says where a suggested source's multiplier came from. Suggestions only: not saved.
+	Note string `json:"note,omitempty"`
 }
 
 // BlendConfig is how a book's reference price is made.
