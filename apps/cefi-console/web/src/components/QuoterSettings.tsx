@@ -62,7 +62,8 @@ export function QuoterSettings() {
           {data.schema.map((s) => {
             const err = errorOf(s.key);
             return (
-              <label key={s.key} className="flex min-w-0 flex-col gap-1" title={s.help}>
+              // On a phone, DeFi quotes per minute sits in the right column, under orders per minute.
+              <label key={s.key} className={cx("flex min-w-0 flex-col gap-1", s.key === "defiQuotesPerMin" && "max-md:col-start-2")} title={s.help}>
                 <span className="text-muted">{s.label}</span>
                 <span className="flex items-center gap-1.5">
                   <input
