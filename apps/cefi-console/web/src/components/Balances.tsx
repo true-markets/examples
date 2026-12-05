@@ -29,7 +29,15 @@ export function Balances() {
   const rows = useMemo(() => (hideSmall ? allRows.filter((r) => r.valueUsd === null || r.valueUsd >= 1) : allRows), [allRows, hideSmall]);
   const totalUsd = allRows.reduce((s, r) => s + (r.valueUsd ?? 0), 0);
   // Trades not yet settled by the custodian, net across every asset in USD, and the fees owed on them.
-  const unsettledUsd = allRows.reduce((s, r) => s + (usdOf(r, r.cefi?.unsettled) ?? 0), 0);
+  // Inbound and outbound apart: their net is only what the marks have moved since the trades.
+  let unsettledIn = 0;
+  let unsettledOut = 0;
+  for (const r of allRows) {
+    const v = usdOf(r, r.cefi?.unsettled) ?? 0;
+    if (v > 0) unsettledIn += v;
+    else unsettledOut -= v;
+  }
+  const usd4 = (v: number) => "$" + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
   const unsettledFees = Number(data?.unsettledFees ?? 0);
   const chip = "num rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium tracking-normal normal-case";
 
@@ -40,18 +48,17 @@ export function Balances() {
         <span className="flex items-center gap-2">
           Balances
           {totalUsd > 0 && <span className={cx(chip, "text-ink")}>{usd(totalUsd)}</span>}
-          {Math.abs(unsettledUsd) >= 0.005 && (
-            <span className={cx(chip, "text-muted")} title="Trades not yet settled by the custodian, net across all assets: + inbound, − outbound">
-              Unsettled trades{" "}
-              <span className={unsettledUsd > 0 ? "text-buy" : "text-sell"}>
-                {unsettledUsd > 0 ? "+" : "−"}
-                {usd(Math.abs(unsettledUsd))}
-              </span>
+          {(unsettledIn > 0 || unsettledOut > 0) && (
+            <span
+              className={cx(chip, "text-muted")}
+              title={`Trades not yet settled by the custodian, at today's prices: ${usd4(unsettledIn)} coming in, ${usd4(unsettledOut)} going out (net ${unsettledIn >= unsettledOut ? "+" : "−"}${usd4(unsettledIn - unsettledOut)})`}
+            >
+              Unsettled trades <span className="text-buy">+{usd4(unsettledIn)}</span> / <span className="text-sell">−{usd4(unsettledOut)}</span>
             </span>
           )}
           {unsettledFees > 0 && (
             <span className={cx(chip, "text-muted")} title={`${qty(unsettledFees, 6)} USDC of fees on the account are not yet settled`}>
-              Unsettled fees <span className="text-sell">−{usd(unsettledFees)}</span>
+              Unsettled fees <span className="text-sell">−{usd4(unsettledFees)}</span>
             </span>
           )}
         </span>
