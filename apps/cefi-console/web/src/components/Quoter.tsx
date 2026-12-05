@@ -2313,15 +2313,18 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
     >
       <div className="num space-y-0.5">
         {v?.sources.map((x) => (
-          <div key={x.ref} className="flex items-baseline gap-2" title={x.note}>
-            <span className={cx("truncate", x.state === "in" ? "" : x.state === "out" ? "text-danger" : "text-faint")}>{describeSource(x.ref)}</span>
-            {x.autoMultiplier && (
-              <span className="shrink-0 text-[10px] text-faint" title="Multiplier auto-adjusting: it follows the other sources, slowly">
-                ×{Number(x.multiplier).toPrecision(4)} auto
-              </span>
+          <div key={x.ref} title={x.note}>
+            <div className="flex items-baseline gap-2">
+              <span className={cx("truncate", x.state === "in" ? "" : x.state === "out" ? "text-danger" : "text-faint")}>{describeSource(x.ref)}</span>
+              <span className="ml-auto">{x.adjusted ? cardPrice(x.adjusted) : "—"}</span>
+              <span className="w-12 text-right text-faint">{x.state === "in" ? `${(x.share * 100).toFixed(0)}%` : x.state}</span>
+            </div>
+            {Number(x.multiplier) !== 1 && (
+              <div className="text-[11px] text-faint" title={x.autoMultiplier ? "Multiplier auto-adjusting: it follows the other sources, slowly" : undefined}>
+                × {Number(x.multiplier).toPrecision(4)}
+                {x.autoMultiplier && " auto"}
+              </div>
             )}
-            <span className="ml-auto">{x.adjusted ? fmtPrice(x.adjusted) : "—"}</span>
-            <span className="w-12 text-right text-faint">{x.state === "in" ? `${(x.share * 100).toFixed(0)}%` : x.state}</span>
           </div>
         ))}
         {v && Number(v.tokenMultiplier) !== 1 && <div className="text-[11px] text-faint">× token multiplier {v.tokenMultiplier}</div>}
@@ -2349,6 +2352,10 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
   );
 }
 
+// A price on the Reference sources card: cents from a dollar up, enough places below one that a
+// small price still shows. The blend's own figures carry far more places than anyone reads.
+const cardPrice = (v: string | number) => fmtPrice(v, Math.abs(Number(v)) >= 1 ? 2 : 6);
+
 // The exchange's own reference price for the book and its price band around it, from /instruments.
 // Orders outside the band are rejected ("Order outside book price bands"), so a reference of ours
 // far from the exchange's means one side of the ladder can't be placed.
@@ -2369,7 +2376,7 @@ function ExchangeReference({ symbol, mid }: { symbol: string; mid: string | null
         title="The exchange's reference price for this book, from its instrument list (refreshed about once a minute). It rejects orders outside its price band around this price"
       >
         <span className="text-muted">Exchange reference</span>
-        <span className="ml-auto">{fmtPrice(ref)}</span>
+        <span className="ml-auto">{cardPrice(ref)}</span>
         <span className={cx("w-12 text-right", tone)} title="Our reference against the exchange's">
           {gap === null ? "—" : `${gap >= 0 ? "+" : ""}${(gap * 100).toFixed(1)}%`}
         </span>
@@ -2378,7 +2385,7 @@ function ExchangeReference({ symbol, mid }: { symbol: string; mid: string | null
         <div className="flex items-baseline gap-2 text-[11px] text-faint" title="Orders priced outside this range are rejected">
           <span>Band ±{(band * 100).toFixed(band * 100 < 1 ? 2 : 0)}%</span>
           <span className="ml-auto">
-            {fmtPrice(ref * (1 - band))} – {fmtPrice(ref * (1 + band))}
+            {cardPrice(ref * (1 - band))} – {cardPrice(ref * (1 + band))}
           </span>
           <span className="w-12" />
         </div>
