@@ -6,6 +6,7 @@ import { checkQuoterFills, useAddQuoterFills, useFillHistory, useResetQuoterPosi
 import { nsToMs, price as fmtPrice, qty as fmtQty, smallUsd, time } from "../format.ts";
 import { useFills } from "../store.ts";
 import { Popover } from "../table/Popover.tsx";
+import { useShowHelp } from "./help.tsx";
 import { Button, cx, Modal, SideText } from "./ui.tsx";
 
 // The Position card's actions: reset some or all of the book's counts, and add fills you placed by
@@ -55,6 +56,9 @@ export function PositionMenu({ s }: { s: QuoterStatus }) {
   const [choice, setChoice] = useState<ResetChoice>();
   const [adding, setAdding] = useState(false);
   const choices = resetChoices(s);
+  // The hints show under each choice while Help is on, and as tooltips once it's off.
+  const help = useShowHelp();
+  const addHint = `Count orders you traded yourself on ${s.market.symbol} in this book's position, so it matches what you hold and their PnL shows here.`;
   return (
     <>
       <Button
@@ -71,6 +75,7 @@ export function PositionMenu({ s }: { s: QuoterStatus }) {
             <button
               type="button"
               className="rounded px-2 py-1.5 text-left hover:bg-raised"
+              title={help ? undefined : addHint}
               onClick={() => {
                 setAdding(true);
                 setAnchor(undefined);
@@ -79,9 +84,7 @@ export function PositionMenu({ s }: { s: QuoterStatus }) {
               <span className="flex items-center gap-1 font-medium text-ink">
                 <Plus size={12} /> Add fills placed by hand…
               </span>
-              <span className="block text-[11px] leading-snug text-faint">
-                Count orders you traded yourself on {s.market.symbol} in this book's position, so it matches what you hold and their PnL shows here.
-              </span>
+              {help && <span className="block text-[11px] leading-snug text-faint">{addHint}</span>}
             </button>
             <span className="mt-1 flex items-center gap-1 border-t border-line px-2 pt-2 pb-0.5 text-[10px] font-semibold tracking-wider text-faint uppercase">
               <RotateCcw size={10} /> Reset
@@ -91,13 +94,14 @@ export function PositionMenu({ s }: { s: QuoterStatus }) {
                 key={c.key}
                 type="button"
                 className="rounded px-2 py-1.5 text-left hover:bg-raised"
+                title={help ? undefined : c.hint}
                 onClick={() => {
                   setChoice(c);
                   setAnchor(undefined);
                 }}
               >
                 <span className="block font-medium text-ink">{c.label}</span>
-                <span className="block text-[11px] leading-snug text-faint">{c.hint}</span>
+                {help && <span className="block text-[11px] leading-snug text-faint">{c.hint}</span>}
               </button>
             ))}
           </div>
