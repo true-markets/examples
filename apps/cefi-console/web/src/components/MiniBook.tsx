@@ -2,7 +2,8 @@ import { useMemo } from "react";
 import { canonical, type BookLevel } from "../../../shared/book.ts";
 import { isOpen } from "../../../shared/orders.ts";
 import type { Side } from "../../../shared/wire.ts";
-import { price as fmtPrice, qty as fmtQty } from "../format.ts";
+import { price as fmtPrice, qty as fmtQty, usd } from "../format.ts";
+import type { SizeUnit } from "../order-size.ts";
 import { store, useMarket, useOrders } from "../store.ts";
 import { useUi } from "../ui-state.tsx";
 import { cx } from "./ui.tsx";
@@ -30,15 +31,17 @@ export function takeoutQty(levels: BookLevel[], i: number, mine: Map<string, num
 }
 
 // A short book for the phone ticket: bids on the left and asks on the right, best at the top. A tap
-// sets up a takeout down to that level, as a click on the full book does.
-export function MiniBook({ symbol, depth = 5 }: { symbol: string; depth?: number }) {
+// sets up a takeout down to that level, as a click on the full book does. Sizes show in the ticket's
+// unit: USD (quantity × the level's price) or the asset.
+export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: SizeUnit; depth?: number }) {
   const { prefillTicket } = useUi();
   useMarket();
   const mine = useMine(symbol);
   const { bids, asks } = store.books.get(symbol)?.levels() ?? { bids: [], asks: [] };
   const b = bids.slice(0, depth);
   const a = asks.slice(0, depth);
-  const max = Math.max(1e-12, ...b.map((l) => l.qty), ...a.map((l) => l.qty));
+  const size = (l: BookLevel) => (unit === "USD" ? l.qty * l.price : l.qty);
+  const max = Math.max(1e-12, ...b.map(size), ...a.map(size));
 
   const side = (levels: BookLevel[], s: Side) => (
     <div className="min-w-0">
@@ -56,9 +59,9 @@ export function MiniBook({ symbol, depth = 5 }: { symbol: string; depth?: number
           >
             <span
               className={cx("absolute inset-y-0.5", s === "BUY" ? "right-0 bg-buy-soft" : "left-0 bg-sell-soft")}
-              style={{ width: `${(l.qty / max) * 100}%` }}
+              style={{ width: `${(size(l) / max) * 100}%` }}
             />
-            <span className={cx("num relative text-muted", yours && "font-semibold text-accent")}>{fmtQty(l.qty)}</span>
+            <span className={cx("num relative text-muted", yours && "font-semibold text-accent")}>{unit === "USD" ? usd(size(l)) : fmtQty(l.qty)}</span>
             <span className={cx("num relative font-medium", s === "BUY" ? "ml-auto text-buy" : "mr-auto text-sell")}>{fmtPrice(l.priceText)}</span>
           </button>
         );

@@ -58,11 +58,12 @@ export function Ticket() {
       if (!halted) setVenue("CEFI");
     }
     if (ticket.side) setSide(ticket.side);
-    // A takeout: the size down to that price, as a quantity, IOC so nothing left over rests, and
-    // never post-only (it would be refused).
+    // A takeout: the size down to that price, in the unit the ticket is in, IOC so nothing left over
+    // rests, and never post-only (it would be refused). In USD it's the quantity at the limit price,
+    // rounded up to the cent, so it sizes back to the same quantity.
     if (ticket.qty) {
-      setQty(ticket.qty);
-      setUnit("QTY");
+      const px = Number(ticket.price);
+      setQty(unit === "USD" && px > 0 ? (Math.ceil(Number(ticket.qty) * px * 100) / 100).toFixed(2) : ticket.qty);
       setTif("IOC");
       setPostOnly(false);
     }
@@ -173,7 +174,7 @@ export function Ticket() {
         </div>
 
         {/* On a phone the book is another pane, so a short one shows here. */}
-        {phone && !onDefi && symbol && <MiniBook symbol={symbol} />}
+        {phone && !onDefi && symbol && <MiniBook symbol={symbol} unit={unit} />}
 
         {onDefi ? (
           <>
@@ -185,14 +186,12 @@ export function Ticket() {
         ) : (
           <>
             <div className="flex items-center gap-2">
-              <Segmented value={type} onChange={setType} options={[{ value: "LIMIT", label: "Limit" }, { value: "MARKET", label: "Market" }]} />
-              {type === "LIMIT" && <Segmented value={tif} onChange={setTif} options={[{ value: "GTC", label: "GTC" }, { value: "IOC", label: "IOC" }]} />}
-              {/* On a phone the amount's unit sits up here, to save a line. */}
-              {phone && (
-                <span className="ml-auto">
-                  <UnitPicker unit={unit} setUnit={setUnit} base={baseSymbol} />
-                </span>
-              )}
+              {/* On a phone the amount's unit sits up here, over the amount, to save a line. */}
+              {phone && <UnitPicker unit={unit} setUnit={setUnit} base={baseSymbol} />}
+              <span className={cx("flex items-center gap-2", phone && "ml-auto")}>
+                <Segmented value={type} onChange={setType} options={[{ value: "LIMIT", label: "Limit" }, { value: "MARKET", label: "Market" }]} />
+                {type === "LIMIT" && <Segmented value={tif} onChange={setTif} options={[{ value: "GTC", label: "GTC" }, { value: "IOC", label: "IOC" }]} />}
+              </span>
             </div>
             {/* Bottom-aligned, so the two inputs line up under labels of different heights. */}
             <div className="grid grid-cols-2 items-end gap-2">
