@@ -58,10 +58,12 @@ export function Ticket() {
       if (!halted) setVenue("CEFI");
     }
     if (ticket.side) setSide(ticket.side);
-    // A takeout: the size down to that price, as a quantity, and never post-only (it would be refused).
+    // A takeout: the size down to that price, as a quantity, IOC so nothing left over rests, and
+    // never post-only (it would be refused).
     if (ticket.qty) {
       setQty(ticket.qty);
       setUnit("QTY");
+      setTif("IOC");
       setPostOnly(false);
     }
   }, [ticket]);
