@@ -5,7 +5,8 @@ import { isDefiDone } from "../../../shared/api.ts";
 import type { Level, Side, TimeInForce } from "../../../shared/wire.ts";
 import { useDefiExecute, useDefiOrder, useDefiQuote, useInstruments, usePlaceOrder, useSession } from "../api.ts";
 import { price as fmtPrice, qty as fmtQty, usd } from "../format.ts";
-import { store, useMarket } from "../store.ts";
+import { isOpen } from "../../../shared/orders.ts";
+import { store, useMarket, useOrders } from "../store.ts";
 import { sizeOrder, type SizeUnit } from "../order-size.ts";
 import { useUi } from "../ui-state.tsx";
 import { usePhone } from "./Phone.tsx";
@@ -57,6 +58,12 @@ export function Ticket() {
       if (!halted) setVenue("CEFI");
     }
     if (ticket.side) setSide(ticket.side);
+    // A takeout: the size down to that price, as a quantity, and never post-only (it would be refused).
+    if (ticket.qty) {
+      setQty(ticket.qty);
+      setUnit("QTY");
+      setPostOnly(false);
+    }
   }, [ticket]);
 
   useEffect(() => setArmed(false), [side, type, tif, qty, price, symbol, venue, unit]);
@@ -65,6 +72,10 @@ export function Ticket() {
   const ebbo = symbol ? store.ebbo.get(symbol) : undefined;
   const bid = Number(ebbo?.info.best_bid?.price ?? 0);
   const ask = Number(ebbo?.info.best_ask?.price ?? 0);
+  // Your resting quantity at a level, left out of a takeout's size.
+  const orders = useOrders();
+  const own = (side: Side, level?: Level) =>
+    level ? orders.filter((o) => o.symbol === symbol && o.side === side && isOpen(o.status) && o.price && Number(o.price) === Number(level.price)).reduce((a, o) => a + Number(o.leavesQty), 0) : 0;
   const baseSymbol = defi?.symbol ?? symbol?.split("-")[0] ?? "";
   const live = session?.mode === "live";
 
@@ -166,8 +177,8 @@ export function Ticket() {
         {/* On a phone the book is another pane, so the best bid and ask show here. */}
         {phone && !onDefi && ebbo && (
           <div className="grid grid-cols-2 gap-1">
-            <BboCell label="Bid" level={ebbo.info.best_bid} base={baseSymbol} tone="text-buy" onPick={(p) => prefillTicket({ price: p, side: "SELL" })} />
-            <BboCell label="Ask" level={ebbo.info.best_ask} base={baseSymbol} tone="text-sell" onPick={(p) => prefillTicket({ price: p, side: "BUY" })} />
+            <BboCell label="Bid" level={ebbo.info.best_bid} own={own("BUY", ebbo.info.best_bid)} base={baseSymbol} tone="text-buy" onPick={(p, q) => prefillTicket({ price: p, side: "SELL", qty: q })} />
+            <BboCell label="Ask" level={ebbo.info.best_ask} own={own("SELL", ebbo.info.best_ask)} base={baseSymbol} tone="text-sell" onPick={(p, q) => prefillTicket({ price: p, side: "BUY", qty: q })} />
           </div>
         )}
 
@@ -238,17 +249,18 @@ export function Ticket() {
   );
 }
 
-// The best bid or ask on the CeFi book: its price and size. A tap takes it into the ticket, as a
-// click on the book does: the price, and the side that trades against it.
-function BboCell({ label, level, base, tone, onPick }: { label: string; level?: Level; base: string; tone: string; onPick: (price: string) => void }) {
+// The best bid or ask on the CeFi book: its price and size. A tap sets up a takeout, as a click on
+// the book does: the price, the side that trades against it, and its size less your own orders.
+function BboCell({ label, level, own, base, tone, onPick }: { label: string; level?: Level; own: number; base: string; tone: string; onPick: (price: string, qty?: string) => void }) {
   const ok = !!level && Number(level.price) > 0;
+  const take = ok ? Math.max(0, Number(level.qty) - own) : 0;
   return (
     <button
       type="button"
       disabled={!ok}
-      onClick={() => ok && onPick(level.price)}
+      onClick={() => ok && onPick(level.price, take > 0 ? String(Number(take.toFixed(10))) : undefined)}
       className="rounded border border-line bg-raised px-2 py-1 text-left disabled:opacity-50"
-      title={ok ? "Use this price in the ticket" : undefined}
+      title={ok ? "Take this level out: its price and size go into the ticket" : undefined}
     >
       <span className="block text-[10px] font-semibold tracking-wider text-faint uppercase">{label}</span>
       <span className={cx("num block text-xs font-medium", tone)}>{ok ? fmtPrice(level.price) : "—"}</span>

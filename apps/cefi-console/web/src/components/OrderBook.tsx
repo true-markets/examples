@@ -106,7 +106,15 @@ export function OrderBook() {
   const myBids = resting("BUY");
   const myAsks = resting("SELL");
 
-  const row = (l: BookLevel, side: "BUY" | "SELL", cum: number) => {
+  // What it takes to clear one side down to and including a level, less your own orders there
+  // (they wouldn't trade with you): the size for a takeout at that price.
+  const takeout = (levels: BookLevel[], side: "BUY" | "SELL", i: number) => {
+    let q = 0;
+    for (const l of levels.slice(0, i + 1)) q += Math.max(0, l.qty - (mine[side].get(canonical(l.priceText))?.qty ?? 0));
+    return q > 0 ? String(Number(q.toFixed(10))) : undefined;
+  };
+
+  const row = (l: BookLevel, side: "BUY" | "SELL", cum: number, i: number) => {
     const my = mine[side].get(canonical(l.priceText));
     const share = my ? Math.min(1, my.qty / l.qty) : 0;
     const focused = my?.orders.some((o) => o.orderId === focusOrderId);
@@ -118,8 +126,8 @@ export function OrderBook() {
           my && "bg-accent-soft/60",
           focused && "outline outline-1 -outline-offset-1 outline-accent",
         )}
-        onClick={() => prefillTicket({ price: l.priceText, side: side === "BUY" ? "SELL" : "BUY" })}
-        title="Click to use this price in the order ticket"
+        onClick={() => prefillTicket({ price: l.priceText, side: side === "BUY" ? "SELL" : "BUY", qty: takeout(side === "BUY" ? bids : asks, side, i) })}
+        title="Click to take out the book to this price: the price, and the size down to it, go into the order ticket"
       >
         {/* Depth bar, and the slice of it that is yours. */}
         <div className={cx("absolute inset-y-0.5 right-0", side === "BUY" ? "bg-buy-soft" : "bg-sell-soft")} style={{ width: `${(amount(l.qty, l.price) / maxSize) * 100}%` }}>
@@ -193,7 +201,7 @@ export function OrderBook() {
               never move the mid. flex-col-reverse keeps the asks' scroll anchored at the best ask. */}
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-0 flex-1 basis-0 flex-col-reverse overflow-y-auto">
-              {shownAsks.map((l, i) => row(l, "SELL", askCum[i]!))}
+              {shownAsks.map((l, i) => row(l, "SELL", askCum[i]!, i))}
             </div>
             <div className="z-[1] my-0.5 grid shrink-0 grid-cols-[1fr_1fr_1fr_1fr] items-center border-y border-line bg-raised px-3 py-1 text-[11px]">
               {/* The mid sits in the price column, lined up with the levels above and below it. */}
@@ -206,7 +214,7 @@ export function OrderBook() {
                 {spread !== undefined && mid ? <span className="num"> · {((spread / mid) * 10_000).toFixed(1)} bps</span> : null}
               </span>
             </div>
-            <div className="min-h-0 flex-1 basis-0 overflow-y-auto">{shownBids.map((l, i) => row(l, "BUY", bidCum[i]!))}</div>
+            <div className="min-h-0 flex-1 basis-0 overflow-y-auto">{shownBids.map((l, i) => row(l, "BUY", bidCum[i]!, i))}</div>
           </div>
           <footer className="flex shrink-0 items-center gap-3 border-t border-line px-3 py-1.5 text-[11px] text-muted">
             <span className="inline-flex items-center gap-1.5" title="Your own open orders in this book, by side: quantity, and value at their limit prices">
