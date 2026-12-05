@@ -2315,6 +2315,11 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
         {v?.sources.map((x) => (
           <div key={x.ref} className="flex items-baseline gap-2" title={x.note}>
             <span className={cx("truncate", x.state === "in" ? "" : x.state === "out" ? "text-danger" : "text-faint")}>{describeSource(x.ref)}</span>
+            {x.autoMultiplier && (
+              <span className="shrink-0 text-[10px] text-faint" title="Multiplier auto-adjusting: it follows the other sources, slowly">
+                ×{Number(x.multiplier).toPrecision(4)} auto
+              </span>
+            )}
             <span className="ml-auto">{x.adjusted ? fmtPrice(x.adjusted) : "—"}</span>
             <span className="w-12 text-right text-faint">{x.state === "in" ? `${(x.share * 100).toFixed(0)}%` : x.state}</span>
           </div>

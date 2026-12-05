@@ -60,6 +60,9 @@ type Source struct {
 	// Multiplier turns this source's price into the price of one share. 1 unless the source
 	// quotes something else: a token worth 1/10 of a share has 10.
 	Multiplier decimal.Decimal `json:"multiplier"`
+	// AutoMultiplier keeps the multiplier lined up with the other sources as it drifts, slowly
+	// (see AutoAdjust): for a source that prices something related but not the same.
+	AutoMultiplier bool `json:"autoMultiplier,omitempty"`
 	// Note says where a suggested source's multiplier came from. Suggestions only: not saved.
 	Note string `json:"note,omitempty"`
 }
@@ -164,10 +167,11 @@ func (c BlendConfig) Describe() string {
 
 // SourceView is one source in a blend right now.
 type SourceView struct {
-	Ref        string          `json:"ref"`
-	Name       string          `json:"name"`
-	Weight     float64         `json:"weight"`
-	Multiplier decimal.Decimal `json:"multiplier"`
+	Ref            string          `json:"ref"`
+	Name           string          `json:"name"`
+	Weight         float64         `json:"weight"`
+	Multiplier     decimal.Decimal `json:"multiplier"`
+	AutoMultiplier bool            `json:"autoMultiplier,omitempty"`
 	// As the source quotes them.
 	Bid *decimal.Decimal `json:"bid"`
 	Ask *decimal.Decimal `json:"ask"`
@@ -244,7 +248,7 @@ func Evaluate(c BlendConfig, ticks map[string]Tick, now time.Time, maxAge time.D
 	var rows []*row
 	v.Sources = make([]SourceView, len(c.Sources))
 	for i, s := range c.Sources {
-		v.Sources[i] = SourceView{Ref: s.Ref, Name: Describe(s.Ref), Weight: s.Weight, Multiplier: s.Multiplier, State: "waiting", Note: "no price yet"}
+		v.Sources[i] = SourceView{Ref: s.Ref, Name: Describe(s.Ref), Weight: s.Weight, Multiplier: s.Multiplier, AutoMultiplier: s.AutoMultiplier, State: "waiting", Note: "no price yet"}
 		t, ok := ticks[s.Ref]
 		if !ok || !t.Mid.IsPositive() {
 			continue
@@ -311,7 +315,8 @@ func Evaluate(c BlendConfig, ticks map[string]Tick, now time.Time, maxAge time.D
 		if out && r.view.State == "in" {
 			r.view.State = "out"
 		}
-		if a := corporateAction(ratio, gap, out, r.view.Multiplier); a != nil {
+		// An auto-adjusting multiplier takes up a drift on its own; a bigger gap still needs a person.
+		if a := corporateAction(ratio, gap, out, r.view.Multiplier); a != nil && !(a.Kind == "drift" && r.view.AutoMultiplier) {
 			r.view.Action = a
 			if out {
 				r.view.Note = a.Text

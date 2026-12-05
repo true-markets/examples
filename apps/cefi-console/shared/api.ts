@@ -321,6 +321,7 @@ export interface QuoterSource {
   ref: string;
   weight: number; // 0 watches the source: checked against the others, not part of the price
   multiplier?: string; // turns the source's price into the price of one share; 1 if left out
+  autoMultiplier?: boolean; // the quoter keeps the multiplier lined up with the other sources, slowly
   note?: string; // a suggestion's: where its multiplier came from
 }
 
@@ -343,6 +344,7 @@ export interface QuoterSourceView {
   name: string;
   weight: number;
   multiplier: string;
+  autoMultiplier?: boolean;
   bid: string | null;
   ask: string | null;
   mid: string | null;

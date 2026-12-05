@@ -22,6 +22,7 @@ interface Row {
   ref: string;
   weight: string;
   multiplier: string;
+  auto: boolean; // the quoter keeps the multiplier lined up with the others
 }
 
 export function describeSource(ref: string): string {
@@ -36,7 +37,8 @@ export function describeBlend(b: QuoterBlend | undefined, fallback: string): str
   return used.map((s) => describeSource(s.ref)).join(" + ");
 }
 
-const toRows = (b: QuoterBlend): Row[] => b.sources.map((s) => ({ ref: s.ref, weight: String(s.weight), multiplier: s.multiplier ?? "1" }));
+const toRow = (s: QuoterSource): Row => ({ ref: s.ref, weight: String(s.weight), multiplier: s.multiplier ?? "1", auto: s.autoMultiplier ?? false });
+const toRows = (b: QuoterBlend): Row[] => b.sources.map(toRow);
 
 // rowsToBlend turns the form into a blend, or says what's wrong with it.
 function rowsToBlend(rows: Row[], weighting: string, maxDev: string, tokenMult: string): QuoterBlend | string {
@@ -47,7 +49,7 @@ function rowsToBlend(rows: Row[], weighting: string, maxDev: string, tokenMult: 
     if (r.weight.trim() === "" || !Number.isFinite(w) || w < 0) return `${describeSource(r.ref)}: weight must be 0 or more`;
     const m = Number(r.multiplier);
     if (!Number.isFinite(m) || m <= 0) return `${describeSource(r.ref)}: multiplier must be above 0`;
-    sources.push({ ref: r.ref, weight: w, multiplier: r.multiplier.trim() || "1" });
+    sources.push({ ref: r.ref, weight: w, multiplier: r.multiplier.trim() || "1", ...(r.auto ? { autoMultiplier: true } : {}) });
   }
   if (!sources.some((s) => s.weight > 0)) return "at least one source needs a weight above 0";
   const dev = Number(maxDev);
@@ -99,7 +101,7 @@ export function ReferenceEditor({
   useEffect(() => {
     if (rows !== null || suggest.isLoading) return;
     const start = suggested.length > 0 ? suggested : fallbackRef ? [{ ref: fallbackRef, weight: 1 }] : [];
-    setRows(start.map((s) => ({ ref: s.ref, weight: String(s.weight), multiplier: s.multiplier ?? "1" })));
+    setRows(start.map(toRow));
   }, [rows, suggest.isLoading, suggested, fallbackRef]);
 
   const list = useMemo(() => rows ?? [], [rows]);
@@ -110,10 +112,10 @@ export function ReferenceEditor({
   const view = preview.data;
 
   const set = (i: number, patch: Partial<Row>) => setRows(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const addSource = (ref: string, weight = "1", multiplier = "1") => {
+  const addSource = (ref: string, weight = "1", multiplier = "1", auto = false) => {
     const r = ref.trim();
     if (!r || list.some((x) => x.ref.toLowerCase() === r.toLowerCase())) return;
-    setRows([...list, { ref: r, weight, multiplier }]);
+    setRows([...list, { ref: r, weight, multiplier, auto }]);
   };
   const missing = suggested.filter((s) => !list.some((r) => r.ref === s.ref));
 
@@ -185,7 +187,7 @@ export function ReferenceEditor({
             key={s.ref}
             size="xs"
             tone="ghost"
-            onClick={() => addSource(s.ref, String(s.weight), s.multiplier ?? "1")}
+            onClick={() => addSource(s.ref, String(s.weight), s.multiplier ?? "1", s.autoMultiplier ?? false)}
             title={[s.weight === 0 ? "suggested to watch: weight 0" : "", s.note ?? ""].filter(Boolean).join("\n") || undefined}
           >
             <Plus size={12} /> {describeSource(s.ref)}
@@ -330,6 +332,12 @@ function SourcesTable({
                     inputMode="decimal"
                     aria-label={`${r.ref} multiplier`}
                   />
+                  <label
+                    className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-faint"
+                    title="The quoter keeps this multiplier lined up with the other sources, slowly (most of a lasting gap within a few hours), learning only while a source without auto is in the price, and never chasing one beyond the max deviation"
+                  >
+                    <input type="checkbox" checked={r.auto} onChange={(e) => onChange(i, { auto: e.target.checked })} /> auto
+                  </label>
                 </td>
                 <td className={td}>
                   {v?.bid ? (

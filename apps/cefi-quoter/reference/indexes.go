@@ -20,8 +20,8 @@ import (
 // It's measured, not fixed: the tokenized ETF's mid on Kraken over the index as Hyperliquid's
 // oracle has it (the index itself, without the perp's funding premium). Measured while US markets
 // are open it's the ETF's real ratio; on a weekend it carries whatever the token has drifted since
-// the close. Either way the blend keeps checking it: a perp sitting persistently off the others
-// is flagged as drift, with the multiplier that would line it up.
+// the close. From there it auto-adjusts: the multiplier follows the token slowly while the token
+// is trading, and holds while it's quiet (see AutoAdjust).
 type indexPerp struct {
 	Coin     string          // the Hyperliquid perp on the index
 	Fallback decimal.Decimal // the ratio when it can't be measured (as of December 2026)
@@ -38,7 +38,7 @@ func indexSource(ctx context.Context, ticker string, coins map[string]bool, pair
 	if !ok || !coins[ip.Coin] {
 		return Source{}, false
 	}
-	src := Source{Ref: Hyperliquid(ip.Coin), Weight: 1, Multiplier: ip.Fallback}
+	src := Source{Ref: Hyperliquid(ip.Coin), Weight: 1, Multiplier: ip.Fallback, AutoMultiplier: true}
 	token := ticker + "x/USD"
 	if pairs[token] == "" {
 		src.Note = fmt.Sprintf("multiplier %s: the usual ratio of %s to the index; Kraken lists no %s to measure it against", ip.Fallback, ticker, token)
