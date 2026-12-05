@@ -34,7 +34,8 @@ export function takeoutQty(levels: BookLevel[], i: number, mine: Map<string, num
 // sets up a takeout down to that level, as a click on the full book does. Sizes show in the ticket's
 // unit: USD (quantity × the level's price) or the asset.
 //
-// Press and drag to pick: the level under your finger is highlighted, with the levels it would
+// The bars are cumulative from the best price. Levels with your orders on them are yellow.
+// Press and drag to pick: the level under your finger is highlighted in blue, with the levels it would
 // take out, and the ticket fills in when you let go. Sliding off the book cancels.
 export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: SizeUnit; depth?: number }) {
   const { prefillTicket } = useUi();
@@ -44,7 +45,13 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
   const b = bids.slice(0, depth);
   const a = asks.slice(0, depth);
   const size = (l: BookLevel) => (unit === "USD" ? l.qty * l.price : l.qty);
-  const max = Math.max(1e-12, ...b.map(size), ...a.map(size));
+  // The bars add up from the best price: each shows the size down to and including its level.
+  const cumulative = (levels: BookLevel[]) => {
+    let c = 0;
+    return levels.map((l) => (c += size(l)));
+  };
+  const cum = { BUY: cumulative(b), SELL: cumulative(a) };
+  const max = Math.max(1e-12, cum.BUY.at(-1) ?? 0, cum.SELL.at(-1) ?? 0);
   const [active, setActive] = useState<{ side: Side; i: number }>();
 
   // The level under a point, from the rows' data attributes.
@@ -95,13 +102,14 @@ export function MiniBook({ symbol, unit, depth = 8 }: { symbol: string; unit: Si
             className={cx(
               "relative flex h-[22px] w-full cursor-pointer items-center px-1.5 text-[11px] select-none",
               s === "BUY" ? "flex-row" : "flex-row-reverse",
-              on ? "bg-accent-soft outline outline-1 -outline-offset-1 outline-accent" : taken ? "bg-raised" : !active && "hover:bg-raised",
+              // Picking is blue; a level with your orders on it is yellow.
+              on ? "bg-info-soft outline outline-1 -outline-offset-1 outline-info" : taken ? "bg-info-soft/50" : yours ? "bg-accent-soft" : !active && "hover:bg-raised",
             )}
             title="Press and drag to a level, then let go: the price and the size to take out the book down to it go into the ticket"
           >
             <span
               className={cx("absolute inset-y-0.5", s === "BUY" ? "right-0 bg-buy-soft" : "left-0 bg-sell-soft")}
-              style={{ width: `${(size(l) / max) * 100}%` }}
+              style={{ width: `${(cum[s][i]! / max) * 100}%` }}
             />
             <span className={cx("num relative text-muted", yours && "font-semibold text-accent")}>{unit === "USD" ? usd(size(l)) : fmtQty(l.qty)}</span>
             <span className={cx("num relative font-medium", s === "BUY" ? "ml-auto text-buy" : "mr-auto text-sell")}>{fmtPrice(l.priceText)}</span>
