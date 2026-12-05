@@ -18,6 +18,9 @@ func TestAutoAdjust(t *testing.T) {
 	if p := source(v, "hyperliquid:xyz:SP500"); p.Action != nil || !p.AutoMultiplier {
 		t.Fatalf("an auto-adjusting source isn't flagged for drift: %+v", p)
 	}
+	if k := source(v, "kraken:SPYx/USD"); k.Action != nil {
+		t.Fatalf("nor is one measured only against it: %+v", k.Action)
+	}
 
 	// An hour takes up about 63% of the gap; several hours, nearly all of it.
 	next, moved := AutoAdjust(c, v, AutoAdjustTau)

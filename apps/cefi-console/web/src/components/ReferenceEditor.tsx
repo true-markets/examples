@@ -37,7 +37,20 @@ export function describeBlend(b: QuoterBlend | undefined, fallback: string): str
   return used.map((s) => describeSource(s.ref)).join(" + ");
 }
 
-const toRow = (s: QuoterSource): Row => ({ ref: s.ref, weight: String(s.weight), multiplier: s.multiplier ?? "1", auto: s.autoMultiplier ?? false });
+// A price as the editor shows it: four places from a dollar up, six below. The blend works to
+// eight or more, which nobody reads.
+const refPrice = (v: string | number) => {
+  const n = Number(v);
+  return fmtPrice(Number(n.toFixed(Math.abs(n) >= 1 ? 4 : 6)));
+};
+
+// An auto-adjusting multiplier carries ten places; six significant figures is within a bps.
+const shortMultiplier = (m: string) => String(Number(Number(m).toPrecision(6)));
+
+const toRow = (s: QuoterSource): Row => {
+  const m = s.multiplier ?? "1";
+  return { ref: s.ref, weight: String(s.weight), multiplier: s.autoMultiplier ? shortMultiplier(m) : m, auto: s.autoMultiplier ?? false };
+};
 const toRows = (b: QuoterBlend): Row[] => b.sources.map(toRow);
 
 // rowsToBlend turns the form into a blend, or says what's wrong with it.
@@ -344,14 +357,14 @@ function SourcesTable({
                 <td className={td}>
                   {v?.bid ? (
                     <>
-                      <span className="text-buy">{fmtPrice(v.bid)}</span> / <span className="text-sell">{fmtPrice(v.ask ?? "")}</span>
+                      <span className="text-buy">{refPrice(v.bid)}</span> / <span className="text-sell">{refPrice(v.ask ?? "")}</span>
                     </>
                   ) : (
                     "—"
                   )}
                 </td>
-                <td className={td}>{v?.mid ? fmtPrice(v.mid) : "—"}</td>
-                <td className={cx(td, "font-semibold")}>{v?.adjusted ? fmtPrice(v.adjusted) : "—"}</td>
+                <td className={td}>{v?.mid ? refPrice(v.mid) : "—"}</td>
+                <td className={cx(td, "font-semibold")}>{v?.adjusted ? refPrice(v.adjusted) : "—"}</td>
                 <td className={td}>{v?.spreadBps != null ? `${v.spreadBps.toFixed(1)} bps` : "—"}</td>
                 <td className={td}>{v?.depthUsd ? fmtUsd(Number(v.depthUsd)) : "—"}</td>
                 <td
@@ -437,21 +450,21 @@ function Result({
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded border border-line bg-raised/40 px-3 py-2 text-xs sm:grid-cols-4">
-        <Stat label={`Blended, per share (${b.used} source${b.used === 1 ? "" : "s"}, ${b.weighting})`}>{b.perShare ? fmtPrice(b.perShare) : "—"}</Stat>
+        <Stat label={`Blended, per share (${b.used} source${b.used === 1 ? "" : "s"}, ${b.weighting})`}>{b.perShare ? refPrice(b.perShare) : "—"}</Stat>
         <Stat label="× token multiplier">{tm === 1 ? "1" : b.tokenMultiplier}</Stat>
         <Stat label={`Fair value, ${quote} per token`}>
-          <span className="font-semibold">{b.mid ? fmtPrice(b.mid) : "—"}</span>
+          <span className="font-semibold">{b.mid ? refPrice(b.mid) : "—"}</span>
           {b.bid && b.ask && (
             <span className="text-faint">
               {" "}
-              <span className="text-buy">{fmtPrice(b.bid)}</span> / <span className="text-sell">{fmtPrice(b.ask)}</span>
+              <span className="text-buy">{refPrice(b.bid)}</span> / <span className="text-sell">{refPrice(b.ask)}</span>
             </span>
           )}
         </Stat>
         <Stat label="The book on True Markets">
           {view.bookMid ? (
             <>
-              {fmtPrice(view.bookMid)}{" "}
+              {refPrice(view.bookMid)}{" "}
               {view.bookGapBps != null && (
                 <span className={Math.abs(view.bookGapBps) > 200 ? "text-danger" : "text-faint"}>
                   ({view.bookGapBps > 0 ? "+" : ""}

@@ -291,20 +291,23 @@ func Evaluate(c BlendConfig, ticks map[string]Tick, now time.Time, maxAge time.D
 			inUse = append(inUse, r)
 		}
 	}
-	yardstick := func(r *row) (float64, bool) {
+	// fixed says whether any of the others has a multiplier of its own (not auto-adjusting): a drift
+	// against auto-adjusting sources alone is theirs to take up, not this source's.
+	yardstick := func(r *row) (ref float64, fixed, ok bool) {
 		var others []float64
 		for _, o := range inUse {
 			if o != r || len(inUse) >= 3 {
 				others = append(others, o.adj)
+				fixed = fixed || (o != r && !o.view.AutoMultiplier)
 			}
 		}
 		if len(others) == 0 {
-			return 0, false // the only source in use: nothing to compare it with
+			return 0, false, false // the only source in use: nothing to compare it with
 		}
-		return median(others), true
+		return median(others), fixed, true
 	}
 	for _, r := range rows {
-		ref, ok := yardstick(r)
+		ref, fixed, ok := yardstick(r)
 		if !ok || ref <= 0 {
 			continue
 		}
@@ -315,8 +318,9 @@ func Evaluate(c BlendConfig, ticks map[string]Tick, now time.Time, maxAge time.D
 		if out && r.view.State == "in" {
 			r.view.State = "out"
 		}
-		// An auto-adjusting multiplier takes up a drift on its own; a bigger gap still needs a person.
-		if a := corporateAction(ratio, gap, out, r.view.Multiplier); a != nil && !(a.Kind == "drift" && r.view.AutoMultiplier) {
+		// An auto-adjusting multiplier takes up a drift on its own, so neither it nor a source measured
+		// only against auto-adjusting ones is flagged for drift; a bigger gap still needs a person.
+		if a := corporateAction(ratio, gap, out, r.view.Multiplier); a != nil && !(a.Kind == "drift" && (r.view.AutoMultiplier || !fixed)) {
 			r.view.Action = a
 			if out {
 				r.view.Note = a.Text
