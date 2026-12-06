@@ -3,6 +3,7 @@ import type {
   CancelResult,
   CustodyMove,
   DefiOrderInput,
+  DefiHistory,
   DefiOrderState,
   DefiQuote,
   FillRow,
@@ -46,6 +47,8 @@ export interface Backend {
   quoteDefi(input: DefiOrderInput): Promise<DefiQuote>;
   executeDefi(orderId: string): Promise<DefiOrderState>;
   defiOrder(orderId: string): Promise<DefiOrderState>;
+  // Every DeFi order on the account, wherever it was placed, as Orders and Fills rows.
+  defiHistory(): Promise<DefiHistory>;
   release(assetId: string, amount: string): Promise<CustodyMove>;
   openFeed(handlers: FeedHandlers): Feed;
 }

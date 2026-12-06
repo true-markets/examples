@@ -78,6 +78,11 @@ type DeskConfig struct {
 	// Save stores the books and the quoter-wide settings after any change, so they come back on
 	// the next start. Optional.
 	Save func(map[string]BookConfig, Settings) error
+	// Defi buys a book's base asset back on DeFi when it has sold it down (see topup.go).
+	// Optional: without it, top-ups say they have no DeFi venue. DefiQuotesPerMin limits DeFi
+	// quotes across every book.
+	Defi             DefiVenue
+	DefiQuotesPerMin int
 	// SaveState stores position, PnL, activity and the trade journal, so a restart picks up where
 	// this run left off (see state.go). Optional.
 	SaveState func(State) error
@@ -91,6 +96,7 @@ type Desk struct {
 	cfg     DeskConfig
 	ledger  *Ledger
 	pacer   *Pacer
+	defi    *DefiBudget
 	journal *Journal
 	// feesReadAt is when the account's fills were last read for their fees. Only the desk loop
 	// touches it.
@@ -135,9 +141,14 @@ type deskBook struct {
 	resting []OrderState
 	// since is when the blend was set: for blendWarmup after it, the book waits for every
 	// weighted source rather than quote off the first one to speak.
-	since  time.Time
-	cancel context.CancelFunc
-	done   chan struct{}
+	since time.Time
+	// autoAt is when auto-adjusting multipliers last moved (or the blend was set); autoDirty says
+	// they moved since the books were last saved; autoLogged is each one as the events last told it.
+	autoAt     time.Time
+	autoDirty  bool
+	autoLogged map[string]decimal.Decimal
+	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 func NewDesk(cfg DeskConfig) *Desk {
@@ -145,6 +156,7 @@ func NewDesk(cfg DeskConfig) *Desk {
 		cfg:          cfg,
 		ledger:       NewLedger(),
 		pacer:        NewPacer(cfg.OrderRate, cfg.OrderRatePerMin),
+		defi:         NewDefiBudget(cfg.DefiQuotesPerMin),
 		journal:      NewJournal(),
 		resyncAt:     map[string]time.Time{},
 		log:          cfg.Log,
@@ -218,6 +230,7 @@ func (d *Desk) Add(ctx context.Context, symbol string, blend *reference.BlendCon
 	e := NewEngine(market, p, d.cfg.Venue, d.ledger, d.cfg.NewTransport(market), book, enabled, d.log.With("book", symbol))
 	e.journal = d.journal
 	e.pacer = d.pacer
+	e.defi, e.defiBudget = d.cfg.Defi, d.defi
 
 	d.mu.Lock()
 	if _, exists := d.books[symbol]; exists {
@@ -324,6 +337,7 @@ func (d *Desk) SetBlend(ctx context.Context, symbol string, blend reference.Blen
 	db.blend = cfg
 	db.flagged = map[string]string{}
 	db.since = time.Now()
+	db.autoAt, db.autoLogged = db.since, nil
 	e := db.engine
 	d.mu.Unlock()
 	e.mu.Lock()
@@ -492,7 +506,7 @@ func (d *Desk) UpdateParams(symbol string, patch []byte) (Params, error) {
 }
 
 func (d *Desk) settingsLocked() Settings {
-	return Settings{OrderRate: d.cfg.OrderRate, OrderRatePerMin: d.cfg.OrderRatePerMin}
+	return Settings{OrderRate: d.cfg.OrderRate, OrderRatePerMin: d.cfg.OrderRatePerMin, DefiQuotesPerMin: d.cfg.DefiQuotesPerMin}
 }
 
 // Settings are the quoter-wide settings in force.
@@ -514,9 +528,11 @@ func (d *Desk) UpdateSettings(patch []byte) (Settings, error) {
 	}
 	d.cfg.OrderRate, d.cfg.OrderRatePerMin = next.OrderRate, next.OrderRatePerMin
 	d.pacer.SetLimits(next.OrderRate, next.OrderRatePerMin)
+	d.cfg.DefiQuotesPerMin = next.DefiQuotesPerMin
+	d.defi.SetLimit(next.DefiQuotesPerMin)
 	d.mu.Unlock()
 	if next != cur {
-		d.log.Info("quoter settings changed", "orderRateLimit", next.OrderRate, "orderRateLimitPerMin", next.OrderRatePerMin)
+		d.log.Info("quoter settings changed", "orderRateLimit", next.OrderRate, "orderRateLimitPerMin", next.OrderRatePerMin, "defiQuotesPerMin", next.DefiQuotesPerMin)
 	}
 	d.save()
 	return next, nil
@@ -559,7 +575,7 @@ func (d *Desk) Run(ctx context.Context) {
 
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
-	lastSave := time.Now()
+	lastSave, lastBooksSave := time.Now(), time.Now()
 	for {
 		d.maybeReadBalances(ctx)
 		d.maybeReadFees(ctx)
@@ -568,6 +584,10 @@ func (d *Desk) Run(ctx context.Context) {
 		if time.Since(lastSave) >= stateEvery {
 			d.SaveState(false)
 			lastSave = time.Now()
+		}
+		if time.Since(lastBooksSave) >= autoSaveEvery {
+			d.saveAutoAdjusted()
+			lastBooksSave = time.Now()
 		}
 		select {
 		case <-ctx.Done():
@@ -765,7 +785,7 @@ func (d *Desk) reprice(symbol string, heartbeat bool) {
 
 	d.mu.Lock()
 	db.view = view
-	var news []string
+	news := d.autoAdjustLocked(db, cfg, view, since, now)
 	for _, s := range view.Sources {
 		mark := s.State
 		if s.Action != nil && s.Action.Kind != "drift" {
@@ -887,6 +907,8 @@ type DeskStatus struct {
 	// until read; FeesError is why the last read failed.
 	Fees      *ExchangeFees `json:"fees,omitempty"`
 	FeesError string        `json:"feesError,omitempty"`
+	// DefiQuotes is the DeFi quote budget every book's top-ups share.
+	DefiQuotes DefiBudgetStatus `json:"defiQuotes"`
 }
 
 // Totals is every book on one quote currency, added up.
@@ -928,6 +950,8 @@ func (d *Desk) Status() DeskStatus {
 	}
 	s.Balances = d.ledger.Snapshot(d.assetNames())
 	s.RateLimit = d.pacer.Status()
+	s.DefiQuotes = d.defi.Status()
+	s.DefiQuotes.Available = d.cfg.Defi != nil
 	// Value each asset in the quote currency: the quote is 1, a base asset is priced by any book's
 	// reference mid.
 	prices := map[string]decimal.Decimal{}
@@ -999,6 +1023,10 @@ func totals(books []Summary) []Totals {
 		t.Stats.TakeFills += st.TakeFills
 		t.Stats.RateLimited += st.RateLimited
 		t.Stats.RateLimitPauses += st.RateLimitPauses
+		t.Stats.TopUpQuotes += st.TopUpQuotes
+		t.Stats.TopUps += st.TopUps
+		t.Stats.ArbQuotes += st.ArbQuotes
+		t.Stats.Arbs += st.Arbs
 	}
 	out := []Totals{}
 	for _, q := range order {
@@ -1140,4 +1168,74 @@ func (d *Desk) refreshCatalog(ctx context.Context) bool {
 		d.log.Info("new books on offer", "books", strings.Join(added, ", "))
 	}
 	return true
+}
+
+// autoAdjustLocked moves a book's auto-adjusting multipliers toward its other sources (see
+// reference.AutoAdjust), unless the blend changed since this view was made. It returns an event
+// for each multiplier that has moved autoLogBps since the events last said. d.mu is held.
+func (d *Desk) autoAdjustLocked(db *deskBook, cfg reference.BlendConfig, view reference.BlendView, since, now time.Time) []string {
+	if !db.since.Equal(since) {
+		return nil
+	}
+	if db.autoAt.IsZero() {
+		db.autoAt = now
+		return nil
+	}
+	next, moved := reference.AutoAdjust(cfg, view, now.Sub(db.autoAt))
+	db.autoAt = now
+	if !moved {
+		return nil
+	}
+	db.blend, db.autoDirty = next, true
+	if db.autoLogged == nil {
+		db.autoLogged = map[string]decimal.Decimal{}
+	}
+	var news []string
+	for i, s := range next.Sources {
+		if !s.AutoMultiplier {
+			continue
+		}
+		was, ok := db.autoLogged[s.Ref]
+		if !ok {
+			was = cfg.Sources[i].Multiplier
+			db.autoLogged[s.Ref] = was
+		}
+		if was.IsPositive() && s.Multiplier.Div(was).Sub(decimal.NewFromInt(1)).Abs().Mul(tenK).InexactFloat64() >= autoLogBps {
+			news = append(news, fmt.Sprintf("%s multiplier auto-adjusted %s → %s, following the other sources", reference.Describe(s.Ref), was.Round(6), s.Multiplier.Round(6)))
+			db.autoLogged[s.Ref] = s.Multiplier
+		}
+	}
+	return news
+}
+
+const (
+	autoLogBps    = 10               // an auto-adjusted multiplier gets an event each time it moves this much
+	autoSaveEvery = 30 * time.Second // how often auto-adjusted multipliers are written to the books file
+)
+
+// saveAutoAdjusted writes the books when an auto-adjusting multiplier has moved, and keeps each
+// engine's copy of its blend in step.
+func (d *Desk) saveAutoAdjusted() {
+	d.mu.Lock()
+	type upd struct {
+		e   *Engine
+		cfg reference.BlendConfig
+	}
+	var ups []upd
+	for _, db := range d.books {
+		if db.autoDirty {
+			db.autoDirty = false
+			ups = append(ups, upd{db.engine, db.blend})
+		}
+	}
+	d.mu.Unlock()
+	if len(ups) == 0 {
+		return
+	}
+	for _, u := range ups {
+		u.e.mu.Lock()
+		u.e.market.Blend = u.cfg
+		u.e.mu.Unlock()
+	}
+	d.save()
 }

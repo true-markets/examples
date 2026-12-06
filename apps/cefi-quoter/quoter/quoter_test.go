@@ -279,8 +279,19 @@ func TestParamsMerge(t *testing.T) {
 	if _, err := p.Merge([]byte(`{"nope": 1}`)); err == nil {
 		t.Fatal("unknown key accepted")
 	}
-	if len(Schema()) != 25 {
+	if len(Schema()) != 37 {
 		t.Fatalf("schema has %d params", len(Schema()))
+	}
+	// Every param sits in a section; a group tag carries on to the fields after it.
+	groups := map[string]string{}
+	for _, s := range Schema() {
+		if s.Group == "" {
+			t.Fatalf("%s has no group", s.Key)
+		}
+		groups[s.Key] = s.Group
+	}
+	if groups["modifyThresholdBps"] != "Ladder" || groups["minRequoteMs"] != "Safety and pacing" || groups["topUpCheckSecs"] != "DeFi top-up" || groups["arbLingerSecs"] != "DeFi arb" {
+		t.Fatalf("groups: %v", groups)
 	}
 }
 

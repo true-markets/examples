@@ -74,6 +74,7 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
     }
     return c.json(await backend.quoteDefi({ symbol: b.symbol, side: b.side, qty: b.qty! }));
   });
+  app.get("/api/defi/orders", async (c) => c.json(await backend.defiHistory()));
   app.post("/api/defi/:id/execute", async (c) => c.json(await backend.executeDefi(c.req.param("id"))));
   app.get("/api/defi/:id", async (c) => c.json(await backend.defiOrder(c.req.param("id"))));
 
@@ -128,7 +129,16 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
     }
     return c.json(await needQuoter().updateParams(bookSymbol(c.req.param("symbol")), body));
   });
-  app.post("/api/quoter/books/:symbol/reset", async (c) => c.json(await needQuoter().resetPosition(bookSymbol(c.req.param("symbol")))));
+  app.post("/api/quoter/books/:symbol/reset", async (c) => {
+    const parts = c.req.query("parts") ?? "";
+    if (!/^[a-z,]*$/.test(parts)) throw new TmError("parts is a comma-separated list of position, pnl and activity", 400);
+    return c.json(await needQuoter().resetPosition(bookSymbol(c.req.param("symbol")), parts || undefined));
+  });
+  app.post("/api/quoter/books/:symbol/fills", async (c) => {
+    const body = await json<{ fills?: unknown }>(c);
+    if (!Array.isArray(body?.fills) || body.fills.length === 0) throw new TmError("send the fills to add as { fills: [...] }", 400);
+    return c.json(await needQuoter().addFills(bookSymbol(c.req.param("symbol")), body.fills, c.req.query("dryRun") === "1"));
+  });
   app.post("/api/quoter/books/:symbol/reset-rejects", async (c) => c.json(await needQuoter().resetRejects(bookSymbol(c.req.param("symbol")))));
   app.post("/api/quoter/reset-rejects", async (c) => c.json(await needQuoter().resetRejects()));
   app.post("/api/quoter/books/:symbol/:action{start|stop}", async (c) =>

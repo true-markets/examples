@@ -3,10 +3,10 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState, type RowSe
 import { Ban, ChevronDown, Pencil, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { isActionable, isOpen } from "../../../shared/orders.ts";
-import { useCancelMany, useCancelOrder, useOrderHistory } from "../api.ts";
+import { useCancelMany, useCancelOrder, useDefiHistory, useOrderHistory } from "../api.ts";
 import { ordersCollection, toOrderRecord, type OrderRecord } from "../db.ts";
 import { price, qty, shortId, time } from "../format.ts";
-import { store, useOrders } from "../store.ts";
+import { store, useDefi, useOrders } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import { FilterEditor, type Facet } from "../table/FilterEditor.tsx";
 import { dbWhere, isActive, type ActiveFilter, type FilterValue } from "../table/filters.ts";
@@ -14,7 +14,7 @@ import { Popover } from "../table/Popover.tsx";
 import { useUi } from "../ui-state.tsx";
 import { ConfirmCancel } from "./ConfirmCancel.tsx";
 import { ModifyDialog } from "./ModifyDialog.tsx";
-import { Button, Panel, Segmented, SideText, StatusBadge, cx } from "./ui.tsx";
+import { Button, Panel, Segmented, SideText, StatusBadge, VenueTag, cx } from "./ui.tsx";
 
 type View = "open" | "filled" | "canceled" | "all";
 
@@ -30,7 +30,7 @@ function fillPct(p: number): string {
 }
 
 // Columns whose filter is a multi-select, and the record field their choices come from.
-const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", side: "side", type: "type", tif: "tif", status: "statusLabel", event: "event" };
+const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", venue: "venueLabel", side: "side", type: "type", tif: "tif", status: "statusLabel", event: "event" };
 
 // Your orders, from a TanStack DB live query over the orders collection: the column filters, the
 // Open/Filled/Canceled tab and the search box all become its where clause, so as DROPCOPY updates
@@ -38,7 +38,11 @@ const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", side: "side
 // selection are TanStack Table's.
 export function OrdersTable() {
   useOrderHistory();
-  const all = useOrders();
+  useDefiHistory();
+  const cefi = useOrders();
+  const defi = useDefi();
+  // DeFi orders (from the gateway) are listed with the CeFi ones but can't be modified or canceled here.
+  const all = useMemo(() => [...cefi, ...defi.orders], [cefi, defi]);
   const { symbol: selectedSymbol, setSymbol, setFocusOrderId, focusOrderId } = useUi();
   const { mutate: cancelOrder } = useCancelOrder();
   const cancelMany = useCancelMany();
@@ -90,6 +94,13 @@ export function OrdersTable() {
           cell: (c) => <span className="num text-muted">{time(c.row.original.updatedNs)}</span>,
         }),
         col.accessor("symbol", { header: "Symbol", size: 116, meta: m({ label: "Symbol", filter: { kind: "multi" } }), cell: (c) => <span className="font-medium">{c.getValue()}</span> }),
+        col.accessor("venueLabel", {
+          id: "venue",
+          header: "Venue",
+          size: 64,
+          meta: m({ label: "Venue", filter: { kind: "multi" } }),
+          cell: (c) => <VenueTag venue={c.getValue() as OrderRecord["venueLabel"]} href={c.row.original.explorerUrl} />,
+        }),
         col.accessor("side", { header: "Side", size: 68, meta: m({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
         col.accessor("type", { header: "Type", size: 66, meta: m({ label: "Type", filter: { kind: "multi" } }), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
         col.accessor("tif", { header: "TIF", size: 60, meta: m({ label: "TIF", filter: { kind: "multi" } }), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
@@ -206,7 +217,7 @@ export function OrdersTable() {
           header: "",
           cell: ({ row }) => {
             const o = row.original;
-            const can = isActionable(o.status);
+            const can = isActionable(o.status) && !o.venue;
             return (
               <div className="flex justify-end gap-0.5" onClick={(e) => e.stopPropagation()}>
                 <Button tone="ghost" size="xs" title="Modify price or quantity" disabled={!can || o.type !== "LIMIT"} onClick={() => setModifying(o)}>
@@ -318,7 +329,7 @@ export function OrdersTable() {
         facets={facets}
         rowSelection={selection}
         onRowSelectionChange={setSelection}
-        canSelect={(o) => isActionable(o.status)}
+        canSelect={(o) => isActionable(o.status) && !o.venue}
         pageSize={50}
         total={all.length}
         flash={{ key: (o) => o.updatedNs, at: (o) => store.touchedAt.get(o.orderId) ?? 0 }}

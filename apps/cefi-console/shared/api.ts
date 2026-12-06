@@ -97,6 +97,9 @@ export interface OrderRow {
   updatedNs: string;
   lastEvent?: OrderEvent;
   text?: string;
+  // Set on a DeFi order (through the gateway, from this console or anywhere else); unset on CeFi.
+  venue?: "defi";
+  explorerUrl?: string;
 }
 
 export interface FillRow {
@@ -110,6 +113,15 @@ export interface FillRow {
   feeBps?: string;
   liquidity?: "TAKER" | "MAKER" | "SETTER";
   timestampNs: string;
+  // A DeFi order's fill: the whole executed amount at its average price, with its fee as feeBps.
+  venue?: "defi";
+  explorerUrl?: string;
+}
+
+// DeFi orders from the gateway, as rows for the Orders and Fills tables.
+export interface DefiHistory {
+  orders: OrderRow[];
+  fills: FillRow[];
 }
 
 export interface NewOrderInput {
@@ -230,6 +242,9 @@ export interface QuoterParamSpec {
   // A fixed unit (bps, ms, x), "quote" for the quote currency, or "size" for a size in whichever
   // unit sizeUnit chooses (the base asset or the quote currency).
   unit?: string;
+  // The section it belongs to: knobs that work together (Ladder, Fees, Taking…). Older quoters
+  // don't send it.
+  group?: string;
   help: string;
   min?: number;
   max?: number;
@@ -318,6 +333,8 @@ export interface QuoterSource {
   ref: string;
   weight: number; // 0 watches the source: checked against the others, not part of the price
   multiplier?: string; // turns the source's price into the price of one share; 1 if left out
+  autoMultiplier?: boolean; // the quoter keeps the multiplier lined up with the other sources, slowly
+  note?: string; // a suggestion's: where its multiplier came from
 }
 
 export interface QuoterBlend {
@@ -339,6 +356,7 @@ export interface QuoterSourceView {
   name: string;
   weight: number;
   multiplier: string;
+  autoMultiplier?: boolean;
   bid: string | null;
   ask: string | null;
   mid: string | null;
@@ -421,12 +439,114 @@ export interface QuoterStatus {
     // Requests refused for the exchange's rate limit, and how many of those paused every book.
     rateLimited?: number;
     rateLimitPauses?: number;
+    // DeFi quotes asked for, and how many of them were bought.
+    topUpQuotes?: number;
+    topUps?: number;
+    // DeFi quotes the arb asked for, and how many arbs bought back on DeFi.
+    arbQuotes?: number;
+    arbs?: number;
   };
   events: QuoterEvent[];
   warnings: string[];
   taking: QuoterTakeView | null;
   fees?: QuoterFees;
+  // Buying the base asset back on DeFi. Older quoters don't send it.
+  topUp?: QuoterTopUpView | null;
+  // Selling into a CeFi bid over DeFi and buying back there. Older quoters don't send it.
+  arb?: QuoterArbView | null;
   blend?: QuoterBlendView;
+}
+
+// The last DeFi quote the arb asked for, and what came of it.
+export interface QuoterArbCheck {
+  time: string;
+  side: "SELL" | "BUY"; // the CeFi leg: sell into a bid, or buy an ask
+  cefiPrice: string; // the CeFi bid or ask it was measured against
+  qty: string; // what the DeFi quote would buy or sell
+  defiPrice: string; // all in; "0" when the quote failed
+  edgeBps: number | null; // after both fees
+  filled: string; // what the CeFi IOC filled
+  decision: string;
+}
+
+// One way the arb could trade: SELL into a CeFi bid over the reference, or BUY an ask under it.
+export interface QuoterArbSide {
+  price: string | null; // the CeFi best bid (sell) or ask (buy)
+  gapBps: number | null; // how far past the reference toward an arb: the bid over it, the ask under it
+  stoodSecs: number | null; // how long it has stood past the threshold at one price
+  qty: string; // what an arb now would trade
+  usd: string; // the DeFi quote it would spend (sell), or what the CeFi buy costs (buy)
+  blocker: string; // what stops this side, before the linger
+}
+
+export interface QuoterArbView {
+  enabled: boolean;
+  available: boolean;
+  // How far past the reference a CeFi price must be: the arb edge plus the CeFi taker fee and the
+  // DeFi fee (null until a quote has shown it).
+  thresholdBps: number;
+  takerFeeBps: number;
+  defiFeeBps: number | null;
+  lingerSecs: number;
+  sell: QuoterArbSide;
+  buy: QuoterArbSide;
+  near: "SELL" | "BUY"; // the side nearer an arb, which blocker is about
+  blocker: string; // why no quote goes out now; empty means one would
+  nextCheckAt?: string;
+  stage?: "selling on CeFi" | "buying on CeFi";
+  current?: QuoterTopUp; // the DeFi leg, once the CeFi leg has filled
+  last?: QuoterArbCheck;
+}
+
+// One DeFi top-up, from the quote it bought on to the allocation.
+export interface QuoterTopUp {
+  // Set for an arb's DeFi leg, absent for a top-up: "arb defi buy" buys back what it sold into a
+  // CeFi bid (cefiAsk is that bid); "arb defi sell" sells what it bought at a CeFi ask (cefiAsk is
+  // that ask), and then spend is the USDC it brings after the fee, which is what's allocated.
+  kind?: "arb defi buy" | "arb defi sell";
+  orderId: string;
+  stage: "quoting" | "buying on DeFi" | "selling on DeFi" | "allocating" | "done" | "failed";
+  startedAt: string;
+  doneAt?: string;
+  spend: string; // quote currency, fee included
+  qty: string; // base asset: quoted, then received
+  price: string; // before the fee: (spend - fee) / qty, or for a sale (spend + fee) / qty
+  fee?: string; // the DeFi venue's fee, quote currency; older quoters don't send it
+  cefiAsk: string;
+  edgeBps: number; // under the CeFi ask, fee included
+  txHash?: string;
+  explorerUrl?: string;
+  allocationId?: string;
+  allocated?: string;
+  result?: string;
+}
+
+// The last DeFi quote a book asked for, and what it decided.
+export interface QuoterTopUpCheck {
+  time: string;
+  spend: string;
+  qty: string;
+  price: string;
+  cefiAsk: string;
+  edgeBps: number | null;
+  bought: boolean;
+  decision: string;
+}
+
+export interface QuoterTopUpView {
+  enabled: boolean;
+  available: boolean;
+  listing?: { assetId: string; symbol: string; chain: string; decimals: number };
+  shortPct: number | null; // of the max position change
+  triggerPct: number;
+  targetPct: number;
+  askOverRefBps: number | null; // the free pre-check
+  blocker: string; // why no quote goes out now; empty means one would
+  nextCheckAt?: string;
+  current?: QuoterTopUp;
+  last?: QuoterTopUpCheck;
+  history: QuoterTopUp[];
+  plan?: { qty: string; spend: string }; // what a quote now would ask for
 }
 
 // How close one side is to a take. BUY takes the best ask; SELL hits the best bid.
@@ -498,12 +618,20 @@ export interface QuoterTrade {
   markouts: (number | null)[];
   recovered?: boolean; // filled while the quoter was down: no fair value, left out of the averages
   unpriced?: boolean; // filled while the book had no reference price: the same
+  // "cefi ask" for a DeFi top-up: refMid and edgeBps are against the CeFi best ask it was bought
+  // under, it has no mark-outs, and it's left out of the edge and mark-out averages.
+  benchmark?: "cefi ask";
+  // A fill of yours from outside the quoter (placed by hand) that you added to the book's position:
+  // no fair value at the time, so no edge or mark-outs, and left out of the averages. fillId is
+  // the account fill it came from.
+  manual?: boolean;
+  fillId?: string;
   // The fee charged, in quote currency, and its rate: null until the quoter reads it from the
   // account's fills (a few seconds after the fill). Older quoters don't send them.
   orderId?: string; // the exchange's id for the order that filled
   fee?: string | null;
   feeBps?: number | null;
-  liquidity?: "MAKER" | "TAKER" | "SETTER";
+  liquidity?: "MAKER" | "TAKER" | "SETTER" | "DEFI";
 }
 
 export interface QuoterTradeSummary {
@@ -524,6 +652,9 @@ export interface QuoterTradeSummary {
   netEdgePnl?: number | null;
   marked: number[];
   markedPnl: (number | null)[];
+  // What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in quote currency;
+  // missing with no top-ups, and from older quoters.
+  topUpSavings?: number;
   byKind: Record<string, number>;
   horizonsSecs: number[];
 }
@@ -585,6 +716,22 @@ export interface QuoterBookSummary {
   skewMaxBps?: number;
   quotes?: QuoterOrder[];
   taking?: QuoterTakeView | null;
+  // The book's DeFi top-up in brief; absent without a DeFi venue, or from an older quoter.
+  topUp?: QuoterTopUpSummary;
+  arb?: QuoterArbView;
+}
+
+// A book's DeFi top-up for the desk's quoting table: how short against the trigger (both % of the
+// max position change), the edge a buy needs under the CeFi ask, what it's doing now, and the last quote.
+export interface QuoterTopUpSummary {
+  enabled: boolean;
+  shortPct: number | null;
+  triggerPct: number;
+  minEdgeBps: number;
+  blocker: string;
+  nextCheckAt?: string;
+  current?: QuoterTopUp;
+  last?: QuoterTopUpCheck;
 }
 
 // One asset in the ledger every book shares: free = spendable - foreign holds - our holds.
@@ -594,6 +741,7 @@ export interface QuoterAssetBalance {
   spendable: string;
   foreignHold: string;
   ourHold: string;
+  aside?: string; // kept from every book for a DeFi top-up in flight
   free: string;
   price: string | null; // one unit in the quote currency: 1 for USDC, a book's reference mid otherwise
 }
@@ -632,4 +780,39 @@ export interface QuoterDeskStatus {
   // and from older quoters. feesError is why the last read failed.
   fees?: QuoterExchangeFees;
   feesError?: string;
+  // The DeFi quote budget every book's top-ups share. Older quoters don't send it.
+  defiQuotes?: QuoterDefiQuotes;
+}
+
+// DeFi quotes share one rate limit with every user of the gateway, so the quoter keeps its own,
+// far lower one. usedMin: quotes in the last minute; limited: 429s from the gateway this run.
+export interface QuoterDefiQuotes {
+  available: boolean;
+  perMin: number;
+  usedMin: number;
+  pausedMs?: number;
+  limited: number;
+}
+
+// What a reset starts from zero: the position and its cost, the PnL and volume, or the activity counts.
+export type QuoterResetPart = "position" | "pnl" | "activity";
+
+// A fill of yours from outside the quoter, offered to a book's position.
+export interface QuoterManualFill {
+  id: string;
+  orderId: string;
+  side: Side;
+  price: string;
+  qty: string;
+  feeBps?: string;
+  liquidity?: string;
+  time: string;
+}
+
+// What the quoter made of fills offered to a book: how many it added (or would, on a dry run),
+// and why it skipped the rest, by fill id.
+export interface QuoterManualResult {
+  added: number;
+  dryRun?: boolean;
+  skipped?: Record<string, string>;
 }

@@ -15,6 +15,9 @@ const COLLAPSED_KEY = "cefi-console:markets-collapsed";
 // of book and how many of your orders rest there. Collapsed, it is one line: a summary of your
 // orders across every book, then the selected book's top of book and a picker to switch books. Disabled
 // instruments are left out unless you still have orders on one. On a phone it is always the one line.
+// Books in alphabetical order by symbol, not the order the exchange lists them.
+const bySymbol = (a: { symbol: string }, b: { symbol: string }) => a.symbol.localeCompare(b.symbol);
+
 export function Markets({ phone }: { phone?: boolean }) {
   const { data: instruments } = useInstruments();
   const { symbol, setSymbol } = useUi();
@@ -27,7 +30,7 @@ export function Markets({ phone }: { phone?: boolean }) {
   };
 
   const open = useMemo(() => summarize(orders), [orders]);
-  const shown = (instruments ?? []).filter((i) => isListed(i) || (open.bySymbol.get(i.symbol) ?? 0) > 0);
+  const shown = (instruments ?? []).filter((i) => isListed(i) || (open.bySymbol.get(i.symbol) ?? 0) > 0).sort(bySymbol);
 
   if (phone) return <Summary shown={shown} symbol={symbol} setSymbol={setSymbol} open={open} phone />;
   return (
@@ -61,7 +64,7 @@ export function MarketsList({ onPick }: { onPick: () => void }) {
   useMarket();
   const orders = useOrders();
   const open = useMemo(() => summarize(orders), [orders]);
-  const shown = (instruments ?? []).filter((i) => isListed(i) || (open.bySymbol.get(i.symbol) ?? 0) > 0);
+  const shown = (instruments ?? []).filter((i) => isListed(i) || (open.bySymbol.get(i.symbol) ?? 0) > 0).sort(bySymbol);
   return (
     <div className="flex h-full min-h-0 flex-col gap-2 overflow-y-auto">
       <div className="num flex shrink-0 flex-wrap items-baseline gap-x-4 gap-y-1 rounded-md border border-line bg-panel px-3 py-2 text-xs text-muted">

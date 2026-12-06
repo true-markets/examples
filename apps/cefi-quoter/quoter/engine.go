@@ -73,9 +73,13 @@ type Engine struct {
 	venue  Venue
 	ledger *Ledger
 	pacer  *Pacer // shared by every book; nil sends unpaced
-	tx     Transport
-	book   *Book
-	wake   chan struct{}
+	// defi buys the base asset back on DeFi when the book has sold it down (topup.go); nil
+	// without one. defiBudget is the DeFi quote limit every book shares.
+	defi       DefiVenue
+	defiBudget *DefiBudget
+	tx         Transport
+	book       *Book
+	wake       chan struct{}
 
 	mu         sync.Mutex
 	params     Params
@@ -112,6 +116,8 @@ type Engine struct {
 	haltSince    time.Time   // when the current halt began
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
+	topUp        topUpState
+	arb          arbState
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -151,6 +157,12 @@ type Stats struct {
 	// Takes is IOC orders sent to cross the spread; TakeFills is how many of them traded.
 	Takes     int `json:"takes"`
 	TakeFills int `json:"takeFills"`
+	// TopUpQuotes is DeFi quotes asked for; TopUps is how many of them were bought.
+	TopUpQuotes int `json:"topUpQuotes"`
+	TopUps      int `json:"topUps"`
+	// ArbQuotes is DeFi quotes the arb asked for; Arbs is how many arbs bought back on DeFi.
+	ArbQuotes int `json:"arbQuotes"`
+	Arbs      int `json:"arbs"`
 }
 
 type Event struct {
@@ -430,6 +442,9 @@ func (e *Engine) SetEnabled(on bool) {
 // Run is the quote loop. It runs a cycle whenever something changes (a reference tick, a drop
 // copy, a parameter) and at least every 250ms.
 func (e *Engine) Run(ctx context.Context) {
+	if e.defi != nil {
+		go e.runTopUps(ctx)
+	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -904,6 +919,7 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 
 func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decimal.Decimal)) {
 	e.pos.apply(f.Side, f.Qty, f.Price)
+	e.arbFillLocked(f)
 	e.stats.Fills++
 	switch {
 	case e.journal == nil:
@@ -958,8 +974,13 @@ func fit(side Side, price, want, current, room decimal.Decimal) decimal.Decimal 
 }
 
 func levelName(level int) string {
-	if level == TakeLevel {
+	switch level {
+	case TakeLevel:
 		return "take"
+	case TopUpLevel:
+		return "top-up"
+	case ManualLevel:
+		return "added by hand"
 	}
 	return fmt.Sprintf("L%d", level)
 }
@@ -1086,6 +1107,8 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 	hold := ""
 	if halt, _ := e.haltReasonLocked(); halt != "" {
 		hold = "not quoting"
+	} else if e.arbHalfwayLocked() {
+		hold = "DeFi arb part way"
 	} else if left := time.Duration(set.TakeCoolDownMs)*time.Millisecond - time.Since(e.lastTake); left > 0 {
 		hold = "cool-down"
 	} else {

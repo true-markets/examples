@@ -24,6 +24,7 @@ describe("openPnl", () => {
     expect(r.rows.map((x) => x.symbol)).toEqual(["AMZNC-USDC", "TSLA-USDC"]);
     expect(r.rows[0]!.open).toBe(-0.351);
     expect(r.rows[0]!.moveBps).toBeCloseTo(-39.86, 1);
+    expect(r.rows[0]!.move).toBeCloseTo(-1.024, 6);
     expect(r.totals).toEqual([{ quote: "USDC", open: -0.35, realized: 1.2, fees: 0.1, net: 1.2 - 0.35 - 0.1 }]);
   });
 

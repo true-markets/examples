@@ -20,12 +20,20 @@ const RULE =
   "Skew shows which way the mid is shaded and how much of its cap is used. Take shows each side's edge against what a take needs: sell hits the bid, buy lifts the ask.";
 
 const SKEW_TITLE =
-  "How far the mid is shaded to get the position back toward flat, against the cap (the Inventory skew parameter): to the left while it's shaded down (long, leaning to sell), " +
-  "to the right while shaded up (short, leaning to buy)";
+  "How far the mid is shaded to get the position back toward flat, against the cap (the Inventory skew parameter): red to the left while it's shaded down (long, leaning to sell), " +
+  "green to the right while shaded up (short, leaning to buy)";
 
 const TAKE_TITLE =
   "How close each side is to a take: its edge over the skewed mid, after the fee, against what a take needs. Sell hits the best bid on the left; buy lifts the best ask on the right. " +
   "A full half in colour would take now; amber is close; off is a taker that's switched off";
+
+const TOPUP_TITLE =
+  "DeFi top-up: the bar is how far short the book is, as a share of its max position change, with the trigger marked. Past the trigger it asks DeFi on its interval " +
+  "and shows the last quote's edge under the CeFi ask against what a buy needs, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
+const ARB_TITLE =
+  "DeFi arb, on whichever side is nearer: the bar is how far the CeFi best bid sits over the reference, or the best ask under it, against the threshold (the arb edge plus the " +
+  "CeFi taker fee and the DeFi fee). Past it, the price has to stand the linger, then a DeFi quote is asked for on the check interval. Grey is below the threshold, amber waiting, " +
+  "green trading. Sorts by how close to firing";
 
 export function QuotingView({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symbol: string) => void }) {
   const phone = usePhone();
@@ -112,6 +120,13 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           ...num("BBO bid", "The exchange's best bid"),
           cell: (c) => <Px v={c.getValue()} className="text-buy" />,
         }),
+        col.accessor((r) => r.bboMid ?? undefined, {
+          id: "bboMid",
+          header: "BBO mid",
+          size: 84,
+          ...num("BBO mid", "Halfway between the exchange's best bid and best ask"),
+          cell: (c) => <Px v={c.getValue()} className="text-muted" />,
+        }),
         col.accessor((r) => r.bboAsk ?? undefined, {
           id: "bboAsk",
           header: "BBO ask",
@@ -186,6 +201,22 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           sortUndefined: "last",
           meta: { label: "Take", title: TAKE_TITLE + ". Sorts by the closer side", filter: { kind: "range", scale: 100, unit: "%" } } satisfies ColMeta,
           cell: (c) => <Take r={c.row.original} />,
+        }),
+        col.accessor((r) => r.topUp?.rank, {
+          id: "topUp",
+          header: "Top-up",
+          size: 170,
+          sortUndefined: "last",
+          meta: { label: "DeFi top-up", title: TOPUP_TITLE } satisfies ColMeta,
+          cell: (c) => <TopUp r={c.row.original} />,
+        }),
+        col.accessor((r) => r.arb?.rank, {
+          id: "arb",
+          header: "Arb",
+          size: 170,
+          sortUndefined: "last",
+          meta: { label: "DeFi arb", title: ARB_TITLE } satisfies ColMeta,
+          cell: (c) => <Arb r={c.row.original} />,
         }),
       ] as ColumnDef<QuotingRow, unknown>[],
     [onOpen],
@@ -264,6 +295,26 @@ function BookCard({ r, onOpen }: { r: QuotingRow; onOpen: (symbol: string) => vo
           <span className="col-span-2">
             <Dash />
           </span>
+        )}
+        {r.topUp && (
+          <>
+            <span className="text-faint" title={TOPUP_TITLE}>
+              top-up
+            </span>
+            <span className="col-span-2 flex min-w-0">
+              <TopUp r={r} />
+            </span>
+          </>
+        )}
+        {r.arb && (
+          <>
+            <span className="text-faint" title={ARB_TITLE}>
+              arb
+            </span>
+            <span className="col-span-2 flex min-w-0">
+              <Arb r={r} />
+            </span>
+          </>
         )}
       </div>
     </div>
@@ -344,13 +395,18 @@ function skewTitle(r: QuotingRow) {
 function SkewBar({ r }: { r: QuotingRow }) {
   // Positive skew lowers the mid, so it draws to the left.
   const l = -(r.skewLean ?? 0);
-  return <Halves left={l < 0 ? -l : 0} right={l > 0 ? l : 0} leftClass="bg-accent" rightClass="bg-accent" />;
+  // Coloured like the take bar beside it: red while leaning to sell (long), green while leaning to buy (short).
+  return <Halves left={l < 0 ? -l : 0} right={l > 0 ? l : 0} leftClass="bg-sell" rightClass="bg-buy" />;
 }
 
 function SkewText({ r }: { r: QuotingRow }) {
   const none = Math.abs(r.skewBps) < 0.05;
   const text = none ? "none" : `${r.skewBps > 0 ? "↓" : "↑"} ${Math.abs(r.skewBps).toFixed(1)} bps`;
-  return <span className={cx("num w-16 shrink-0 justify-self-end text-right text-[11px] whitespace-nowrap", none ? "text-faint" : "text-muted")}>{text}</span>;
+  return (
+    <span className={cx("num w-16 shrink-0 justify-self-end text-right text-[11px] whitespace-nowrap", none ? "text-faint" : r.skewBps > 0 ? "text-sell" : "text-buy")}>
+      {text}
+    </span>
+  );
 }
 
 // How close each side is to a take: sell on the left, buy on the right.
@@ -362,6 +418,37 @@ function Take({ r }: { r: QuotingRow }) {
       <TakeLabel g={sell} side="sell" />
       <TakeBar sell={sell} buy={buy} />
       <TakeLabel g={buy} side="buy" />
+    </span>
+  );
+}
+
+function TopUp({ r }: { r: QuotingRow }) {
+  const g = r.topUp;
+  if (!g) return <Dash />;
+  if (g.state === "off") return <span className="text-[11px] text-faint" title={g.title}>off</span>;
+  const fill = g.state === "active" ? "bg-buy" : g.state === "checking" ? "bg-accent" : "bg-faint";
+  return (
+    <span className="flex w-full min-w-0 items-center gap-1.5" title={g.title}>
+      <span className="relative h-2 w-14 shrink-0 overflow-hidden rounded-full bg-raised">
+        <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.short * 100}%` }} />
+        <span className="absolute -inset-y-px w-px bg-muted" style={{ left: `${g.trigger * 100}%` }} />
+      </span>
+      <span className={cx("num min-w-0 truncate text-[11px]", g.state === "active" ? "text-buy" : g.state === "below" ? "text-faint" : "text-ink")}>{g.text}</span>
+    </span>
+  );
+}
+
+function Arb({ r }: { r: QuotingRow }) {
+  const g = r.arb;
+  if (!g) return <Dash />;
+  if (g.state === "off") return <span className="text-[11px] text-faint" title={g.title}>off</span>;
+  const fill = g.state === "active" ? "bg-buy" : g.state === "below" ? "bg-faint" : "bg-accent";
+  return (
+    <span className="flex w-full min-w-0 items-center gap-1.5" title={g.title}>
+      <span className="relative h-2 w-14 shrink-0 overflow-hidden rounded-full bg-raised">
+        <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.closeness * 100}%` }} />
+      </span>
+      <span className={cx("num min-w-0 truncate text-[11px]", g.state === "active" ? "text-buy" : g.state === "below" ? "text-faint" : "text-ink")}>{g.text}</span>
     </span>
   );
 }

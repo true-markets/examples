@@ -22,6 +22,7 @@ interface Row {
   ref: string;
   weight: string;
   multiplier: string;
+  auto: boolean; // the quoter keeps the multiplier lined up with the others
 }
 
 export function describeSource(ref: string): string {
@@ -36,7 +37,21 @@ export function describeBlend(b: QuoterBlend | undefined, fallback: string): str
   return used.map((s) => describeSource(s.ref)).join(" + ");
 }
 
-const toRows = (b: QuoterBlend): Row[] => b.sources.map((s) => ({ ref: s.ref, weight: String(s.weight), multiplier: s.multiplier ?? "1" }));
+// A price as the editor shows it: four places from a dollar up, six below. The blend works to
+// eight or more, which nobody reads.
+const refPrice = (v: string | number) => {
+  const n = Number(v);
+  return fmtPrice(Number(n.toFixed(Math.abs(n) >= 1 ? 4 : 6)));
+};
+
+// An auto-adjusting multiplier carries ten places; six significant figures is within a bps.
+const shortMultiplier = (m: string) => String(Number(Number(m).toPrecision(6)));
+
+const toRow = (s: QuoterSource): Row => {
+  const m = s.multiplier ?? "1";
+  return { ref: s.ref, weight: String(s.weight), multiplier: s.autoMultiplier ? shortMultiplier(m) : m, auto: s.autoMultiplier ?? false };
+};
+const toRows = (b: QuoterBlend): Row[] => b.sources.map(toRow);
 
 // rowsToBlend turns the form into a blend, or says what's wrong with it.
 function rowsToBlend(rows: Row[], weighting: string, maxDev: string, tokenMult: string): QuoterBlend | string {
@@ -47,7 +62,7 @@ function rowsToBlend(rows: Row[], weighting: string, maxDev: string, tokenMult: 
     if (r.weight.trim() === "" || !Number.isFinite(w) || w < 0) return `${describeSource(r.ref)}: weight must be 0 or more`;
     const m = Number(r.multiplier);
     if (!Number.isFinite(m) || m <= 0) return `${describeSource(r.ref)}: multiplier must be above 0`;
-    sources.push({ ref: r.ref, weight: w, multiplier: r.multiplier.trim() || "1" });
+    sources.push({ ref: r.ref, weight: w, multiplier: r.multiplier.trim() || "1", ...(r.auto ? { autoMultiplier: true } : {}) });
   }
   if (!sources.some((s) => s.weight > 0)) return "at least one source needs a weight above 0";
   const dev = Number(maxDev);
@@ -99,7 +114,7 @@ export function ReferenceEditor({
   useEffect(() => {
     if (rows !== null || suggest.isLoading) return;
     const start = suggested.length > 0 ? suggested : fallbackRef ? [{ ref: fallbackRef, weight: 1 }] : [];
-    setRows(start.map((s) => ({ ref: s.ref, weight: String(s.weight), multiplier: s.multiplier ?? "1" })));
+    setRows(start.map(toRow));
   }, [rows, suggest.isLoading, suggested, fallbackRef]);
 
   const list = useMemo(() => rows ?? [], [rows]);
@@ -110,10 +125,10 @@ export function ReferenceEditor({
   const view = preview.data;
 
   const set = (i: number, patch: Partial<Row>) => setRows(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const addSource = (ref: string, weight = "1") => {
+  const addSource = (ref: string, weight = "1", multiplier = "1", auto = false) => {
     const r = ref.trim();
     if (!r || list.some((x) => x.ref.toLowerCase() === r.toLowerCase())) return;
-    setRows([...list, { ref: r, weight, multiplier: "1" }]);
+    setRows([...list, { ref: r, weight, multiplier, auto }]);
   };
   const missing = suggested.filter((s) => !list.some((r) => r.ref === s.ref));
 
@@ -150,6 +165,15 @@ export function ReferenceEditor({
         onApplyMultiplier={(ref, m) => setRows(list.map((r) => (r.ref === ref ? { ...r, multiplier: m } : r)))}
       />
 
+      {/* Where a suggested multiplier in use came from: measured when the quoter suggested it. */}
+      {suggested
+        .filter((s) => s.note && list.some((r) => r.ref === s.ref && r.multiplier === (s.multiplier ?? "1")))
+        .map((s) => (
+          <p key={s.ref} className="text-[11px] leading-relaxed text-faint">
+            {describeSource(s.ref)}: {s.note}
+          </p>
+        ))}
+
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <form
           className="flex gap-1.5"
@@ -176,8 +200,8 @@ export function ReferenceEditor({
             key={s.ref}
             size="xs"
             tone="ghost"
-            onClick={() => addSource(s.ref, String(s.weight))}
-            title={s.weight === 0 ? "suggested to watch: weight 0" : undefined}
+            onClick={() => addSource(s.ref, String(s.weight), s.multiplier ?? "1", s.autoMultiplier ?? false)}
+            title={[s.weight === 0 ? "suggested to watch: weight 0" : "", s.note ?? ""].filter(Boolean).join("\n") || undefined}
           >
             <Plus size={12} /> {describeSource(s.ref)}
             {s.weight === 0 && <span className="text-faint"> (watch)</span>}
@@ -314,25 +338,33 @@ function SourcesTable({
                   />
                 </td>
                 <td className={td}>
-                  <input
-                    className={cx(sizedInput, "h-7 w-24 text-right")}
-                    value={r.multiplier}
-                    onChange={(e) => onChange(i, { multiplier: e.target.value })}
-                    inputMode="decimal"
-                    aria-label={`${r.ref} multiplier`}
-                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <input
+                      className={cx(sizedInput, "h-7 w-24 text-right")}
+                      value={r.multiplier}
+                      onChange={(e) => onChange(i, { multiplier: e.target.value })}
+                      inputMode="decimal"
+                      aria-label={`${r.ref} multiplier`}
+                    />
+                    <label
+                      className="flex shrink-0 items-center gap-1 text-[10px] text-faint"
+                      title="The quoter keeps this multiplier lined up with the other sources, slowly (most of a lasting gap within a few hours), learning only while a source without auto is in the price, and never chasing one beyond the max deviation"
+                    >
+                      <input type="checkbox" checked={r.auto} onChange={(e) => onChange(i, { auto: e.target.checked })} /> auto
+                    </label>
+                  </div>
                 </td>
                 <td className={td}>
                   {v?.bid ? (
                     <>
-                      <span className="text-buy">{fmtPrice(v.bid)}</span> / <span className="text-sell">{fmtPrice(v.ask ?? "")}</span>
+                      <span className="text-buy">{refPrice(v.bid)}</span> / <span className="text-sell">{refPrice(v.ask ?? "")}</span>
                     </>
                   ) : (
                     "—"
                   )}
                 </td>
-                <td className={td}>{v?.mid ? fmtPrice(v.mid) : "—"}</td>
-                <td className={cx(td, "font-semibold")}>{v?.adjusted ? fmtPrice(v.adjusted) : "—"}</td>
+                <td className={td}>{v?.mid ? refPrice(v.mid) : "—"}</td>
+                <td className={cx(td, "font-semibold")}>{v?.adjusted ? refPrice(v.adjusted) : "—"}</td>
                 <td className={td}>{v?.spreadBps != null ? `${v.spreadBps.toFixed(1)} bps` : "—"}</td>
                 <td className={td}>{v?.depthUsd ? fmtUsd(Number(v.depthUsd)) : "—"}</td>
                 <td
@@ -418,21 +450,21 @@ function Result({
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-2 gap-x-6 gap-y-1 rounded border border-line bg-raised/40 px-3 py-2 text-xs sm:grid-cols-4">
-        <Stat label={`Blended, per share (${b.used} source${b.used === 1 ? "" : "s"}, ${b.weighting})`}>{b.perShare ? fmtPrice(b.perShare) : "—"}</Stat>
+        <Stat label={`Blended, per share (${b.used} source${b.used === 1 ? "" : "s"}, ${b.weighting})`}>{b.perShare ? refPrice(b.perShare) : "—"}</Stat>
         <Stat label="× token multiplier">{tm === 1 ? "1" : b.tokenMultiplier}</Stat>
         <Stat label={`Fair value, ${quote} per token`}>
-          <span className="font-semibold">{b.mid ? fmtPrice(b.mid) : "—"}</span>
+          <span className="font-semibold">{b.mid ? refPrice(b.mid) : "—"}</span>
           {b.bid && b.ask && (
             <span className="text-faint">
               {" "}
-              <span className="text-buy">{fmtPrice(b.bid)}</span> / <span className="text-sell">{fmtPrice(b.ask)}</span>
+              <span className="text-buy">{refPrice(b.bid)}</span> / <span className="text-sell">{refPrice(b.ask)}</span>
             </span>
           )}
         </Stat>
         <Stat label="The book on True Markets">
           {view.bookMid ? (
             <>
-              {fmtPrice(view.bookMid)}{" "}
+              {refPrice(view.bookMid)}{" "}
               {view.bookGapBps != null && (
                 <span className={Math.abs(view.bookGapBps) > 200 ? "text-danger" : "text-faint"}>
                   ({view.bookGapBps > 0 ? "+" : ""}

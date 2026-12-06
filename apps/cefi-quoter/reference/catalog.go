@@ -144,6 +144,10 @@ func Suggest(ctx context.Context, underlying string, stock bool) []Source {
 			}
 		}
 		addKraken(underlying+"x/USD", pairs)
+		// An index ETF: a perp on the index it holds, with the ETF's ratio to it measured now.
+		if src, ok := indexSource(ctx, underlying, coins, pairs); ok {
+			out = append(out, src)
+		}
 		return out
 	}
 	if CoinbaseProductExists(ctx, underlying+"-USD") == nil {

@@ -121,3 +121,41 @@ func TestBlendWaitsForEverySourceAfterAStart(t *testing.T) {
 		t.Fatalf("still waiting after the warm-up: %q", w)
 	}
 }
+
+// An auto-adjusting multiplier follows the other sources as the book reprices, says so in the
+// events once it has moved, and is written with the books.
+func TestBlendAutoAdjustsAMultiplier(t *testing.T) {
+	desk := startDesk(t, newFake(map[string]string{"btc": "1", "usdc": "100000"}))
+	addBook(t, desk, "BTC-USDC", testParams())
+	if _, err := desk.SetBlend(context.Background(), "BTC-USDC", reference.BlendConfig{Sources: []reference.Source{
+		{Ref: "BTC-USD", Weight: 1}, {Ref: "hyperliquid:BTC", Weight: 1, Multiplier: d("1"), AutoMultiplier: true},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	tick(desk, "BTC-USD", "50000")
+	tick(desk, "hyperliquid:BTC", "50100") // 20 bps rich
+	desk.mu.Lock()
+	desk.books["BTC-USDC"].autoAt = time.Now().Add(-3 * time.Hour)
+	desk.mu.Unlock()
+	tick(desk, "BTC-USD", "50000")
+
+	desk.mu.Lock()
+	db := desk.books["BTC-USDC"]
+	m, dirty := db.blend.Sources[1].Multiplier, db.autoDirty
+	desk.mu.Unlock()
+	if gap := (50100*m.InexactFloat64()/50000 - 1) * 10_000; gap > 1.5 || gap < 0 || !dirty {
+		t.Fatalf("multiplier %s leaves %.2f bps (dirty %v)", m, gap, dirty)
+	}
+	s, _ := desk.BookStatus("BTC-USDC")
+	found := false
+	for _, ev := range s.Events {
+		found = found || strings.Contains(ev.Message, "multiplier auto-adjusted 1 →")
+	}
+	if !found {
+		t.Fatalf("no event for the move: %+v", s.Events)
+	}
+	desk.saveAutoAdjusted()
+	if desk.Engine("BTC-USDC").Status().Market.Blend.Sources[1].Multiplier.Equal(d("1")) {
+		t.Fatal("the engine's copy of the blend wasn't updated")
+	}
+}

@@ -28,6 +28,18 @@ export function Balances() {
   const allRows = useMemo(() => toRows(data), [data]);
   const rows = useMemo(() => (hideSmall ? allRows.filter((r) => r.valueUsd === null || r.valueUsd >= 1) : allRows), [allRows, hideSmall]);
   const totalUsd = allRows.reduce((s, r) => s + (r.valueUsd ?? 0), 0);
+  // Trades not yet settled by the custodian, net across every asset in USD, and the fees owed on them.
+  // Inbound and outbound apart: their net is only what the marks have moved since the trades.
+  let unsettledIn = 0;
+  let unsettledOut = 0;
+  for (const r of allRows) {
+    const v = usdOf(r, r.cefi?.unsettled) ?? 0;
+    if (v > 0) unsettledIn += v;
+    else unsettledOut -= v;
+  }
+  const usd4 = (v: number) => "$" + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  const unsettledFees = Number(data?.unsettledFees ?? 0);
+  const chip = "num rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium tracking-normal normal-case";
 
   return (
     <Panel
@@ -35,7 +47,20 @@ export function Balances() {
       title={
         <span className="flex items-center gap-2">
           Balances
-          {totalUsd > 0 && <span className="num rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-ink normal-case">{usd(totalUsd)}</span>}
+          {totalUsd > 0 && <span className={cx(chip, "text-ink")}>{usd(totalUsd)}</span>}
+          {(unsettledIn > 0 || unsettledOut > 0) && (
+            <span
+              className={cx(chip, "text-muted")}
+              title={`Trades not yet settled by the custodian, at today's prices: ${usd4(unsettledIn)} coming in, ${usd4(unsettledOut)} going out (net ${unsettledIn >= unsettledOut ? "+" : "−"}${usd4(unsettledIn - unsettledOut)})`}
+            >
+              Unsettled trades <span className="text-buy">+{usd4(unsettledIn)}</span> / <span className="text-sell">−{usd4(unsettledOut)}</span>
+            </span>
+          )}
+          {unsettledFees > 0 && (
+            <span className={cx(chip, "text-muted")} title={`${qty(unsettledFees, 6)} USDC of fees on the account are not yet settled`}>
+              Unsettled fees <span className="text-sell">−{usd4(unsettledFees)}</span>
+            </span>
+          )}
         </span>
       }
       actions={
@@ -68,7 +93,7 @@ export function Balances() {
             !data ? (
               <Empty>{error ? "Balances unavailable." : "Loading balances…"}</Empty>
             ) : (
-              <AssetTable rows={rows} unsettledFees={Number(data.unsettledFees)} onAction={onAction} />
+              <AssetTable rows={rows} onAction={onAction} />
             )
           ) : (
             <Moves moves={moves} />
@@ -120,7 +145,7 @@ function cefiColumn(id: string, header: string, pick: (c: CefiBalance) => string
   });
 }
 
-function AssetTable({ rows, unsettledFees, onAction }: { rows: AssetRow[]; unsettledFees: number; onAction: Action }) {
+function AssetTable({ rows, onAction }: { rows: AssetRow[]; onAction: Action }) {
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
   const { data: instruments } = useInstruments();
   const { setSymbol } = useUi();
@@ -188,19 +213,13 @@ function AssetTable({ rows, unsettledFees, onAction }: { rows: AssetRow[]; unset
         cell: (c) => {
           const r = c.row.original;
           const v = r.cefi ? Number(r.cefi.unsettled) : 0;
-          const fees = r.symbol === "USDC" && unsettledFees > 0;
           const usdV = c.getValue();
           const signed = (n: number, text: string) => (n > 0 ? `+${text}` : n < 0 ? `−${text.replace("-", "")}` : text);
           return (
             <Stack
               top={v ? signed(v, usdText(usdV)) : "—"}
               topClass={!v ? "text-muted" : v > 0 ? "text-buy" : "text-sell"}
-              bottom={
-                <>
-                  {v ? signed(v, qty(v, 6)) : "—"}
-                  {fees && <span className="ml-1 text-sell" title={`${qty(unsettledFees, 6)} USDC of fees on the account are not yet settled`}>fees −{qty(unsettledFees, 4)}</span>}
-                </>
-              }
+              bottom={v ? signed(v, qty(v, 6)) : "—"}
             />
           );
         },
@@ -238,7 +257,7 @@ function AssetTable({ rows, unsettledFees, onAction }: { rows: AssetRow[]; unset
         },
       }),
     ],
-    [onAction, unsettledFees, symbols, setSymbol, phone],
+    [onAction, symbols, setSymbol, phone],
   );
 
   // Choices for the Asset filter, from the rows shown before filtering.

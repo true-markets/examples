@@ -3,13 +3,13 @@
 // redraw at most once per animation frame however fast messages arrive.
 
 import { useMemo, useSyncExternalStore } from "react";
-import type { FillRow, OrderRow } from "../../shared/api.ts";
+import type { DefiHistory, FillRow, OrderRow } from "../../shared/api.ts";
 import { OrderBook } from "../../shared/book.ts";
 import { fromDropcopy, isOpen, mergeOrder } from "../../shared/orders.ts";
 import { fills, orders, toFillRecord, toOrderRecord } from "./db.ts";
 import type { DropcopyOrder, EbboData, InstrumentData, ServerMessage, TradeData } from "../../shared/wire.ts";
 
-export type Slice = "orders" | "fills" | "market" | "conn";
+export type Slice = "orders" | "fills" | "defi" | "market" | "conn";
 
 export interface ConnState {
   socket: "connecting" | "open" | "closed";
@@ -39,13 +39,17 @@ class Store {
   // When this browser last saw each order change, to flash rows that just moved.
   readonly touchedAt = new Map<string, number>();
   fills: FillRow[] = [];
+  // DeFi orders and their fills, read from the gateway every so often (see useDefiHistory). They go
+  // into the tables' collections alongside the CeFi rows, but stay out of orders and fills above,
+  // which the books, open-order counts and cancels work from.
+  defi: DefiHistory = { orders: [], fills: [] };
   readonly books = new Map<string, OrderBook>();
   readonly ebbo = new Map<string, EbboData>();
   readonly instruments = new Map<string, InstrumentData>();
   readonly tape = new Map<string, TapeTrade[]>();
   conn: ConnState = { socket: "connecting", lastMessageAt: 0, reconnects: 0 };
 
-  private versions: Record<Slice, number> = { orders: 0, fills: 0, market: 0, conn: 0 };
+  private versions: Record<Slice, number> = { orders: 0, fills: 0, defi: 0, market: 0, conn: 0 };
   private dirty = new Set<Slice>();
   private dirtyOrders = new Set<string>();
   // Orders the drop copy has mentioned since it (re)subscribed, until its snapshot completes.
@@ -83,7 +87,8 @@ class Store {
         }));
         this.dirtyOrders.clear();
       }
-      if (this.dirty.has("fills")) fills.mirror.replaceAll(this.fills.map(toFillRecord));
+      if (this.dirty.has("defi")) orders.mirror.upsert(this.defi.orders.map(toOrderRecord));
+      if (this.dirty.has("fills") || this.dirty.has("defi")) fills.mirror.replaceAll([...this.fills, ...this.defi.fills].map(toFillRecord));
       for (const s of this.dirty) this.versions[s]++;
       this.dirty.clear();
       for (const l of this.listeners) l();
@@ -100,6 +105,11 @@ class Store {
       this.dirtyOrders.add(row.orderId);
     }
     this.changed("orders");
+  }
+
+  setDefi(h: DefiHistory): void {
+    this.defi = h;
+    this.changed("defi");
   }
 
   // The full REST history: it replaces what REST said before. Streamed fills it already has are
@@ -305,6 +315,12 @@ export function useOrders(): OrderRow[] {
 export function useFills(): FillRow[] {
   const v = useVersion("fills");
   return useMemo(() => [...store.fills], [v]);
+}
+
+// DeFi orders and fills, as the gateway last listed them.
+export function useDefi(): DefiHistory {
+  useVersion("defi");
+  return store.defi;
 }
 
 export function useConn(): ConnState {

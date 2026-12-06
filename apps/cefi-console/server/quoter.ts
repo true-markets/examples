@@ -70,9 +70,16 @@ export class QuoterClient {
     return this.call("PATCH", `/api/books/${encodeURIComponent(symbol)}/params`, patch);
   }
 
-  // Start a book's position, PnL and activity counts from zero.
-  resetPosition(symbol: string): Promise<unknown> {
-    return this.call("POST", `/api/books/${encodeURIComponent(symbol)}/reset`);
+  // Start a book's position, PnL and activity counts from zero, or only the parts named
+  // ("position,pnl,activity").
+  resetPosition(symbol: string, parts?: string): Promise<unknown> {
+    return this.call("POST", `/api/books/${encodeURIComponent(symbol)}/reset${parts ? `?parts=${encodeURIComponent(parts)}` : ""}`);
+  }
+
+  // Count fills of yours from outside the quoter in a book's position; a dry run says which it
+  // would add, and changes nothing.
+  addFills(symbol: string, fills: unknown[], dryRun: boolean): Promise<unknown> {
+    return this.call("POST", `/api/books/${encodeURIComponent(symbol)}/fills${dryRun ? "?dryRun=1" : ""}`, { fills });
   }
 
   // Start one book's reject, error and rate-limit counts from zero, or every book's.
