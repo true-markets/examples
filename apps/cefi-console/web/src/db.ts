@@ -31,6 +31,8 @@ export interface OrderRecord extends OrderRow {
   statusLabel: string;
   // The last event, or "" when there is none, so it can be filtered on.
   event: string;
+  // Where it traded, for the Venue column and its filter.
+  venueLabel: "CeFi" | "DeFi";
 }
 
 export interface FillRecord extends FillRow {
@@ -43,6 +45,7 @@ export interface FillRecord extends FillRow {
   // The same in dollars (quote currency): what the fill actually cost.
   feePnlN: number | null;
   timeMs: number;
+  venueLabel: "CeFi" | "DeFi";
 }
 
 const num = (v: string | undefined) => (v === undefined || v === "" ? null : Number(v));
@@ -67,6 +70,7 @@ export function toOrderRecord(o: OrderRow): OrderRecord {
     partial: o.status === "ACTIVE" && executedN > 0,
     statusLabel: o.status === "ACTIVE" && executedN > 0 ? "PARTIAL" : o.status.replace("_", " "),
     event: o.lastEvent ?? "",
+    venueLabel: o.venue === "defi" ? "DeFi" : "CeFi",
   };
 }
 
@@ -82,6 +86,7 @@ export function toFillRecord(f: FillRow): FillRecord {
     feePnlBpsN: f.feeBps ? -Number(f.feeBps) : null,
     feePnlN: f.feeBps ? (-Number(f.feeBps) / 10_000) * priceN * qtyN : null,
     timeMs: nsToMs(f.timestampNs),
+    venueLabel: f.venue === "defi" ? "DeFi" : "CeFi",
   };
 }
 

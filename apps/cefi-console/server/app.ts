@@ -74,6 +74,7 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
     }
     return c.json(await backend.quoteDefi({ symbol: b.symbol, side: b.side, qty: b.qty! }));
   });
+  app.get("/api/defi/orders", async (c) => c.json(await backend.defiHistory()));
   app.post("/api/defi/:id/execute", async (c) => c.json(await backend.executeDefi(c.req.param("id"))));
   app.get("/api/defi/:id", async (c) => c.json(await backend.defiOrder(c.req.param("id"))));
 

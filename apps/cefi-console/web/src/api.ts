@@ -4,6 +4,7 @@ import type {
   Balances,
   CancelResult,
   CustodyMove,
+  DefiHistory,
   DefiOrderInput,
   DefiOrderState,
   DefiQuote,
@@ -78,6 +79,16 @@ export function useFillHistory() {
   const q = useQuery({ queryKey: ["fills"], queryFn: () => call<FillRow[]>("GET", "/api/fills"), refetchOnWindowFocus: false });
   useEffect(() => {
     if (q.data) store.seedFills(q.data);
+  }, [q.data]);
+  return q;
+}
+
+// DeFi orders from the gateway, wherever they were placed, for the Orders and Fills tables. The
+// gateway sends no stream of them, so they're read every 30 s (the server shares one read between tabs).
+export function useDefiHistory() {
+  const q = useQuery({ queryKey: ["defi-orders"], queryFn: () => call<DefiHistory>("GET", "/api/defi/orders"), refetchInterval: 30_000, refetchOnWindowFocus: false });
+  useEffect(() => {
+    if (q.data) store.setDefi(q.data);
   }, [q.data]);
   return q;
 }
@@ -232,7 +243,10 @@ export function useDefiOrder(orderId: string | undefined) {
   });
   const done = q.data && isDefiDone(q.data.status);
   useEffect(() => {
-    if (done) void qc.invalidateQueries({ queryKey: ["balances"] });
+    if (!done) return;
+    void qc.invalidateQueries({ queryKey: ["balances"] });
+    // The server dropped its cached list when it saw this finish, so this read has the order.
+    void qc.invalidateQueries({ queryKey: ["defi-orders"] });
   }, [done, qc]);
   return q;
 }

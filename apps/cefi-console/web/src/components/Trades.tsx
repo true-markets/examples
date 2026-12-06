@@ -1,15 +1,15 @@
 import { eq, useLiveQuery } from "@tanstack/react-db";
 import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@tanstack/react-table";
 import { useMemo, useState } from "react";
-import { useFillHistory } from "../api.ts";
+import { useDefiHistory, useFillHistory } from "../api.ts";
 import { fillsCollection, type FillRecord } from "../db.ts";
 import { dateTime, nsToMs, price, qty, smallUsd, time, usd, when } from "../format.ts";
-import { store, useFills, useMarket, type TapeTrade } from "../store.ts";
+import { store, useDefi, useFills, useMarket, type TapeTrade } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import type { Facet } from "../table/FilterEditor.tsx";
 import { dbWhere, isActive, type ActiveFilter, type FilterValue } from "../table/filters.ts";
 import { useUi } from "../ui-state.tsx";
-import { Empty, Panel, Segmented, SideText, cx } from "./ui.tsx";
+import { Empty, Panel, Segmented, SideText, VenueTag, cx } from "./ui.tsx";
 
 export function Trades() {
   const [tab, setTab] = useState<"fills" | "tape">("fills");
@@ -56,13 +56,17 @@ export function Trades() {
 
 const fcol = createColumnHelper<FillRecord>();
 const fm = (meta: ColMeta) => meta;
-const FILL_MULTI: Record<string, keyof FillRecord> = { symbol: "symbol", side: "side", liquidity: "liquidity" };
+const FILL_MULTI: Record<string, keyof FillRecord> = { symbol: "symbol", venue: "venueLabel", side: "side", liquidity: "liquidity" };
 
 // Your fills, from a TanStack DB live query over the fills collection; the column filters and the
 // "this book only" box become its where clause.
 function Fills({ symbol }: { symbol?: string }) {
   useFillHistory();
-  const all = useFills();
+  useDefiHistory();
+  const cefi = useFills();
+  const defi = useDefi();
+  // A DeFi order shows as one fill: everything it executed, at its average price.
+  const all = useMemo(() => [...cefi, ...defi.fills], [cefi, defi]);
   const { setSymbol, setFocusOrderId } = useUi();
   const [filters, setFilters] = useState<ColumnFiltersState>([]);
 
@@ -77,6 +81,13 @@ function Fills({ symbol }: { symbol?: string }) {
           cell: (c) => <span className="num text-muted">{time(c.row.original.timestampNs)}</span>,
         }),
         fcol.accessor("symbol", { id: "symbol", header: "Symbol", size: 116, meta: fm({ label: "Symbol", filter: { kind: "multi" } }) }),
+        fcol.accessor("venueLabel", {
+          id: "venue",
+          header: "Venue",
+          size: 64,
+          meta: fm({ label: "Venue", filter: { kind: "multi" } }),
+          cell: (c) => <VenueTag venue={c.getValue() as FillRecord["venueLabel"]} href={c.row.original.explorerUrl} />,
+        }),
         fcol.accessor("side", { id: "side", header: "Side", size: 52, meta: fm({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
         fcol.accessor("priceN", {
           id: "price",

@@ -97,6 +97,9 @@ export interface OrderRow {
   updatedNs: string;
   lastEvent?: OrderEvent;
   text?: string;
+  // Set on a DeFi order (through the gateway, from this console or anywhere else); unset on CeFi.
+  venue?: "defi";
+  explorerUrl?: string;
 }
 
 export interface FillRow {
@@ -110,6 +113,15 @@ export interface FillRow {
   feeBps?: string;
   liquidity?: "TAKER" | "MAKER" | "SETTER";
   timestampNs: string;
+  // A DeFi order's fill: the whole executed amount at its average price, with its fee as feeBps.
+  venue?: "defi";
+  explorerUrl?: string;
+}
+
+// DeFi orders from the gateway, as rows for the Orders and Fills tables.
+export interface DefiHistory {
+  orders: OrderRow[];
+  fills: FillRow[];
 }
 
 export interface NewOrderInput {

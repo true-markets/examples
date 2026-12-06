@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareNs, fromDropcopy, fromRest, mergeOrder } from "./orders.ts";
+import { compareNs, fromDropcopy, fromGateway, fromRest, mergeOrder } from "./orders.ts";
 
 const dropcopy = {
   order_id: "1",
@@ -48,5 +48,53 @@ describe("orders", () => {
   it("compares nanosecond strings numerically", () => {
     expect(compareNs("999", "1000")).toBeLessThan(0);
     expect(compareNs("1795039490000000001", "1795039490000000000")).toBeGreaterThan(0);
+  });
+});
+
+describe("fromGateway", () => {
+  const bought = {
+    order_id: "d1",
+    asset_id: "antc-defi",
+    base_asset: "ANTC",
+    quote_asset: "USDC",
+    type: "market" as const,
+    side: "buy" as const,
+    qty: "216.70",
+    qty_unit: "quote" as const,
+    executed_qty: "1.7083",
+    leaves_qty: "0",
+    executed_vwap: "126.85",
+    fee: "0.4334",
+    explorer_url: "https://basescan.org/tx/0xabc",
+    status: "complete" as const,
+    created_at: "2026-12-05T21:11:00Z",
+    updated_at: "2026-12-05T21:11:04Z",
+  };
+
+  it("makes a filled DeFi order, on its CeFi book, and one fill at the average price", () => {
+    const rows = fromGateway(bought, (id) => (id === "antc-defi" ? "ANTC-USDC" : undefined))!;
+    expect(rows.order).toMatchObject({
+      orderId: "d1",
+      symbol: "ANTC-USDC",
+      side: "BUY",
+      type: "MARKET",
+      status: "FILLED",
+      qty: "1.7083",
+      executedQty: "1.7083",
+      leavesQty: "0",
+      vwap: "126.85",
+      venue: "defi",
+      text: "spend 216.70 USDC",
+      updatedNs: "1796505064000000000",
+    });
+    expect(rows.fill).toMatchObject({ id: "defi:d1", price: "126.85", qty: "1.7083", venue: "defi", explorerUrl: "https://basescan.org/tx/0xabc" });
+    // 0.4334 on 216.70 of notional is 20 bps.
+    expect(Number(rows.fill!.feeBps)).toBeCloseTo(20, 1);
+  });
+
+  it("falls back to the order's own pair, and makes no fill for a failed order", () => {
+    const rows = fromGateway({ ...bought, executed_qty: "0", executed_vwap: "0", status: "failed", failure_reason: "slippage" }, () => undefined)!;
+    expect(rows.order).toMatchObject({ symbol: "ANTC-USDC", status: "REJECTED", text: "slippage" });
+    expect(rows.fill).toBeUndefined();
   });
 });
