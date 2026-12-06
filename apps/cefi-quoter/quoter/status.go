@@ -30,6 +30,7 @@ type Status struct {
 	Taking    *TakeView        `json:"taking"` // how close each side is to a take
 	Fees      FeeStatus        `json:"fees"`   // the rates this book prices with, and their source
 	TopUp     *TopUpView       `json:"topUp"`  // buying the base asset back on DeFi
+	Arb       *ArbView         `json:"arb"`    // selling into a CeFi bid over DeFi, buying back there
 	// Blend is the reference's sources right now: each one's price, its part in the blend, and
 	// anything that looks like a corporate action. Set by the desk.
 	Blend *reference.BlendView `json:"blend,omitempty"`
@@ -128,6 +129,7 @@ func (e *Engine) Status() Status {
 		Taking:   e.takeView,
 		Fees:     e.feesLocked(e.params),
 		TopUp:    e.topUpViewLocked(),
+		Arb:      e.arbViewLocked(),
 	}
 	if e.ref != nil {
 		s.Reference = &Price{Mid: e.ref.Mid, Bid: e.ref.Bid, Ask: e.ref.Ask, AgeMs: time.Since(e.ref.Time).Milliseconds()}

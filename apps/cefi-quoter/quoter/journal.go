@@ -153,17 +153,21 @@ func (j *Journal) Add(m Market, f Fill, refMid decimal.Decimal) {
 // BenchmarkCefiAsk marks a DeFi top-up measured against the CeFi best ask it was bought under.
 const BenchmarkCefiAsk = "cefi ask"
 
-// AddTopUp records a DeFi top-up, measured against the CeFi best ask when it was bought: its edge
-// is what it saved over buying on the CeFi book, before its fee. A top-up isn't a trading
-// decision to mark out, so it gets no mark-outs and stays out of the averages.
-func (j *Journal) AddTopUp(m Market, f Fill, cefiAsk decimal.Decimal) {
+// BenchmarkCefiBid marks an arb's DeFi buy measured against the CeFi bid its other leg sold at.
+const BenchmarkCefiBid = "cefi bid"
+
+// AddDefi records a DeFi buy: a top-up, measured against the CeFi best ask when it was bought (its
+// edge is what it saved over buying on the CeFi book), or an arb's buy-back, measured against the
+// CeFi bid it sold at. Before its fee, either way. Neither is a trading decision to mark out, so
+// they get no mark-outs and stay out of the averages.
+func (j *Journal) AddDefi(m Market, f Fill, cefiPrice decimal.Decimal, kind, benchmark string) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.nextID++
 	t := &Trade{
-		ID: j.nextID, Time: f.Time, Symbol: m.Symbol, Quote: m.QuoteSymbol, Side: f.Side, Kind: fillKind(f), Level: f.Level,
-		Qty: f.Qty, Price: f.Price, Notional: f.Qty.Mul(f.Price), RefMid: cefiAsk, EdgeBps: favor(f.Side, f.Price, cefiAsk),
-		Markouts: make([]*float64, len(MarkoutHorizons)), OrderID: f.OrderID, Benchmark: BenchmarkCefiAsk,
+		ID: j.nextID, Time: f.Time, Symbol: m.Symbol, Quote: m.QuoteSymbol, Side: f.Side, Kind: kind, Level: f.Level,
+		Qty: f.Qty, Price: f.Price, Notional: f.Qty.Mul(f.Price), RefMid: cefiPrice, EdgeBps: favor(f.Side, f.Price, cefiPrice),
+		Markouts: make([]*float64, len(MarkoutHorizons)), OrderID: f.OrderID, Benchmark: benchmark,
 	}
 	if t.Time.IsZero() {
 		t.Time = time.Now()

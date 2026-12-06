@@ -56,9 +56,16 @@ type Params struct {
 	TopUpTargetPct    float64         `json:"topUpTargetPct" param:"Top-up target|%|Buy back until the position is only this short, as a share of the max position change. Keep it under the trigger, so a top-up doesn't leave the book about to trigger again|0|99"`
 	TopUpMinEdgeBps   float64         `json:"topUpMinEdgeBps" param:"Top-up edge|bps|How far under the CeFi best ask the DeFi price must be, after the DeFi fee, to buy|0|10000"`
 	TopUpRefCheckBps  float64         `json:"topUpRefCheckBps" param:"Top-up pre-check|bps|Skip the DeFi quote unless the CeFi best ask is at least this far above the reference price. Free: DeFi usually trades close to the reference, so this saves quotes that would come back with no edge. 0 turns the check off|0|10000"`
-	TopUpCheckSecs    int             `json:"topUpCheckSecs" param:"Top-up check every|s|Least time between two DeFi quotes for this book. DeFi quotes share one rate limit with every user of the gateway, so keep this long. At least 5 while top-ups are on|0|86400"`
+	TopUpCheckSecs    int             `json:"topUpCheckSecs" param:"DeFi check every|s|Least time between two DeFi quotes for this book, for a top-up or an arb. DeFi quotes share one rate limit with every user of the gateway, so keep this long. At least 5 while top-ups or the arb are on|0|86400"`
 	TopUpMaxSize      decimal.Decimal `json:"topUpMaxSize" param:"Max top-up size|size|Largest single top-up. 0 means only the target limits it|0|"`
 	TopUpBelowAvgSale bool            `json:"topUpBelowAvgSale" param:"Top-up below sale price||Only buy back below the average price the short was sold at, so a top-up never locks in a loss on it||"`
+
+	// DeFi arb: selling into a CeFi bid that sits over what DeFi charges, and buying the same
+	// amount back on DeFi. See arb.go. It shares the top-up's DeFi quote budget and check interval.
+	Arb           bool            `json:"arb" group:"DeFi arb" param:"DeFi arb||When someone's CeFi bid sits far enough over what the asset costs on DeFi, sell into it from what this book holds on CeFi and buy the same amount back on DeFi, then allocate it to CeFi. The position ends where it started, so the max position change doesn't hold it back. Uses the DeFi check interval and the quote budget every book shares||"`
+	ArbMaxUsd     decimal.Decimal `json:"arbMaxUsd" param:"Max arb size|quote|Most of this book's base asset one arb sells, in the quote currency (USD). 0 sends none|0|"`
+	ArbMinEdgeBps float64         `json:"arbMinEdgeBps" param:"Arb edge|bps|Least edge an arb keeps after both fees. The free pre-check needs the CeFi bid this far over the reference plus the CeFi taker fee and the DeFi fee (as the last DeFi quote charged); the DeFi quote must then clear it against the real price|0|10000"`
+	ArbLingerSecs int             `json:"arbLingerSecs" param:"Arb linger|s|How long the CeFi bid must stay at one price over the threshold before a DeFi quote is asked for. A bid that sits there is usually someone's stuck order; one that flickers would be gone before the DeFi quote came back. 0 asks at once|0|3600"`
 }
 
 // Size units. Quote size, max position change and max base to use are in one or the other.
@@ -157,8 +164,8 @@ func (p Params) Validate() error {
 	if !p.QuoteSize.IsPositive() {
 		return fmt.Errorf("quoteSize must be more than 0")
 	}
-	if p.TopUp && p.TopUpCheckSecs < minTopUpCheckSecs {
-		return fmt.Errorf("topUpCheckSecs must be at least %d while top-ups are on: DeFi quotes share one rate limit with every user of the gateway", minTopUpCheckSecs)
+	if (p.TopUp || p.Arb) && p.TopUpCheckSecs < minTopUpCheckSecs {
+		return fmt.Errorf("topUpCheckSecs must be at least %d while top-ups or the arb are on: DeFi quotes share one rate limit with every user of the gateway", minTopUpCheckSecs)
 	}
 	if p.TopUp && p.TopUpTargetPct >= p.TopUpTriggerPct {
 		return fmt.Errorf("topUpTargetPct (%v%%) must be under topUpTriggerPct (%v%%): a top-up buys back from the trigger to the target", p.TopUpTargetPct, p.TopUpTriggerPct)

@@ -117,6 +117,7 @@ type Engine struct {
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
 	topUp        topUpState
+	arb          arbState
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -159,6 +160,9 @@ type Stats struct {
 	// TopUpQuotes is DeFi quotes asked for; TopUps is how many of them were bought.
 	TopUpQuotes int `json:"topUpQuotes"`
 	TopUps      int `json:"topUps"`
+	// ArbQuotes is DeFi quotes the arb asked for; Arbs is how many arbs bought back on DeFi.
+	ArbQuotes int `json:"arbQuotes"`
+	Arbs      int `json:"arbs"`
 }
 
 type Event struct {
@@ -915,6 +919,7 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 
 func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decimal.Decimal)) {
 	e.pos.apply(f.Side, f.Qty, f.Price)
+	e.arbFillLocked(f)
 	e.stats.Fills++
 	switch {
 	case e.journal == nil:

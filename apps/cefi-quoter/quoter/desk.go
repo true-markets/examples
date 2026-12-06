@@ -1025,6 +1025,8 @@ func totals(books []Summary) []Totals {
 		t.Stats.RateLimitPauses += st.RateLimitPauses
 		t.Stats.TopUpQuotes += st.TopUpQuotes
 		t.Stats.TopUps += st.TopUps
+		t.Stats.ArbQuotes += st.ArbQuotes
+		t.Stats.Arbs += st.Arbs
 	}
 	out := []Totals{}
 	for _, q := range order {

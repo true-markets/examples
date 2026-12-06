@@ -69,6 +69,9 @@ const (
 
 // TopUp is one top-up, from the quote it bought on to the allocation.
 type TopUp struct {
+	// Kind is "" for a top-up, ArbBuyKind for an arb's buy-back (arb.go), which runs the same way
+	// from the DeFi order on. For an arb, CefiAsk is the CeFi bid it sold at.
+	Kind         string           `json:"kind,omitempty"`
 	OrderID      string           `json:"orderId"`
 	Stage        string           `json:"stage"`
 	StartedAt    time.Time        `json:"startedAt"`
@@ -251,6 +254,7 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 	switch {
 	case cur == nil:
 		e.checkTopUp(ctx)
+		e.stepArb(ctx) // waits its turn if the top-up just took the slot
 	case time.Since(cur.checkedAt) < topUpPollEvery:
 	case cur.Stage == StageBuying:
 		e.followTopUpOrder(ctx, cur)
@@ -278,7 +282,9 @@ func (e *Engine) topUpBlockerLocked() string {
 	case !e.params.TopUp:
 		return "off"
 	case st.current != nil:
-		return "a top-up is in progress"
+		return "a DeFi " + st.current.label() + " is in progress"
+	case e.arb.run != nil:
+		return "an arb is selling on CeFi"
 	case st.listing == nil && st.listingErr != "":
 		return st.listingErr
 	}
@@ -438,7 +444,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 		return
 	}
 	cur.AllocationID, cur.checkedAt = a.ID, time.Now()
-	e.eventLocked("info", fmt.Sprintf("DeFi top-up: bought %s %s at %s; allocating it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4)))
+	e.eventLocked("info", fmt.Sprintf("DeFi %s: bought %s %s at %s; allocating it to CeFi", cur.label(), qty, e.market.BaseSymbol, cur.Price.StringFixed(4)))
 	if a.Done() {
 		e.allocationDoneLocked(cur, a)
 	}
@@ -472,7 +478,11 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 	cur.Allocated = &qty
 	// Read balances now rather than at the next 10-second read, so the asks can use it.
 	e.ledger.MarkDirty()
-	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s, %.0f bps under the CeFi ask, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), cur.EdgeBps))
+	edge := fmt.Sprintf("%.0f bps under the CeFi ask", cur.EdgeBps)
+	if cur.Kind == ArbBuyKind {
+		edge = fmt.Sprintf("%.0f bps under the CeFi bid it sold at, after fees", cur.EdgeBps)
+	}
+	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s, %s, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), edge))
 }
 
 // applyTopUpFillLocked counts a settled top-up on the book like a fill: position, PnL and the trade
@@ -487,18 +497,30 @@ func (t *TopUp) priceBeforeFee() decimal.Decimal {
 	return t.Spend.Sub(t.Fee).Div(t.Qty)
 }
 
+// label is what the screen and the events call it.
+func (t *TopUp) label() string {
+	if t.Kind == ArbBuyKind {
+		return "arb"
+	}
+	return "top-up"
+}
+
 func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	fee := cur.Fee
 	f := Fill{ExternalID: cur.OrderID, Side: Buy, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now(), Fee: &fee}
+	kind, benchmark := TopUpKind, BenchmarkCefiAsk
+	if cur.Kind == ArbBuyKind {
+		kind, benchmark = ArbBuyKind, BenchmarkCefiBid
+	}
 	e.pos.apply(Buy, f.Qty, f.Price)
 	e.pos.fees = e.pos.fees.Add(fee)
 	e.stats.Fills++
 	if e.journal != nil {
-		e.journal.AddTopUp(e.market, f, cur.CefiAsk)
+		e.journal.AddDefi(e.market, f, cur.CefiAsk, kind, benchmark)
 	}
 	e.topUp.releaseAt = time.Now()
 	e.ledger.MarkDirty()
-	e.eventLocked("fill", fmt.Sprintf("BUY %s %s @ %s (DeFi top-up, fee %s %s)", f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), fee.StringFixed(4), e.market.QuoteSymbol))
+	e.eventLocked("fill", fmt.Sprintf("BUY %s %s @ %s (DeFi %s, fee %s %s)", f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
 }
 
 func (e *Engine) releaseAsideLocked() {
@@ -523,7 +545,7 @@ func (e *Engine) finishTopUpLocked(cur *TopUp, stage, result string) {
 	if stage == StageFailed {
 		kind = "warn"
 	}
-	e.eventLocked(kind, "DeFi top-up "+stage+": "+result)
+	e.eventLocked(kind, "DeFi "+cur.label()+" "+stage+": "+result)
 }
 
 // topUpViewLocked is the book's top-up for the management screen.
@@ -532,7 +554,12 @@ func (e *Engine) topUpViewLocked() *TopUpView {
 	v := &TopUpView{
 		Enabled: e.params.TopUp, Available: e.defi != nil, Listing: st.listing,
 		TriggerPct: e.params.TopUpTriggerPct, TargetPct: e.params.TopUpTargetPct,
-		Last: st.last, History: append([]TopUp{}, st.history...),
+		History: append([]TopUp{}, st.history...),
+	}
+	// A copy: the top-up goes on writing to its own after the lock is let go.
+	if st.last != nil {
+		c := *st.last
+		v.Last = &c
 	}
 	if st.current != nil {
 		c := *st.current

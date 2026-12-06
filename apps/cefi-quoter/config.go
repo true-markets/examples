@@ -151,6 +151,10 @@ func loadConfig() (Config, error) {
 			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 30),
 			TopUpMaxSize:        getDec("TOPUP_MAX_SIZE", "0"),
 			TopUpBelowAvgSale:   getBool("TOPUP_BELOW_AVG_SALE", false),
+			Arb:                 getBool("ARB", false),
+			ArbMaxUsd:           getDec("ARB_MAX_USD", "100"),
+			ArbMinEdgeBps:       getFloat("ARB_MIN_EDGE_BPS", 30),
+			ArbLingerSecs:       getInt("ARB_LINGER_SECS", 10),
 		},
 	}
 	// Live when there's a key to use, paper when there isn't; QUOTER_MODE overrides.

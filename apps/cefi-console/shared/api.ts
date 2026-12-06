@@ -442,6 +442,9 @@ export interface QuoterStatus {
     // DeFi quotes asked for, and how many of them were bought.
     topUpQuotes?: number;
     topUps?: number;
+    // DeFi quotes the arb asked for, and how many arbs bought back on DeFi.
+    arbQuotes?: number;
+    arbs?: number;
   };
   events: QuoterEvent[];
   warnings: string[];
@@ -449,11 +452,46 @@ export interface QuoterStatus {
   fees?: QuoterFees;
   // Buying the base asset back on DeFi. Older quoters don't send it.
   topUp?: QuoterTopUpView | null;
+  // Selling into a CeFi bid over DeFi and buying back there. Older quoters don't send it.
+  arb?: QuoterArbView | null;
   blend?: QuoterBlendView;
+}
+
+// The last DeFi quote the arb asked for, and what came of it.
+export interface QuoterArbCheck {
+  time: string;
+  bid: string; // the CeFi bid it was measured against
+  qty: string; // what the DeFi quote would buy
+  defiPrice: string; // all in; "0" when the quote failed
+  edgeBps: number | null; // after both fees
+  sold: string; // what the CeFi IOC sold
+  decision: string;
+}
+
+export interface QuoterArbView {
+  enabled: boolean;
+  available: boolean;
+  // How far over the reference the CeFi bid must be: the arb edge plus the CeFi taker fee and the
+  // DeFi fee (null until a quote has shown it).
+  thresholdBps: number;
+  takerFeeBps: number;
+  defiFeeBps: number | null;
+  bidOverRefBps: number | null;
+  bid: string | null;
+  stoodSecs: number | null; // how long the bid has stood over the threshold at one price
+  lingerSecs: number;
+  qty: string; // what an arb now would sell
+  spend: string; // and the DeFi quote it would ask for
+  blocker: string; // why no quote goes out now; empty means one would
+  nextCheckAt?: string;
+  stage?: "selling on CeFi";
+  last?: QuoterArbCheck;
 }
 
 // One DeFi top-up, from the quote it bought on to the allocation.
 export interface QuoterTopUp {
+  // "arb buy" for an arb's buy-back, whose cefiAsk is the CeFi bid it sold at; absent for a top-up.
+  kind?: "arb buy";
   orderId: string;
   stage: "quoting" | "buying on DeFi" | "allocating" | "done" | "failed";
   startedAt: string;
