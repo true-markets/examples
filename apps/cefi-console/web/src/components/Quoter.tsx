@@ -1179,18 +1179,18 @@ function PricesCard({ s, paper }: { s: QuoterStatus; paper: boolean }) {
       <Row label="Reference" title={`${describeBlend(s.market.blend, s.market.reference)}; the age is since its price last changed`}>
         {ref ? fmtPrice(ref.mid) : "—"} <span className="text-faint">{ref ? `${(ref.ageMs / 1000).toFixed(1)}s` : ""}</span>
       </Row>
-      <Row label="Quoting mid" title="The reference after inventory skew">
-        {s.mid ? fmtPrice(s.mid) : "—"}
-      </Row>
-      <Row label="Skew" title="How far inventory skew moves the mid toward getting flat">
-        {s.skewBps && ref && s.mid ? <FromMid price={s.mid} mid={ref.mid} digits={2} /> : "none"}
-      </Row>
       <Row
         label="Book bid / mid / ask"
         title={`${paper ? "The exchange's best bid and ask; in paper mode, the reference's" : "The exchange's best bid and ask"}, and the BBO mid between them`}
       >
         <span className="text-buy">{s.bestBid ? fmtPrice(s.bestBid) : "—"}</span> / <span className="text-muted">{bboMid(s.bestBid, s.bestAsk)}</span> /{" "}
         <span className="text-sell">{s.bestAsk ? fmtPrice(s.bestAsk) : "—"}</span>
+      </Row>
+      <Row label="Quoting mid" title="The reference after inventory skew">
+        {s.mid ? fmtPrice(s.mid) : "—"}
+      </Row>
+      <Row label="Skew" title="How far inventory skew moves the mid toward getting flat">
+        {s.skewBps && ref && s.mid ? <FromMid price={s.mid} mid={ref.mid} digits={2} /> : "none"}
       </Row>
       <Row label="Bid from mid" title="The book's best bid against the reference mid">
         <FromMid price={s.bestBid} mid={ref?.mid} />
