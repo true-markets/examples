@@ -1185,8 +1185,12 @@ function PricesCard({ s, paper }: { s: QuoterStatus; paper: boolean }) {
       <Row label="Skew" title="How far inventory skew moves the mid toward getting flat">
         {s.skewBps && ref && s.mid ? <FromMid price={s.mid} mid={ref.mid} digits={2} /> : "none"}
       </Row>
-      <Row label="Book bid / ask" title={paper ? "The exchange's best bid and ask; in paper mode, the reference's" : "The exchange's best bid and ask"}>
-        <span className="text-buy">{s.bestBid ? fmtPrice(s.bestBid) : "—"}</span> / <span className="text-sell">{s.bestAsk ? fmtPrice(s.bestAsk) : "—"}</span>
+      <Row
+        label="Book bid / mid / ask"
+        title={`${paper ? "The exchange's best bid and ask; in paper mode, the reference's" : "The exchange's best bid and ask"}, and the BBO mid between them`}
+      >
+        <span className="text-buy">{s.bestBid ? fmtPrice(s.bestBid) : "—"}</span> / <span className="text-muted">{bboMid(s.bestBid, s.bestAsk)}</span> /{" "}
+        <span className="text-sell">{s.bestAsk ? fmtPrice(s.bestAsk) : "—"}</span>
       </Row>
       <Row label="Bid from mid" title="The book's best bid against the reference mid">
         <FromMid price={s.bestBid} mid={ref?.mid} />
@@ -1196,6 +1200,16 @@ function PricesCard({ s, paper }: { s: QuoterStatus; paper: boolean }) {
       </Row>
     </Card>
   );
+}
+
+// The BBO mid, to one decimal past the book's prices, so a half tick shows: 448.976 between
+// 448.601 and 449.351.
+function bboMid(bid: string | null | undefined, ask: string | null | undefined) {
+  const b = Number(bid);
+  const a = Number(ask);
+  if (!(b > 0) || !(a > 0)) return "—";
+  const decimals = Math.max(...[bid!, ask!].map((p) => (p.includes(".") ? p.length - p.indexOf(".") - 1 : 0)));
+  return fmtPrice(((a + b) / 2).toFixed(decimals + 1).replace(/\.?0+$/, ""));
 }
 
 // How far a price sits from the mid, negative below it and positive above, both ways.
