@@ -132,3 +132,55 @@ func TestFillsPayFeesAndAreListed(t *testing.T) {
 		t.Fatalf("depth %+v", depth)
 	}
 }
+
+// The stuck bid for watching the DeFi arb: parked over the reference at the first tick, shown as
+// the best bid, sold into first, and gone once sold out.
+func TestStuckBid(t *testing.T) {
+	ctx := context.Background()
+	x := New("USDC", map[string]decimal.Decimal{"USDC": d("1000"), "BTC": d("1")})
+	x.Latency = 0
+	x.StuckBidBps, x.StuckBidUSD = 100, d("101")
+	var mu sync.Mutex
+	var ebbo tm.Message
+	x.OnDropCopy = func(tm.Message) {}
+	x.OnMarket = func(m tm.Message) {
+		mu.Lock()
+		if m.Channel == "EBBO" {
+			ebbo = m
+		}
+		mu.Unlock()
+	}
+	l := x.Listings()[0]
+	m := quoter.Market{Symbol: l.Symbol, InstrumentID: l.InstrumentID, BaseAssetID: l.BaseAssetID, QuoteAssetID: l.QuoteAssetID}
+	tick := func(mid string) {
+		x.OnTick(l.Symbol, reference.Tick{Mid: d(mid), Bid: d(mid).Sub(d("0.5")), Ask: d(mid).Add(d("0.5")), BidSize: d("3"), AskSize: d("3")})
+	}
+	tick("100")
+	tick("99") // it doesn't follow the reference down
+	mu.Lock()
+	if !strings.Contains(string(ebbo.Data), `"price":"101"`) || !strings.Contains(string(ebbo.Data), `"qty":"1"`) {
+		t.Fatalf("EBBO %s", ebbo.Data)
+	}
+	mu.Unlock()
+	book := quoter.NewBook("cq", l.InstrumentID)
+	if _, err := x.Transport(m).Create(ctx, book.BeginTake(quoter.Sell, d("101"), d("0.4"), quoter.ArbTake)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	tick("99")
+	mu.Lock()
+	if !strings.Contains(string(ebbo.Data), `"qty":"0.6"`) {
+		t.Fatalf("after selling 0.4: %s", ebbo.Data)
+	}
+	mu.Unlock()
+	if _, err := x.Transport(m).Create(ctx, book.BeginTake(quoter.Sell, d("101"), d("0.6"), quoter.ArbTake)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	tick("99")
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(string(ebbo.Data), `"price":"98.5"`) {
+		t.Fatalf("sold out, the reference's bid should be back: %s", ebbo.Data)
+	}
+}

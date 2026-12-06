@@ -181,12 +181,14 @@ Sometimes someone's CeFi bid sits well over what the asset costs on DeFi, often 
 1. **A free pre-check.** The CeFi best bid sits over the reference by at least `ARB_MIN_EDGE_BPS` (30) plus the CeFi taker fee plus the DeFi fee, as this book's last DeFi quote charged (nothing until one has). The fees are added to the edge, so the edge is what's kept.
 2. **The bid lingers.** It has stayed at one price over that threshold for `ARB_LINGER_SECS` (10). A bid that flickers would be gone before the DeFi quote comes back.
 3. **Not too often.** `TOPUP_CHECK_SECS` since this book's last DeFi quote (a top-up's or the arb's), and room in `DEFI_QUOTES_PER_MIN`.
-4. **One quote,** for the least of the bid's size (our own orders there aside), `ARB_MAX_USD` (100) of the base asset, the base free on CeFi and the USDC free to buy back with.
+4. **One quote,** for the least of the bid's size (our own orders there aside), `ARB_MAX_USD` (100) of the base asset, the base free on CeFi and the USDC free to buy back with. It spends that much at the reference plus the DeFi fee and 10 bps more, so it buys back at least what the IOC sells: the book ends a hair long rather than a size step short.
 5. **Sell first.** If the DeFi price clears the bid by `ARB_MIN_EDGE_BPS` after both fees, an IOC sells into the bid. CeFi is the leg that can vanish; a DeFi quote holds for a minute.
 6. **Buy back what sold.** If the IOC sold nearly all of it (95%), the quote is executed as it is. Otherwise a fresh quote is asked for what it did sell. If the bid was gone, nothing more happens and the quote is never executed. If the fresh quote has no edge, the book is left short and says so in its events; a top-up or the ladder can buy it back.
-7. **Settle and allocate,** as a top-up does. The journal shows the CeFi leg as kind `arb sell`, measured against fair value like any take, and the DeFi leg as `arb buy`, measured against the bid it sold at and kept out of the averages.
+7. **Settle and allocate,** as a top-up does. Until the buy-back is in, profit takes wait, so they don't buy back the short the arb is about to close. The journal shows the CeFi leg as kind `arb sell`, measured against fair value like any take, and the DeFi leg as `arb buy`, measured against the bid it sold at and kept out of the averages.
 
 The reference guard still applies: a bid past `REF_GUARD_BPS` stops the book, and the arb with it, since a bid that far over the reference more likely means the reference is wrong. The Quoter screen shows each book's arb (the bid over the reference against the threshold, how long it has stood, what it would sell) and its last check; its buy-backs are listed with the top-ups under **DeFi buys**.
+
+To watch one in paper mode, `PAPER_STUCK_BID_BPS=80` parks a bid 80 bps over the reference on every paper book, worth `PAPER_STUCK_BID_USD` (200). It is placed at the book's first tick and never moves, like a real stuck order, until it has all been sold into. Set `ARB_LINGER_SECS` low to see it sooner.
 
 ### Trades and edge retention
 

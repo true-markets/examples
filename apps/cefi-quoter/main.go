@@ -236,6 +236,7 @@ func run() error {
 func paperVenue(cfg Config, log *slog.Logger) (*venue, *paper.Exchange) {
 	x := paper.New("USDC", cfg.PaperBalances)
 	x.MakerFeeBps, x.TakerFeeBps = cfg.PaperMakerFeeBps, cfg.PaperTakerFeeBps
+	x.StuckBidBps, x.StuckBidUSD = cfg.PaperStuckBidBps, cfg.PaperStuckBidUSD
 	var parts []string
 	for asset, amt := range cfg.PaperBalances {
 		parts = append(parts, amt.String()+" "+asset)

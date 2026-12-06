@@ -49,6 +49,10 @@ type Config struct {
 	PaperTakerFeeBps decimal.Decimal
 	// PaperDefiGapBps is where paper DeFi prices sit against the reference: -150 is 1.5% cheaper.
 	PaperDefiGapBps float64
+	// PaperStuckBidBps parks a stuck bid this far over the reference on every paper book, worth
+	// PaperStuckBidUSD, for watching the DeFi arb. 0 is off.
+	PaperStuckBidBps float64
+	PaperStuckBidUSD decimal.Decimal
 }
 
 type FIXConfig struct {
@@ -115,6 +119,8 @@ func loadConfig() (Config, error) {
 		OrderRatePerMin:  getInt("ORDER_RATE_LIMIT_PER_MIN", 1800),
 		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 4),
 		PaperDefiGapBps:  getFloat("PAPER_DEFI_GAP_BPS", 0),
+		PaperStuckBidBps: getFloat("PAPER_STUCK_BID_BPS", 0),
+		PaperStuckBidUSD: getDec("PAPER_STUCK_BID_USD", "200"),
 		AdminAddr:        get("ADMIN_ADDR", "127.0.0.1:4860"),
 		AdminToken:       get("ADMIN_TOKEN", ""),
 		LogLevel:         get("LOG_LEVEL", "info"),

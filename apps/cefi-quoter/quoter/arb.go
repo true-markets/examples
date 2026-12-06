@@ -49,6 +49,9 @@ const (
 	arbIOCWait = 15 * time.Second // give up waiting on the IOC's last drop copy after this
 	// arbFullFill is how much of the quote the IOC must sell for the quote to be bought as it is.
 	arbFullFill = 0.95
+	// arbSpendBufferBps is how much more than the DeFi fee the quote spends over the size at the
+	// reference, so it buys at least what the IOC sells and the IOC isn't cut a size step short.
+	arbSpendBufferBps = 10
 )
 
 // arbState is one book's arb, guarded by the engine's lock.
@@ -121,7 +124,7 @@ type arbInput struct {
 type arbPlan struct {
 	Bid   decimal.Decimal
 	Qty   decimal.Decimal // base to sell on CeFi and buy back on DeFi
-	Spend decimal.Decimal // the DeFi quote: qty at the reference price
+	Spend decimal.Decimal // the DeFi quote: qty at the reference price, plus the fee and a buffer
 }
 
 // arbThreshold is how far over the reference the CeFi bid must sit: the edge plus both fees.
@@ -149,12 +152,12 @@ func planArb(in arbInput) (plan *arbPlan, bidOverRef *float64, blocker string) {
 		return nil, bidOverRef, "max arb size is 0"
 	}
 	bid := *in.BestBid
-	qty := decimal.Min(in.BidQty, p.ArbMaxUsd.Div(bid), in.FreeBase)
-	if in.RefMid.IsPositive() {
-		qty = decimal.Min(qty, in.FreeQuote.Div(in.RefMid))
-	}
+	// The quote spends a little over qty at the reference, for the DeFi fee and a buffer, so what
+	// it buys covers what the IOC sells.
+	perUnit := in.RefMid.Mul(decimal.NewFromFloat(1 + (in.DefiFeeBps+arbSpendBufferBps)/10_000))
+	qty := decimal.Min(in.BidQty, p.ArbMaxUsd.Div(bid), in.FreeBase, in.FreeQuote.Div(perUnit))
 	qty = formatSize(bid, qty, IncrementsFor(bid))
-	spend := qty.Mul(in.RefMid).Round(2)
+	spend := qty.Mul(perUnit).Round(2)
 	switch {
 	case !in.FreeBase.IsPositive():
 		return nil, bidOverRef, "no base free on CeFi to sell"
@@ -340,7 +343,8 @@ func (e *Engine) checkArb(ctx context.Context) {
 	check.Qty, check.DefiPrice = q.Receive, q.Price()
 	edge, reason := judgeArbQuote(q, check.Bid, in.Params, in.TakerFeeBps)
 	check.EdgeBps = edge
-	qty := formatSize(check.Bid, decimal.Min(q.Receive, in.BidQty, in.FreeBase), IncrementsFor(check.Bid))
+	// No more than planned (the max arb size), nor than the quote buys back.
+	qty := formatSize(check.Bid, decimal.Min(q.Receive, plan.Qty, in.BidQty, in.FreeBase), IncrementsFor(check.Bid))
 	if reason == "" && !qty.IsPositive() {
 		reason = "nothing left to sell into at the bid"
 	}
@@ -403,6 +407,14 @@ func (e *Engine) ensureListingLocked(ctx context.Context) {
 	} else {
 		st.listing, st.listingErr = &l, ""
 	}
+}
+
+// arbHalfwayLocked reports an arb part way through: its CeFi leg has moved the position and its
+// DeFi leg hasn't yet put it back. Takes wait, or the profit taker would close a short that the
+// buy-back is about to close.
+func (e *Engine) arbHalfwayLocked() bool {
+	cur := e.topUp.current
+	return e.arb.run != nil || (cur != nil && cur.Kind == ArbBuyKind && cur.Stage == StageBuying)
 }
 
 // arbFillLocked counts a fill of the arb's IOC toward what it has to buy back.

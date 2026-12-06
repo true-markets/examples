@@ -25,10 +25,11 @@ func TestPlanArb(t *testing.T) {
 	if plan != nil || over == nil || *over != 50 || !strings.Contains(why, "needs 60") {
 		t.Fatalf("plan %+v, over %v, why %q", plan, over, why)
 	}
-	// A cheaper DeFi fee brings it to 45: it plans, sized by the max arb size ($300 at 100.5).
+	// A cheaper DeFi fee brings it to 45: it plans, sized by the max arb size ($300 at 100.5),
+	// and the quote spends 15 bps over it at the reference for the fee and the buffer.
 	in.DefiFeeBps = 5
 	plan, _, why = planArb(in)
-	if plan == nil || why != "" || !plan.Qty.Equal(d("2.985")) || !plan.Spend.Equal(d("298.5")) {
+	if plan == nil || why != "" || !plan.Qty.Equal(d("2.985")) || !plan.Spend.Equal(d("298.95")) {
 		t.Fatalf("plan %+v, why %q", plan, why)
 	}
 	// Then by the base free on CeFi, the bid's size, and the USDC free to buy back with.
@@ -39,7 +40,7 @@ func TestPlanArb(t *testing.T) {
 	}{
 		{"free base", func(x *arbInput) { x.FreeBase = d("1") }, "1"},
 		{"bid size", func(x *arbInput) { x.BidQty = d("0.5") }, "0.5"},
-		{"free usdc", func(x *arbInput) { x.FreeQuote = d("150") }, "1.5"},
+		{"free usdc", func(x *arbInput) { x.FreeQuote = d("150.3") }, "1.5"},
 	} {
 		x := in
 		c.mod(&x)
@@ -114,8 +115,9 @@ func TestArbSellsOnCefiAndBuysBackOnDefi(t *testing.T) {
 	if h.Kind != ArbBuyKind || h.Stage != StageDone || h.Allocated == nil || h.EdgeBps != 200 || !h.CefiAsk.Equal(d("51000")) {
 		t.Fatalf("buy-back %+v", h)
 	}
-	// $300 at 51000 is 0.0058 BTC on the size increment: sold on CeFi and bought back on DeFi, so the position is flat.
-	if !s.Position.Qty.IsZero() || s.Stats.Arbs != 1 || s.Stats.ArbQuotes != 1 || s.Stats.Takes != 1 {
+	// $300 at 51000 is 0.0058 BTC on the size increment: sold on CeFi and bought back on DeFi with
+	// 10 bps to spare, so the position is a hair long rather than short a size step.
+	if !s.Position.Qty.Equal(d("0.0000058")) || s.Stats.Arbs != 1 || s.Stats.ArbQuotes != 1 || s.Stats.Takes != 1 {
 		t.Fatalf("position %s, stats %+v", s.Position.Qty, s.Stats)
 	}
 	if s.Arb.Last == nil || !s.Arb.Last.Sold.Equal(d("0.0058")) || !strings.Contains(s.Arb.Last.Decision, "buying") {

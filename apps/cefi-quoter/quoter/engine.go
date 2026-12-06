@@ -1107,6 +1107,8 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 	hold := ""
 	if halt, _ := e.haltReasonLocked(); halt != "" {
 		hold = "not quoting"
+	} else if e.arbHalfwayLocked() {
+		hold = "DeFi arb part way"
 	} else if left := time.Duration(set.TakeCoolDownMs)*time.Millisecond - time.Since(e.lastTake); left > 0 {
 		hold = "cool-down"
 	} else {
