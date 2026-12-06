@@ -147,7 +147,7 @@ type stuckBid struct {
 }
 
 // bookLocked is the book a take fills against and the EBBO shows: the reference's, with the stuck
-// bid on top while any of it is left. The stuck bid is placed at the book's first tick.
+// bid on top while a dollar or more of it is left. The stuck bid is placed at the book's first tick.
 func (x *Exchange) bookLocked(symbol string, t reference.Tick) reference.Tick {
 	if x.StuckBidBps <= 0 || !x.StuckBidUSD.IsPositive() || !t.Mid.IsPositive() {
 		return t
@@ -159,7 +159,8 @@ func (x *Exchange) bookLocked(symbol string, t reference.Tick) reference.Tick {
 		s = &stuckBid{price: px, qty: x.StuckBidUSD.Div(px).Round(8)}
 		x.stuck[symbol] = s
 	}
-	if s.qty.IsPositive() && s.price.GreaterThan(t.Bid) {
+	// Under a dollar left is dust nothing would sell into: the bid is gone.
+	if s.qty.Mul(s.price).GreaterThanOrEqual(decimal.NewFromInt(1)) && s.price.GreaterThan(t.Bid) {
 		t.Bid, t.BidSize = s.price, s.qty
 	}
 	return t

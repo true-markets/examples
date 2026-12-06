@@ -1,4 +1,4 @@
-import type { QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterTakeSide, QuoterTopUpSummary } from "../../shared/api.ts";
+import type { QuoterArbView, QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterTakeSide, QuoterTopUpSummary } from "../../shared/api.ts";
 
 // What each book is quoting against the exchange, one row per book: the exchange's best bid and
 // ask (EBBO), the book's own best bid and ask and how many quotes it rests each side, the skew on
@@ -48,6 +48,7 @@ export interface QuotingRow {
   // SELL hits the best bid; BUY lifts the best ask.
   take: { sell: TakeGauge; buy: TakeGauge } | null;
   topUp: TopUpGauge | null;
+  arb: ArbGauge | null;
   // An older quoter sends none of this.
   known: boolean;
 }
@@ -114,6 +115,7 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
     skewLean: skewMaxBps > 0 ? Math.max(-1, Math.min(1, skewBps / skewMaxBps)) : null,
     take: b.taking ? { sell: gauge(b.taking.sell), buy: gauge(b.taking.buy) } : null,
     topUp: b.topUp ? topUpGauge(b.topUp) : null,
+    arb: b.arb ? arbGauge(b.arb) : null,
     known: b.quotes !== undefined,
   };
 }
@@ -162,6 +164,56 @@ export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge 
     text = t.blocker || "checking";
   }
   return { state: "checking", short, trigger, text, title, rank: 1 + (short - trigger) };
+}
+
+// A book's DeFi arb for the quoting table: a bar of how far the CeFi bid sits over the reference
+// against the threshold (the arb edge and both fees), and one short line of what it's doing.
+//   off       the arb is off for the book
+//   below     no bid over the threshold
+//   lingering over it, waiting for the bid to stand the linger
+//   checking  stood long enough: asking DeFi on its interval
+//   held      over it, but something else holds it back (the text says what)
+//   active    selling on CeFi or buying back on DeFi
+export interface ArbGauge {
+  state: "off" | "below" | "lingering" | "checking" | "held" | "active";
+  closeness: number; // 0..1 of the threshold
+  text: string;
+  title: string;
+  // For sorting: an arb under way first, then the nearest to firing, off last.
+  rank: number | undefined;
+}
+
+export function arbGauge(a: QuoterArbView, now = Date.now()): ArbGauge {
+  const over = a.bidOverRefBps;
+  const thr = a.thresholdBps;
+  const closeness = over === null ? 0 : thr > 0 ? Math.max(0, Math.min(1, over / thr)) : over > 0 ? 1 : 0;
+  const overText = `${over === null ? "—" : `${over < 0 ? "−" : ""}${Math.abs(Math.round(over))}`} / ${Math.round(thr)} bps`;
+  const fee = a.defiFeeBps === null ? "the DeFi fee (not known until a quote shows it)" : `a ${a.defiFeeBps.toFixed(1)} bps DeFi fee`;
+  const lines = [
+    over === null ? "No CeFi bid" : `CeFi bid ${over.toFixed(1)} bps over the reference; needs ${thr.toFixed(0)}, with the ${a.takerFeeBps} bps taker fee and ${fee}`,
+  ];
+  if (a.stoodSecs !== null) lines.push(`Stood ${Math.floor(a.stoodSecs)}s of ${a.lingerSecs}s`);
+  if (Number(a.qty) > 0) lines.push(`Would sell ${trimQty(Number(a.qty))} for a ${Number(a.spend).toFixed(2)} DeFi quote`);
+  if (a.blocker) lines.push(a.blocker);
+  if (a.last) {
+    const ago = Math.max(0, Math.round((now - Date.parse(a.last.time)) / 1000));
+    lines.push(`Last quote ${ago}s ago: ${a.last.decision}`);
+  }
+  const title = lines.join("\n");
+  if (!a.enabled) return { state: "off", closeness, text: "off", title: "DeFi arb is off for this book", rank: undefined };
+  if (a.stage) return { state: "active", closeness, text: "selling…", title, rank: 3 };
+  if (a.current && stageVerb[a.current.stage]) {
+    const qty = Number(a.current.qty);
+    return { state: "active", closeness, text: `${stageVerb[a.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 3 };
+  }
+  if (over === null || over < thr) return { state: "below", closeness, text: over === null ? "no bid" : overText, title, rank: closeness };
+  const next = a.nextCheckAt ? Math.ceil((Date.parse(a.nextCheckAt) - now) / 1000) : null;
+  if (a.blocker.startsWith("bid has stood")) {
+    return { state: "lingering", closeness, text: `${overText} · ${Math.floor(a.stoodSecs ?? 0)}/${a.lingerSecs}s`, title, rank: 1 + (a.stoodSecs ?? 0) / Math.max(1, a.lingerSecs) };
+  }
+  if (next !== null && next > 0) return { state: "checking", closeness, text: `${overText} · ${next}s`, title, rank: 2 };
+  if (a.blocker) return { state: "held", closeness, text: a.blocker, title, rank: 1 };
+  return { state: "checking", closeness, text: "quoting…", title, rank: 2.5 };
 }
 
 const trimQty = (q: number) => (q >= 100 ? q.toFixed(0) : q >= 1 ? q.toFixed(2) : String(Number(q.toPrecision(2))));

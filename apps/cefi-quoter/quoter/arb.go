@@ -105,7 +105,9 @@ type ArbView struct {
 	Blocker     string     `json:"blocker"`
 	NextCheckAt *time.Time `json:"nextCheckAt,omitempty"`
 	Stage       string     `json:"stage,omitempty"` // selling on CeFi, while the IOC is out
-	Last        *ArbCheck  `json:"last,omitempty"`
+	// Current is the arb's buy-back on DeFi, once the CeFi leg has sold.
+	Current *TopUp    `json:"current,omitempty"`
+	Last    *ArbCheck `json:"last,omitempty"`
 }
 
 // --- the decision ----------------------------------------------------------------------------------
@@ -533,6 +535,10 @@ func (e *Engine) arbViewLocked() *ArbView {
 	}
 	if st.run != nil {
 		v.Stage = StageSelling
+	}
+	if cur := e.topUp.current; cur != nil && cur.Kind == ArbBuyKind {
+		c := *cur
+		v.Current = &c
 	}
 	plan, bidOverRef, blocker := planArb(in)
 	v.BidOverRefBps = bidOverRef

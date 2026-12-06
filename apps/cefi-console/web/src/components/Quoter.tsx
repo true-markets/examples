@@ -994,21 +994,12 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
           { key: "activity", label: "Activity", node: <ActivityCard s={s} /> },
         ]}
       />
-      {s.topUp && (
+      {(s.topUp || s.arb) && (
         <CardPair
-          id="topup"
+          id="defi"
           cards={[
-            { key: "topup", label: "DeFi top-up", node: <TopUpCard s={s} v={s.topUp} /> },
-            { key: "topups", label: "DeFi buys", node: <TopUpHistoryCard s={s} v={s.topUp} /> },
-          ]}
-        />
-      )}
-      {s.arb && (
-        <CardPair
-          id="arb"
-          cards={[
-            { key: "arb", label: "DeFi arb", node: <ArbCard s={s} v={s.arb} /> },
-            { key: "arb-last", label: "Last arb check", node: <ArbLastCard s={s} v={s.arb} /> },
+            ...(s.topUp ? [{ key: "topup", label: "DeFi top-up", node: <TopUpCard s={s} v={s.topUp} /> }] : []),
+            ...(s.arb ? [{ key: "arb", label: "DeFi arb", node: <ArbCard s={s} v={s.arb} /> }] : []),
           ]}
         />
       )}
@@ -2498,8 +2489,13 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const minEdge = Number(s.params.topUpMinEdgeBps ?? 0);
   const refCheck = Number(s.params.topUpRefCheckBps ?? 0);
   const digits = priceDigits(s);
+  const current = v.current?.kind ? undefined : v.current; // an arb's buy-back shows on the arb's card
   return (
-    <Card title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>} plain>
+    <Card
+      title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>}
+      plain
+      action={<Counts done={s.stats.topUps} asked={s.stats.topUpQuotes} what="Top-ups" />}
+    >
       {!v.available ? (
         <div className="text-faint">needs an API key (or paper mode): top-ups go through the gateway</div>
       ) : (
@@ -2556,45 +2552,15 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
               )}
             </Row>
           </dl>
-          {v.current ? (
+          {current ? (
             <div className="mt-0.5">
-              <TopUpLine t={v.current} base={base} digits={digits} compact />
+              <TopUpLine t={current} base={base} digits={digits} compact />
             </div>
           ) : (
             <div className={cx("mt-0.5 truncate text-[11px]", ready ? "text-buy" : "text-faint")} title={v.last?.decision}>
               {ready ? "asking for a DeFi quote" : v.blocker}
             </div>
           )}
-        </div>
-      )}
-    </Card>
-  );
-}
-
-function TopUpHistoryCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
-  const st = s.stats;
-  const digits = priceDigits(s);
-  return (
-    <Card
-      title={<span title="What this book bought on DeFi: top-ups, and the arb's buy-backs">DeFi buys</span>}
-      plain
-      action={
-        <span
-          className="num text-[10px] normal-case tracking-normal text-faint"
-          title="Top-ups bought out of the DeFi quotes they asked for, then arbs that bought back out of theirs"
-        >
-          {st.topUps ?? 0}/{st.topUpQuotes ?? 0} top-up · {st.arbs ?? 0}/{st.arbQuotes ?? 0} arb
-        </span>
-      }
-    >
-      {v.history.length === 0 && !v.current ? (
-        <div className="text-faint">none yet</div>
-      ) : (
-        <div className="space-y-1.5">
-          {v.current && <TopUpLine t={v.current} base={s.market.baseSymbol} digits={digits} />}
-          {v.history.map((t) => (
-            <TopUpLine key={t.orderId + t.startedAt} t={t} base={s.market.baseSymbol} digits={digits} />
-          ))}
         </div>
       )}
     </Card>
@@ -2611,10 +2577,13 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
   const fill = over === null || v.thresholdBps <= 0 ? 0 : Math.max(0, Math.min(1, over / v.thresholdBps));
   const minEdge = Number(s.params.arbMinEdgeBps ?? 0);
   const need = `${minEdge} bps edge + ${v.takerFeeBps} bps CeFi taker fee + ${v.defiFeeBps === null ? "the DeFi fee (not known until a quote shows it)" : `${v.defiFeeBps.toFixed(1)} bps DeFi fee`}`;
+  const digits = priceDigits(s);
+  const l = v.last;
   return (
     <Card
       title={<span title="Sells into a CeFi bid that sits over the DeFi price, from what this book holds on CeFi, and buys the same amount back on DeFi">DeFi arb</span>}
       plain
+      action={<Counts done={s.stats.arbs} asked={s.stats.arbQuotes} what="Arbs" />}
     >
       {!v.available ? (
         <div className="text-faint">needs an API key (or paper mode): the buy-back goes through the gateway</div>
@@ -2623,7 +2592,7 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
           <div className="flex items-baseline gap-2 whitespace-nowrap">
             <span className="text-muted">Bid over ref</span>
             <span className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")} title={v.enabled ? undefined : "off: turn on DeFi arb in the parameters"}>
-              {v.bid ? `bid ${fmtPrice(Number(v.bid), priceDigits(s))}` : "no bid"}
+              {v.bid ? `bid ${fmtPrice(Number(v.bid), digits)}` : "no bid"}
             </span>
             <span className="ml-auto" title={`Needs ${v.thresholdBps.toFixed(0)} bps: ${need}`}>
               {bps(over)} <span className="text-faint">/ {v.thresholdBps.toFixed(0)} bps</span>
@@ -2645,48 +2614,49 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
                 <span className="text-faint">—</span>
               )}
             </Row>
-            <Row label="DeFi fee" title="What this book's last DeFi quote charged, in bps of its spend: part of the threshold">
-              {v.defiFeeBps === null ? <span className="text-faint">not known yet</span> : `${v.defiFeeBps.toFixed(1)} bps`}
+            <Row
+              label="Last quote"
+              title={
+                l
+                  ? `${ago(Date.parse(l.time))}, at ${new Date(l.time).toLocaleTimeString()}: the DeFi price all in against the CeFi bid ${fmtPrice(Number(l.bid), digits)}, and the edge after both fees. ${l.decision}`
+                  : "No DeFi quote asked for yet"
+              }
+            >
+              {l ? (
+                <>
+                  {Number(l.defiPrice) > 0 ? fmtPrice(Number(l.defiPrice), digits) : <span className="text-faint">failed</span>}{" "}
+                  {l.edgeBps !== null && (
+                    <>
+                      {bps(l.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
             </Row>
           </dl>
-          <div className={cx("mt-0.5 truncate text-[11px]", v.stage ? "text-accent" : ready ? "text-buy" : "text-faint")} title={v.last?.decision}>
-            {v.stage ?? (ready ? "asking for a DeFi quote" : v.blocker)}
-          </div>
+          {v.current ? (
+            <div className="mt-0.5">
+              <TopUpLine t={v.current} base={base} digits={digits} compact />
+            </div>
+          ) : (
+            <div className={cx("mt-0.5 truncate text-[11px]", v.stage ? "text-accent" : ready ? "text-buy" : "text-faint")} title={l?.decision}>
+              {v.stage ?? (ready ? "asking for a DeFi quote" : v.blocker)}
+            </div>
+          )}
         </div>
       )}
     </Card>
   );
 }
 
-// The arb's last DeFi quote and what came of it.
-function ArbLastCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
-  const l = v.last;
-  const digits = priceDigits(s);
-  const minEdge = Number(s.params.arbMinEdgeBps ?? 0);
+// A DeFi card's count in its header: bought out of quoted.
+function Counts({ done, asked, what }: { done?: number; asked?: number; what: string }) {
   return (
-    <Card title="Last arb check" plain action={l && <span className="num text-[10px] normal-case tracking-normal text-faint">{ago(Date.parse(l.time))}</span>}>
-      {!l ? (
-        <div className="text-faint">no DeFi quote asked for yet</div>
-      ) : (
-        <div className="num text-xs">
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
-            <Row label="CeFi bid">{Number(l.bid) > 0 ? fmtPrice(Number(l.bid), digits) : <span className="text-faint">gone</span>}</Row>
-            <Row label="DeFi price" title="All in, the DeFi fee included">
-              {Number(l.defiPrice) > 0 ? fmtPrice(Number(l.defiPrice), digits) : <span className="text-faint">failed</span>}
-            </Row>
-            <Row label="Edge" title="What selling at the bid and buying back at the DeFi price keeps, after both fees">
-              {l.edgeBps === null ? "—" : bps(l.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
-            </Row>
-            <Row label="Sold">
-              {Number(l.sold) > 0 ? `${fmtQty(l.sold, 6)} ${s.market.baseSymbol}` : <span className="text-faint">—</span>}
-            </Row>
-          </dl>
-          <div className="mt-0.5 line-clamp-2 text-[11px] text-muted" title={l.decision}>
-            {l.decision}
-          </div>
-        </div>
-      )}
-    </Card>
+    <span className="num text-[10px] normal-case tracking-normal text-faint" title={`${what}: ${done ?? 0} bought out of ${asked ?? 0} DeFi quotes asked for`}>
+      {done ?? 0}/{asked ?? 0}
+    </span>
   );
 }
 

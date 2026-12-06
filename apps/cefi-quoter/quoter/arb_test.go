@@ -123,6 +123,10 @@ func TestArbSellsOnCefiAndBuysBackOnDefi(t *testing.T) {
 	if s.Arb.Last == nil || !s.Arb.Last.Sold.Equal(d("0.0058")) || !strings.Contains(s.Arb.Last.Decision, "buying") {
 		t.Fatalf("last check %+v", s.Arb.Last)
 	}
+	// The desk's quoting table gets the arb too.
+	if a := e.Summary().Arb; a == nil || !a.Enabled || a.Current != nil {
+		t.Fatalf("summary arb %+v", a)
+	}
 	kinds := map[string]bool{}
 	for _, tr := range desk.Trades(0).Trades {
 		kinds[tr.Kind] = true

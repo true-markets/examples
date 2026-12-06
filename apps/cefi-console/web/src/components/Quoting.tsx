@@ -30,6 +30,9 @@ const TAKE_TITLE =
 const TOPUP_TITLE =
   "DeFi top-up: the bar is how far short the book is, as a share of its max position change, with the trigger marked. Past the trigger it asks DeFi on its interval " +
   "and shows the last quote's edge under the CeFi ask against what a buy needs, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
+const ARB_TITLE =
+  "DeFi arb: the bar is how far the CeFi best bid sits over the reference, against the threshold (the arb edge plus the CeFi taker fee and the DeFi fee). Over it, the bid " +
+  "has to stand the linger, then a DeFi quote is asked for on the check interval. Grey is below the threshold, amber waiting, green selling or buying back. Sorts by how close to firing";
 
 export function QuotingView({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symbol: string) => void }) {
   const phone = usePhone();
@@ -199,6 +202,14 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           meta: { label: "DeFi top-up", title: TOPUP_TITLE } satisfies ColMeta,
           cell: (c) => <TopUp r={c.row.original} />,
         }),
+        col.accessor((r) => r.arb?.rank, {
+          id: "arb",
+          header: "Arb",
+          size: 170,
+          sortUndefined: "last",
+          meta: { label: "DeFi arb", title: ARB_TITLE } satisfies ColMeta,
+          cell: (c) => <Arb r={c.row.original} />,
+        }),
       ] as ColumnDef<QuotingRow, unknown>[],
     [onOpen],
   );
@@ -284,6 +295,16 @@ function BookCard({ r, onOpen }: { r: QuotingRow; onOpen: (symbol: string) => vo
             </span>
             <span className="col-span-2 flex min-w-0">
               <TopUp r={r} />
+            </span>
+          </>
+        )}
+        {r.arb && (
+          <>
+            <span className="text-faint" title={ARB_TITLE}>
+              arb
+            </span>
+            <span className="col-span-2 flex min-w-0">
+              <Arb r={r} />
             </span>
           </>
         )}
@@ -403,6 +424,21 @@ function TopUp({ r }: { r: QuotingRow }) {
       <span className="relative h-2 w-14 shrink-0 overflow-hidden rounded-full bg-raised">
         <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.short * 100}%` }} />
         <span className="absolute -inset-y-px w-px bg-muted" style={{ left: `${g.trigger * 100}%` }} />
+      </span>
+      <span className={cx("num min-w-0 truncate text-[11px]", g.state === "active" ? "text-buy" : g.state === "below" ? "text-faint" : "text-ink")}>{g.text}</span>
+    </span>
+  );
+}
+
+function Arb({ r }: { r: QuotingRow }) {
+  const g = r.arb;
+  if (!g) return <Dash />;
+  if (g.state === "off") return <span className="text-[11px] text-faint" title={g.title}>off</span>;
+  const fill = g.state === "active" ? "bg-buy" : g.state === "below" ? "bg-faint" : "bg-accent";
+  return (
+    <span className="flex w-full min-w-0 items-center gap-1.5" title={g.title}>
+      <span className="relative h-2 w-14 shrink-0 overflow-hidden rounded-full bg-raised">
+        <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.closeness * 100}%` }} />
       </span>
       <span className={cx("num min-w-0 truncate text-[11px]", g.state === "active" ? "text-buy" : g.state === "below" ? "text-faint" : "text-ink")}>{g.text}</span>
     </span>

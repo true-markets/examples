@@ -485,6 +485,7 @@ export interface QuoterArbView {
   blocker: string; // why no quote goes out now; empty means one would
   nextCheckAt?: string;
   stage?: "selling on CeFi";
+  current?: QuoterTopUp; // the buy-back on DeFi, once the CeFi leg has sold
   last?: QuoterArbCheck;
 }
 
@@ -706,6 +707,7 @@ export interface QuoterBookSummary {
   taking?: QuoterTakeView | null;
   // The book's DeFi top-up in brief; absent without a DeFi venue, or from an older quoter.
   topUp?: QuoterTopUpSummary;
+  arb?: QuoterArbView;
 }
 
 // A book's DeFi top-up for the desk's quoting table: how short against the trigger (both % of the

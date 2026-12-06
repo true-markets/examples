@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterBookSummary, QuoterOrder, QuoterTakeSide } from "../../shared/api.ts";
-import { gauge, quotingRow, topUpGauge } from "./quoting.ts";
+import { arbGauge, gauge, quotingRow, topUpGauge } from "./quoting.ts";
 
 const quote = (side: "BUY" | "SELL", level: number, price: string): QuoterOrder => ({
   externalId: `${side}-${level}`,
@@ -113,5 +113,46 @@ describe("topUpGauge", () => {
     );
     expect(g).toMatchObject({ state: "active", text: "buying 0.62…" });
     expect(g.rank).toBeGreaterThan(topUpGauge(base, now).rank!);
+  });
+});
+
+describe("arbGauge", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  const base = {
+    enabled: true, available: true, thresholdBps: 35, takerFeeBps: 0, defiFeeBps: 5, bidOverRefBps: 20, bid: "101",
+    stoodSecs: null, lingerSecs: 10, qty: "0", spend: "0", blocker: "CeFi bid is 20 bps over the reference; needs 35",
+  };
+
+  it("is off when the book's arb is", () => {
+    expect(arbGauge({ ...base, enabled: false }, now)).toMatchObject({ state: "off", text: "off", rank: undefined });
+  });
+
+  it("shows the bid over the reference against the threshold while under it", () => {
+    const g = arbGauge(base, now);
+    expect(g.state).toBe("below");
+    expect(g.text).toBe("20 / 35 bps");
+    expect(g.closeness).toBeCloseTo(20 / 35);
+    expect(arbGauge({ ...base, bidOverRefBps: null, bid: null }, now).text).toBe("no bid");
+  });
+
+  it("counts the linger once over, then the next check", () => {
+    const over = { ...base, bidOverRefBps: 80, qty: "0.0022", spend: "96.28" };
+    const l = arbGauge({ ...over, stoodSecs: 3.4, blocker: "bid has stood 3s of 10s" }, now);
+    expect(l).toMatchObject({ state: "lingering", text: "80 / 35 bps · 3/10s", closeness: 1 });
+    const c = arbGauge({ ...over, stoodSecs: 12, blocker: "next DeFi check in 4s", nextCheckAt: "2026-12-05T12:00:04Z" }, now);
+    expect(c).toMatchObject({ state: "checking", text: "80 / 35 bps · 4s" });
+    expect(c.rank!).toBeGreaterThan(l.rank!);
+    expect(arbGauge({ ...over, blocker: "no base free on CeFi" }, now)).toMatchObject({ state: "held", text: "no base free on CeFi" });
+  });
+
+  it("names an arb under way and ranks it first", () => {
+    const sell = arbGauge({ ...base, stage: "selling on CeFi" }, now);
+    expect(sell).toMatchObject({ state: "active", text: "selling…" });
+    const buy = arbGauge(
+      { ...base, current: { kind: "arb buy", orderId: "1", stage: "buying on DeFi", startedAt: "", spend: "96", qty: "0.0022", price: "43720", cefiAsk: "44091", edgeBps: 80 } },
+      now,
+    );
+    expect(buy.text).toBe("buying 0.0022…");
+    expect(buy.rank!).toBeGreaterThan(arbGauge({ ...base, bidOverRefBps: 80, stoodSecs: 12, blocker: "" }, now).rank!);
   });
 });

@@ -309,6 +309,8 @@ type Summary struct {
 	// TopUp is where the book's DeFi top-up stands, for the desk's quoting table: nil without a
 	// DeFi venue.
 	TopUp *TopUpSummary `json:"topUp,omitempty"`
+	// Arb is where the book's DeFi arb stands, for the same table: nil without a DeFi venue.
+	Arb *ArbView `json:"arb,omitempty"`
 }
 
 // TopUpSummary is a book's DeFi top-up in brief: how short it is against the trigger, what it's
@@ -344,6 +346,9 @@ func (e *Engine) Summary() Summary {
 			Enabled: t.Enabled, ShortPct: t.ShortPct, TriggerPct: t.TriggerPct, MinEdgeBps: s.Params.TopUpMinEdgeBps,
 			Blocker: t.Blocker, NextCheckAt: t.NextCheckAt, Current: t.Current, Last: t.Last,
 		}
+	}
+	if a := s.Arb; a != nil && a.Available {
+		out.Arb = a
 	}
 	for _, o := range s.Orders {
 		if !o.Take {
