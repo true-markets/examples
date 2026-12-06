@@ -92,6 +92,14 @@ describe("fromGateway", () => {
     expect(Number(rows.fill!.feeBps)).toBeCloseTo(20, 1);
   });
 
+  it("rounds the gateway's full-precision amounts for the tables", () => {
+    const rows = fromGateway({ ...bought, executed_qty: "1.70826333", executed_vwap: "126.85012345" }, () => undefined)!;
+    expect(rows.fill).toMatchObject({ qty: "1.7083", price: "126.85" });
+    const small = fromGateway({ ...bought, executed_qty: "22.23695905", executed_vwap: "0.0854432178" }, () => undefined)!;
+    expect(small.fill).toMatchObject({ qty: "22.237", price: "0.0854432" });
+    expect(fromGateway({ ...bought, executed_qty: "0.000123456" }, () => undefined)!.fill!.qty).toBe("0.0001235");
+  });
+
   it("falls back to the order's own pair, and makes no fill for a failed order", () => {
     const rows = fromGateway({ ...bought, executed_qty: "0", executed_vwap: "0", status: "failed", failure_reason: "slippage" }, () => undefined)!;
     expect(rows.order).toMatchObject({ symbol: "ANTC-USDC", status: "REJECTED", text: "slippage" });

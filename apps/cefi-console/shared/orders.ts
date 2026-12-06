@@ -141,6 +141,18 @@ function isoToNs(iso: string | undefined): string {
   return Number.isFinite(ms) ? (BigInt(ms) * 1_000_000n).toString() : "0";
 }
 
+// The gateway reports DeFi amounts to the token's full precision (1.70826333 at 126.8501234...),
+// which crowds the tables. Prices keep six significant figures, quantities four decimals (four
+// significant figures under 1, so a small amount doesn't round to nothing). Trailing zeros go.
+function defiPrice(v: string | undefined): string | undefined {
+  return v === undefined ? undefined : String(Number(Number(v).toPrecision(6)));
+}
+function defiQty(v: string | undefined): string | undefined {
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  return String(Math.abs(n) < 1 ? Number(n.toPrecision(4)) : Number(n.toFixed(4)));
+}
+
 // A DeFi order as a row for the Orders table, and its fill for the Fills table once anything has
 // executed: the whole executed amount at its average price, since the gateway reports no single
 // fills. A buy sized in USDC shows the base it got, not the USDC it spent; its leaves are zero once
@@ -149,8 +161,8 @@ export function fromGateway(o: GatewayOrder, symbolOf: (assetId: string) => stri
   if (!o.order_id || !o.side || !o.status) return undefined;
   const symbol = (o.asset_id && symbolOf(o.asset_id)) || (o.base_asset ? `${o.base_asset}-${o.quote_asset ?? "USDC"}` : (o.asset_symbol ?? "?"));
   const side = o.side === "buy" ? "BUY" : "SELL";
-  const executed = nonZero(o.executed_qty);
-  const vwap = nonZero(o.executed_vwap);
+  const executed = defiQty(nonZero(o.executed_qty));
+  const vwap = defiPrice(nonZero(o.executed_vwap));
   const status = DEFI_STATUS[o.status] ?? "NEW_PENDING";
   const qtyInQuote = o.qty_unit === "quote";
   const created = isoToNs(o.created_at ?? o.updated_at);
@@ -162,10 +174,10 @@ export function fromGateway(o: GatewayOrder, symbolOf: (assetId: string) => stri
     type: o.type === "limit" ? "LIMIT" : "MARKET",
     tif: o.type === "limit" ? "GTC" : "IOC",
     status,
-    price: nonZero(o.price ?? undefined),
+    price: defiPrice(nonZero(o.price ?? undefined)),
     // An order sized in USDC has no base quantity until it executes.
-    qty: qtyInQuote ? (executed ?? "0") : (o.qty ?? "0"),
-    leavesQty: qtyInQuote ? "0" : (o.leaves_qty ?? "0"),
+    qty: qtyInQuote ? (executed ?? "0") : (defiQty(o.qty) ?? "0"),
+    leavesQty: qtyInQuote ? "0" : (defiQty(o.leaves_qty) ?? "0"),
     executedQty: executed ?? "0",
     vwap,
     createdNs: created,

@@ -104,7 +104,8 @@ describe("routes on the simulator", () => {
     // It's listed with the orders and fills, on its book, as DeFi.
     const history = await req<DefiHistory>("GET", "/api/defi/orders");
     expect(history.body.orders).toEqual([expect.objectContaining({ orderId: q.body.orderId, symbol: "TSLA-USDC", status: "FILLED", venue: "defi" })]);
-    expect(history.body.fills).toEqual([expect.objectContaining({ id: `defi:${q.body.orderId}`, side: "BUY", qty: done.body.executedQty })]);
+    expect(history.body.fills).toEqual([expect.objectContaining({ id: `defi:${q.body.orderId}`, side: "BUY" })]);
+    expect(Number(history.body.fills[0]!.qty)).toBeCloseTo(Number(done.body.executedQty), 3);
     // An unfundable quote comes back without an order to execute.
     const big = await req<{ executable: boolean; issues: string[] }>("POST", "/api/defi/quote", { symbol: "TSLA-USDC", side: "BUY", qty: "99999999" });
     expect(big.body).toMatchObject({ executable: false, issues: ["Insufficient balance"] });
