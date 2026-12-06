@@ -42,6 +42,7 @@ describe("quotingRow", () => {
       }),
     );
     expect([r.bboBid, r.bboAsk, r.myBid, r.myAsk, r.bids, r.asks]).toEqual([99.9, 100.1, 99.9, 100.15, 2, 3]);
+    expect(r.bboMid).toBeCloseTo(100, 9);
     expect(r.bboSpreadBps).toBeCloseTo(20, 6);
     expect(r.quoteSpreadBps).toBeCloseTo(25, 6);
     expect(r.bidBehindBps).toBe(0);
@@ -52,7 +53,7 @@ describe("quotingRow", () => {
 
   it("leaves what it can't know blank: no EBBO, no quotes, no skew cap, an older quoter", () => {
     const r = quotingRow(book({}));
-    expect([r.bboBid, r.myBid, r.bboSpreadBps, r.quoteSpreadBps, r.skewLean, r.take]).toEqual([null, null, null, null, null, null]);
+    expect([r.bboBid, r.bboMid, r.myBid, r.bboSpreadBps, r.quoteSpreadBps, r.skewLean, r.take]).toEqual([null, null, null, null, null, null, null]);
     expect(r.known).toBe(false);
   });
 });

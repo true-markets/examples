@@ -25,6 +25,7 @@ export interface QuotingRow {
   state: QuoterBookSummary["state"];
   bboBid: number | null;
   bboAsk: number | null;
+  bboMid: number | null;
   bboSpread: number | null;
   bboSpreadBps: number | null;
   myBid: number | null;
@@ -98,6 +99,7 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
     state: b.state,
     bboBid,
     bboAsk,
+    bboMid,
     bboSpread,
     bboSpreadBps: bboSpread === null ? null : bps(bboSpread),
     myBid,

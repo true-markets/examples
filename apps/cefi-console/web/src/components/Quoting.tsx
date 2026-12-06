@@ -120,6 +120,13 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           ...num("BBO bid", "The exchange's best bid"),
           cell: (c) => <Px v={c.getValue()} className="text-buy" />,
         }),
+        col.accessor((r) => r.bboMid ?? undefined, {
+          id: "bboMid",
+          header: "BBO mid",
+          size: 84,
+          ...num("BBO mid", "Halfway between the exchange's best bid and best ask"),
+          cell: (c) => <Px v={c.getValue()} className="text-muted" />,
+        }),
         col.accessor((r) => r.bboAsk ?? undefined, {
           id: "bboAsk",
           header: "BBO ask",
