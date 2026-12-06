@@ -136,7 +136,7 @@ export interface TopUpGauge {
   rank: number | undefined;
 }
 
-const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", allocating: "allocating" };
+const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
 
 export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge {
   const short = Math.max(0, Math.min(1, (t.shortPct ?? 0) / 100));
@@ -166,16 +166,18 @@ export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge 
   return { state: "checking", short, trigger, text, title, rank: 1 + (short - trigger) };
 }
 
-// A book's DeFi arb for the quoting table: a bar of how far the CeFi bid sits over the reference
-// against the threshold (the arb edge and both fees), and one short line of what it's doing.
+// A book's DeFi arb for the quoting table, on the side nearer an arb: a bar of how far the CeFi bid
+// sits over the reference, or the ask under it, against the threshold (the arb edge and both
+// fees), and one short line of what it's doing, led by which side ("bid" or "ask").
 //   off       the arb is off for the book
-//   below     no bid over the threshold
-//   lingering over it, waiting for the bid to stand the linger
+//   below     neither side past the threshold
+//   lingering past it, waiting for the price to stand the linger
 //   checking  stood long enough: asking DeFi on its interval
-//   held      over it, but something else holds it back (the text says what)
-//   active    selling on CeFi or buying back on DeFi
+//   held      past it, but something else holds it back (the text says what)
+//   active    the CeFi leg in flight, or the DeFi leg settling
 export interface ArbGauge {
   state: "off" | "below" | "lingering" | "checking" | "held" | "active";
+  side: "bid" | "ask";
   closeness: number; // 0..1 of the threshold
   text: string;
   title: string;
@@ -184,36 +186,48 @@ export interface ArbGauge {
 }
 
 export function arbGauge(a: QuoterArbView, now = Date.now()): ArbGauge {
-  const over = a.bidOverRefBps;
+  const side = a.near === "BUY" ? "ask" : "bid";
+  const near = a.near === "BUY" ? a.buy : a.sell;
+  const gap = near.gapBps;
   const thr = a.thresholdBps;
-  const closeness = over === null ? 0 : thr > 0 ? Math.max(0, Math.min(1, over / thr)) : over > 0 ? 1 : 0;
-  const overText = `${over === null ? "—" : `${over < 0 ? "−" : ""}${Math.abs(Math.round(over))}`} / ${Math.round(thr)} bps`;
+  const closeness = gap === null ? 0 : thr > 0 ? Math.max(0, Math.min(1, gap / thr)) : gap > 0 ? 1 : 0;
+  const gapText = `${side} ${gap === null ? "—" : `${gap < 0 ? "−" : ""}${Math.abs(Math.round(gap))}`} / ${Math.round(thr)} bps`;
   const fee = a.defiFeeBps === null ? "the DeFi fee (not known until a quote shows it)" : `a ${a.defiFeeBps.toFixed(1)} bps DeFi fee`;
+  const sideLine = (name: string, past: string, s: QuoterArbView["sell"]) =>
+    s.gapBps === null ? `No CeFi ${name}` : `CeFi ${name} ${s.gapBps.toFixed(1)} bps ${past} the reference`;
   const lines = [
-    over === null ? "No CeFi bid" : `CeFi bid ${over.toFixed(1)} bps over the reference; needs ${thr.toFixed(0)}, with the ${a.takerFeeBps} bps taker fee and ${fee}`,
+    `${sideLine("bid", "over", a.sell)}; ${sideLine("ask", "under", a.buy)}`,
+    `Needs ${thr.toFixed(0)}, with the ${a.takerFeeBps} bps taker fee and ${fee}`,
   ];
-  if (a.stoodSecs !== null) lines.push(`Stood ${Math.floor(a.stoodSecs)}s of ${a.lingerSecs}s`);
-  if (Number(a.qty) > 0) lines.push(`Would sell ${trimQty(Number(a.qty))} for a ${Number(a.spend).toFixed(2)} DeFi quote`);
+  if (near.stoodSecs !== null) lines.push(`The ${side} has stood ${Math.floor(near.stoodSecs)}s of ${a.lingerSecs}s`);
+  if (Number(near.qty) > 0) {
+    lines.push(
+      a.near === "BUY"
+        ? `Would buy ${trimQty(Number(near.qty))} for ${Number(near.usd).toFixed(2)} and sell it on DeFi`
+        : `Would sell ${trimQty(Number(near.qty))} and buy it back with a ${Number(near.usd).toFixed(2)} DeFi quote`,
+    );
+  }
   if (a.blocker) lines.push(a.blocker);
   if (a.last) {
     const ago = Math.max(0, Math.round((now - Date.parse(a.last.time)) / 1000));
     lines.push(`Last quote ${ago}s ago: ${a.last.decision}`);
   }
   const title = lines.join("\n");
-  if (!a.enabled) return { state: "off", closeness, text: "off", title: "DeFi arb is off for this book", rank: undefined };
-  if (a.stage) return { state: "active", closeness, text: "selling…", title, rank: 3 };
+  if (!a.enabled) return { state: "off", side, closeness, text: "off", title: "DeFi arb is off for this book", rank: undefined };
+  if (a.stage) return { state: "active", side, closeness, text: `${a.stage}…`, title, rank: 3 };
   if (a.current && stageVerb[a.current.stage]) {
     const qty = Number(a.current.qty);
-    return { state: "active", closeness, text: `${stageVerb[a.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 3 };
+    return { state: "active", side, closeness, text: `${stageVerb[a.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""} on DeFi…`, title, rank: 3 };
   }
-  if (over === null || over < thr) return { state: "below", closeness, text: over === null ? "no bid" : overText, title, rank: closeness };
+  if (gap === null || gap < thr) return { state: "below", side, closeness, text: gap === null ? `no ${side}` : gapText, title, rank: closeness };
   const next = a.nextCheckAt ? Math.ceil((Date.parse(a.nextCheckAt) - now) / 1000) : null;
-  if (a.blocker.startsWith("bid has stood")) {
-    return { state: "lingering", closeness, text: `${overText} · ${Math.floor(a.stoodSecs ?? 0)}/${a.lingerSecs}s`, title, rank: 1 + (a.stoodSecs ?? 0) / Math.max(1, a.lingerSecs) };
+  if (a.blocker.startsWith(`${side} has stood`)) {
+    const stood = near.stoodSecs ?? 0;
+    return { state: "lingering", side, closeness, text: `${gapText} · ${Math.floor(stood)}/${a.lingerSecs}s`, title, rank: 1 + stood / Math.max(1, a.lingerSecs) };
   }
-  if (next !== null && next > 0) return { state: "checking", closeness, text: `${overText} · ${next}s`, title, rank: 2 };
-  if (a.blocker) return { state: "held", closeness, text: a.blocker, title, rank: 1 };
-  return { state: "checking", closeness, text: "quoting…", title, rank: 2.5 };
+  if (next !== null && next > 0) return { state: "checking", side, closeness, text: `${gapText} · ${next}s`, title, rank: 2 };
+  if (a.blocker) return { state: "held", side, closeness, text: a.blocker, title, rank: 1 };
+  return { state: "checking", side, closeness, text: "quoting…", title, rank: 2.5 };
 }
 
 const trimQty = (q: number) => (q >= 100 ? q.toFixed(0) : q >= 1 ? q.toFixed(2) : String(Number(q.toPrecision(2))));

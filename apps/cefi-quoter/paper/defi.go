@@ -36,6 +36,7 @@ type Defi struct {
 
 type defiQuote struct {
 	asset          string
+	sell           bool
 	spend, receive decimal.Decimal
 }
 
@@ -81,6 +82,31 @@ func (d *Defi) QuoteBuy(_ context.Context, l quoter.DefiListing, spend decimal.D
 	return quoter.DefiQuote{OrderID: id, Spend: spend, Receive: receive, Fee: fee, Executable: true}, nil
 }
 
+// QuoteSell prices a DeFi sell like a buy: at the reference moved by GapBps, less FeeBps.
+func (d *Defi) QuoteSell(_ context.Context, l quoter.DefiListing, qty decimal.Decimal) (quoter.DefiQuote, error) {
+	d.x.mu.Lock()
+	t, ok := d.x.last[l.AssetID+"-"+d.x.QuoteAsset]
+	d.x.mu.Unlock()
+	if !ok || !t.Mid.IsPositive() {
+		return quoter.DefiQuote{}, fmt.Errorf("paper DeFi: no price for %s yet", l.Symbol)
+	}
+	price := t.Mid.Mul(decimal.NewFromFloat(1 + d.GapBps/10_000))
+	gross := qty.Mul(price)
+	fee := gross.Mul(decimal.NewFromFloat(d.FeeBps / 10_000)).Round(6)
+	receive := gross.Sub(fee).Truncate(6)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.n++
+	id := fmt.Sprintf("paper-defi-%d", d.n)
+	d.quotes[id] = defiQuote{asset: l.AssetID, sell: true, spend: qty, receive: receive}
+	return quoter.DefiQuote{OrderID: id, Sell: true, Spend: qty, Receive: receive, Fee: fee, Executable: true}, nil
+}
+
+// QuoteListing is the paper account's quote currency.
+func (d *Defi) QuoteListing(_ context.Context, m quoter.Market, _ quoter.DefiListing) (quoter.DefiListing, error) {
+	return quoter.DefiListing{AssetID: d.x.QuoteAsset, Symbol: m.QuoteSymbol, Chain: "paper", Decimals: 6}, nil
+}
+
 func (d *Defi) Execute(_ context.Context, q quoter.DefiQuote) error {
 	d.mu.Lock()
 	dq, ok := d.quotes[q.OrderID]
@@ -89,12 +115,18 @@ func (d *Defi) Execute(_ context.Context, q quoter.DefiQuote) error {
 	if !ok {
 		return fmt.Errorf("paper DeFi: no quote %s", q.OrderID)
 	}
-	d.x.mu.Lock()
-	if d.x.freeLocked(d.x.QuoteAsset).LessThan(dq.spend) {
-		d.x.mu.Unlock()
-		return fmt.Errorf("paper DeFi: insufficient %s", d.x.QuoteAsset)
+	// What it pays with comes out of the paper account at once, like a gateway order freeing
+	// allocated funds: USDC for a buy, the asset for a sell.
+	pay := d.x.QuoteAsset
+	if dq.sell {
+		pay = dq.asset
 	}
-	d.x.balances[d.x.QuoteAsset] = d.x.balances[d.x.QuoteAsset].Sub(dq.spend)
+	d.x.mu.Lock()
+	if d.x.freeLocked(pay).LessThan(dq.spend) {
+		d.x.mu.Unlock()
+		return fmt.Errorf("paper DeFi: insufficient %s", pay)
+	}
+	d.x.balances[pay] = d.x.balances[pay].Sub(dq.spend)
 	d.x.mu.Unlock()
 	d.mu.Lock()
 	d.orders[q.OrderID] = &defiOrder{q: dq, settles: time.Now().Add(d.Settle)}
@@ -111,6 +143,13 @@ func (d *Defi) Order(_ context.Context, orderID string) (quoter.DefiOrder, error
 	}
 	if time.Now().Before(o.settles) {
 		return quoter.DefiOrder{Status: "pending"}, nil
+	}
+	if o.q.sell {
+		if !o.settles.IsZero() {
+			d.wallet[d.x.QuoteAsset] = d.wallet[d.x.QuoteAsset].Add(o.q.receive)
+			o.settles = time.Time{} // credited once
+		}
+		return quoter.DefiOrder{Status: "complete", Executed: o.q.spend, Vwap: o.q.receive.Div(o.q.spend), TxHash: "paper"}, nil
 	}
 	if !o.settles.IsZero() {
 		d.wallet[o.q.asset] = d.wallet[o.q.asset].Add(o.q.receive)

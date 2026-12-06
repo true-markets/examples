@@ -69,8 +69,10 @@ const (
 
 // TopUp is one top-up, from the quote it bought on to the allocation.
 type TopUp struct {
-	// Kind is "" for a top-up, ArbBuyKind for an arb's buy-back (arb.go), which runs the same way
-	// from the DeFi order on. For an arb, CefiAsk is the CeFi bid it sold at.
+	// Kind is "" for a top-up, ArbDefiBuyKind for an arb's buy-back or ArbDefiSellKind for its DeFi
+	// sale (arb.go), which run the same way from the DeFi order on. For an arb, CefiAsk is the CeFi
+	// price its IOC traded at. For a sale, Spend is the USDC it brings after the fee, Qty the base
+	// it sells, and what's allocated is the USDC.
 	Kind         string           `json:"kind,omitempty"`
 	OrderID      string           `json:"orderId"`
 	Stage        string           `json:"stage"`
@@ -136,7 +138,8 @@ type topUpState struct {
 	current    *TopUp
 	last       *TopUpCheck
 	history    []TopUp
-	aside      decimal.Decimal // USDC set aside in the ledger for the current top-up
+	aside      decimal.Decimal // set aside in the ledger for the current top-up or arb
+	asideAsset string          // what: USDC, or the base an arb's DeFi sale draws on ("" is USDC)
 	releaseAt  time.Time       // give it back once balances are read after this
 }
 
@@ -246,8 +249,7 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 	st := &e.topUp
 	// The USDC set aside comes back once a balance read has seen what the top-up spent.
 	if st.aside.IsPositive() && !st.releaseAt.IsZero() && e.ledger.ReadAt().After(st.releaseAt) {
-		e.ledger.Release(e.market.QuoteAssetID, st.aside)
-		st.aside, st.releaseAt = decimal.Zero, time.Time{}
+		e.releaseAsideLocked()
 	}
 	cur := st.current
 	e.mu.Unlock()
@@ -256,7 +258,7 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 		e.checkTopUp(ctx)
 		e.stepArb(ctx) // waits its turn if the top-up just took the slot
 	case time.Since(cur.checkedAt) < topUpPollEvery:
-	case cur.Stage == StageBuying:
+	case cur.Stage == StageBuying || cur.Stage == StageSellingOnDefi:
 		e.followTopUpOrder(ctx, cur)
 	case cur.Stage == StageAllocating:
 		e.followAllocation(ctx, cur)
@@ -284,7 +286,7 @@ func (e *Engine) topUpBlockerLocked() string {
 	case st.current != nil:
 		return "a DeFi " + st.current.label() + " is in progress"
 	case e.arb.run != nil:
-		return "an arb is selling on CeFi"
+		return "an arb is " + arbStage(e.arb.run.side)
 	case st.listing == nil && st.listingErr != "":
 		return st.listingErr
 	}
@@ -330,7 +332,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	st.lastQuote = time.Now()
 	// Pay for it out of what's free now, kept from every book until the balances show it spent.
 	spend := e.ledger.SetAside(e.market.QuoteAssetID, plan.Spend)
-	st.aside = spend
+	st.aside, st.asideAsset = spend, e.market.QuoteAssetID
 	listing := *st.listing
 	e.stats.TopUpQuotes++
 	e.mu.Unlock()
@@ -422,9 +424,13 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 		e.mu.Unlock()
 		return
 	}
-	// Settled: count it on the book, then allocate it. The cost is what was spent, not the
-	// order's VWAP, which may or may not have the fee in it: spend less the fee over what came in.
+	// Settled: count it on the book, then allocate it. The price is from what was quoted, not the
+	// order's VWAP, which may or may not have the fee in it.
+	sale := cur.Kind == ArbDefiSellKind
 	if o.Executed.IsPositive() {
+		if sale && cur.Qty.IsPositive() {
+			cur.Spend = cur.Spend.Mul(o.Executed).Div(cur.Qty) // a part fill brings its share
+		}
 		cur.Qty = o.Executed
 		cur.Price = cur.priceBeforeFee()
 	}
@@ -432,19 +438,33 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 	e.applyTopUpFillLocked(cur)
 	cur.Stage = StageAllocating
 	listing := *e.topUp.listing
-	qty := cur.Qty
+	// What it allocates: the asset it bought, or the USDC a sale brought.
+	amount, asset := cur.Qty, e.market.BaseSymbol
+	did := fmt.Sprintf("bought %s %s", cur.Qty, e.market.BaseSymbol)
+	if sale {
+		amount, asset = cur.Spend.Truncate(2), e.market.QuoteSymbol
+		did = fmt.Sprintf("sold %s %s for %s %s", cur.Qty, e.market.BaseSymbol, amount, asset)
+	}
 	e.mu.Unlock()
 
-	a, err := e.defi.Allocate(ctx, listing, qty)
+	var a Allocation
+	if sale {
+		var l DefiListing
+		if l, err = e.defi.QuoteListing(ctx, e.market, listing); err == nil {
+			a, err = e.defi.Allocate(ctx, l, amount)
+		}
+	} else {
+		a, err = e.defi.Allocate(ctx, listing, amount)
+	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err != nil {
-		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("bought %s %s but allocating it failed (%v); it's in the wallet: allocate it from the console's Balances panel", qty, e.market.BaseSymbol, err))
+		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("%s but allocating it failed (%v); the %s is in the wallet: allocate it from the console's Balances panel", did, err, asset))
 		return
 	}
 	cur.AllocationID, cur.checkedAt = a.ID, time.Now()
-	e.eventLocked("info", fmt.Sprintf("DeFi %s: bought %s %s at %s; allocating it to CeFi", cur.label(), qty, e.market.BaseSymbol, cur.Price.StringFixed(4)))
+	e.eventLocked("info", fmt.Sprintf("DeFi %s: %s at %s; allocating the %s to CeFi", cur.label(), did, cur.Price.StringFixed(4), asset))
 	if a.Done() {
 		e.allocationDoneLocked(cur, a)
 	}
@@ -471,15 +491,26 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 		if why == "" {
 			why = a.Status
 		}
-		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocation %s; the %s is in the wallet: allocate it from the console's Balances panel", why, e.market.BaseSymbol))
+		asset := e.market.BaseSymbol
+		if cur.Kind == ArbDefiSellKind {
+			asset = e.market.QuoteSymbol
+		}
+		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocation %s; the %s is in the wallet: allocate it from the console's Balances panel", why, asset))
+		return
+	}
+	// Read balances now rather than at the next 10-second read, so the orders can use it.
+	e.ledger.MarkDirty()
+	if cur.Kind == ArbDefiSellKind {
+		usd := cur.Spend.Truncate(2)
+		cur.Allocated = &usd
+		e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("sold %s %s at %s, %.0f bps over the CeFi ask it bought at, after fees, and allocated the %s %s to CeFi",
+			cur.Qty, e.market.BaseSymbol, cur.Price.StringFixed(4), cur.EdgeBps, usd, e.market.QuoteSymbol))
 		return
 	}
 	qty := cur.Qty
 	cur.Allocated = &qty
-	// Read balances now rather than at the next 10-second read, so the asks can use it.
-	e.ledger.MarkDirty()
 	edge := fmt.Sprintf("%.0f bps under the CeFi ask", cur.EdgeBps)
-	if cur.Kind == ArbBuyKind {
+	if cur.Kind == ArbDefiBuyKind {
 		edge = fmt.Sprintf("%.0f bps under the CeFi bid it sold at, after fees", cur.EdgeBps)
 	}
 	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s, %s, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), edge))
@@ -490,16 +521,23 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 // read shows it spent.
 // priceBeforeFee is what one unit cost at the venue, the fee aside: the fee goes on the trade and
 // into the book's fees, like an exchange fee, so the PnL is the same either way but the fee shows.
+// A sale's is what one unit brought before the fee came off.
 func (t *TopUp) priceBeforeFee() decimal.Decimal {
 	if !t.Qty.IsPositive() {
 		return decimal.Zero
 	}
+	if t.Kind == ArbDefiSellKind {
+		return t.Spend.Add(t.Fee).Div(t.Qty)
+	}
 	return t.Spend.Sub(t.Fee).Div(t.Qty)
 }
 
+// isArb is an arb's DeFi leg rather than a top-up.
+func (t *TopUp) isArb() bool { return t.Kind == ArbDefiBuyKind || t.Kind == ArbDefiSellKind }
+
 // label is what the screen and the events call it.
 func (t *TopUp) label() string {
-	if t.Kind == ArbBuyKind {
+	if t.isArb() {
 		return "arb"
 	}
 	return "top-up"
@@ -507,12 +545,15 @@ func (t *TopUp) label() string {
 
 func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	fee := cur.Fee
-	f := Fill{ExternalID: cur.OrderID, Side: Buy, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now(), Fee: &fee}
-	kind, benchmark := TopUpKind, BenchmarkCefiAsk
-	if cur.Kind == ArbBuyKind {
-		kind, benchmark = ArbBuyKind, BenchmarkCefiBid
+	side, kind, benchmark := Buy, TopUpKind, BenchmarkCefiAsk
+	switch cur.Kind {
+	case ArbDefiBuyKind:
+		kind, benchmark = ArbDefiBuyKind, BenchmarkCefiBid
+	case ArbDefiSellKind:
+		side, kind = Sell, ArbDefiSellKind // measured against the CeFi ask it bought at
 	}
-	e.pos.apply(Buy, f.Qty, f.Price)
+	f := Fill{ExternalID: cur.OrderID, Side: side, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now(), Fee: &fee}
+	e.pos.apply(side, f.Qty, f.Price)
 	e.pos.fees = e.pos.fees.Add(fee)
 	e.stats.Fills++
 	if e.journal != nil {
@@ -520,14 +561,18 @@ func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	}
 	e.topUp.releaseAt = time.Now()
 	e.ledger.MarkDirty()
-	e.eventLocked("fill", fmt.Sprintf("BUY %s %s @ %s (DeFi %s, fee %s %s)", f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
+	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (DeFi %s, fee %s %s)", side, f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
 }
 
 func (e *Engine) releaseAsideLocked() {
 	if e.topUp.aside.IsPositive() {
-		e.ledger.Release(e.market.QuoteAssetID, e.topUp.aside)
+		asset := e.topUp.asideAsset
+		if asset == "" {
+			asset = e.market.QuoteAssetID
+		}
+		e.ledger.Release(asset, e.topUp.aside)
 	}
-	e.topUp.aside, e.topUp.releaseAt = decimal.Zero, time.Time{}
+	e.topUp.aside, e.topUp.asideAsset, e.topUp.releaseAt = decimal.Zero, "", time.Time{}
 }
 
 func (e *Engine) finishTopUpLocked(cur *TopUp, stage, result string) {

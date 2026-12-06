@@ -60,12 +60,12 @@ type Params struct {
 	TopUpMaxSize      decimal.Decimal `json:"topUpMaxSize" param:"Max top-up size|size|Largest single top-up. 0 means only the target limits it|0|"`
 	TopUpBelowAvgSale bool            `json:"topUpBelowAvgSale" param:"Top-up below sale price||Only buy back below the average price the short was sold at, so a top-up never locks in a loss on it||"`
 
-	// DeFi arb: selling into a CeFi bid that sits over what DeFi charges, and buying the same
-	// amount back on DeFi. See arb.go. It shares the top-up's DeFi quote budget and check interval.
-	Arb           bool            `json:"arb" group:"DeFi arb" param:"DeFi arb||When someone's CeFi bid sits far enough over what the asset costs on DeFi, sell into it from what this book holds on CeFi and buy the same amount back on DeFi, then allocate it to CeFi. The position ends where it started, so the max position change doesn't hold it back. Uses the DeFi check interval and the quote budget every book shares||"`
-	ArbMaxUsd     decimal.Decimal `json:"arbMaxUsd" param:"Max arb size|quote|Most of this book's base asset one arb sells, in the quote currency (USD). 0 sends none|0|"`
-	ArbMinEdgeBps float64         `json:"arbMinEdgeBps" param:"Arb edge|bps|Least edge an arb keeps after both fees. The free pre-check needs the CeFi bid this far over the reference plus the CeFi taker fee and the DeFi fee (as the last DeFi quote charged); the DeFi quote must then clear it against the real price|0|10000"`
-	ArbLingerSecs int             `json:"arbLingerSecs" param:"Arb linger|s|How long the CeFi bid must stay at one price over the threshold before a DeFi quote is asked for. A bid that sits there is usually someone's stuck order; one that flickers would be gone before the DeFi quote came back. 0 asks at once|0|3600"`
+	// DeFi arb: trading a CeFi bid over the DeFi price, or an ask under it, against DeFi. See
+	// arb.go. It shares the top-up's DeFi quote budget and check interval.
+	Arb           bool            `json:"arb" group:"DeFi arb" param:"DeFi arb||When someone's CeFi bid sits far enough over what the asset trades at on DeFi, sell into it and buy the same amount back on DeFi; when someone's CeFi ask sits far enough under it, buy it and sell the same amount on DeFi. What the DeFi leg brings (the asset, or USDC) is allocated to CeFi. The position ends where it started, so the max position change doesn't hold it back. Uses the DeFi check interval and the quote budget every book shares||"`
+	ArbMaxUsd     decimal.Decimal `json:"arbMaxUsd" param:"Max arb size|quote|Most one arb trades, in the quote currency (USD). 0 sends none|0|"`
+	ArbMinEdgeBps float64         `json:"arbMinEdgeBps" param:"Arb edge|bps|Least edge an arb keeps after both fees. The free pre-check needs the CeFi bid this far over the reference (or the ask this far under) plus the CeFi taker fee and the DeFi fee (as the last DeFi quote charged); the DeFi quote must then clear it against the real price|0|10000"`
+	ArbLingerSecs int             `json:"arbLingerSecs" param:"Arb linger|s|How long the CeFi bid or ask must stay at one price past the threshold before a DeFi quote is asked for. One that sits there is usually someone's stuck order; one that flickers would be gone before the DeFi quote came back. 0 asks at once|0|3600"`
 }
 
 // Size units. Quote size, max position change and max base to use are in one or the other.

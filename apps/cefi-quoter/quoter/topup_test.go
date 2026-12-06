@@ -147,6 +147,18 @@ func (f *fakeDefi) QuoteBuy(_ context.Context, _ DefiListing, spend decimal.Deci
 	return DefiQuote{OrderID: fmt.Sprint("o", f.n), Spend: spend, Receive: spend.Sub(f.fee).Div(f.price).Truncate(8), Fee: f.fee, Executable: true}, nil
 }
 
+func (f *fakeDefi) QuoteSell(_ context.Context, _ DefiListing, qty decimal.Decimal) (DefiQuote, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n++
+	f.log = append(f.log, "quote sell")
+	return DefiQuote{OrderID: fmt.Sprint("o", f.n), Sell: true, Spend: qty, Receive: qty.Mul(f.price).Sub(f.fee), Fee: f.fee, Executable: true}, nil
+}
+
+func (f *fakeDefi) QuoteListing(_ context.Context, m Market, _ DefiListing) (DefiListing, error) {
+	return DefiListing{AssetID: m.QuoteAssetID, Symbol: m.QuoteSymbol, Chain: "solana", Decimals: 6}, nil
+}
+
 func (f *fakeDefi) Execute(context.Context, DefiQuote) error {
 	f.mu.Lock()
 	f.log = append(f.log, "execute")

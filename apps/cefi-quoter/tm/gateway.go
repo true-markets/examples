@@ -88,6 +88,20 @@ func (g *Gateway) QuoteDefiBuy(ctx context.Context, assetID, spend string) (*Def
 	return &q, nil
 }
 
+// QuoteDefiSell creates a DeFi market sell of qty of the asset, for the quote currency. Nothing
+// trades until ExecuteDefi. Like a buy, creating it can free the asset from CeFi to pay for it.
+func (g *Gateway) QuoteDefiSell(ctx context.Context, assetID, qty string) (*DefiQuote, error) {
+	body := map[string]any{"asset_id": assetID, "venue": "defi", "type": "market", "side": "sell", "qty": qty, "qty_unit": "base"}
+	var q DefiQuote
+	if err := g.rest.do(ctx, http.MethodPost, "/orders", nil, body, &q); err != nil {
+		return nil, err
+	}
+	if q.Venue != "" && q.Venue != "defi" {
+		return nil, fmt.Errorf("the gateway routed this order to %s, not DeFi", q.Venue)
+	}
+	return &q, nil
+}
+
 // ExecuteDefi signs each of the quote's payloads with the API key and executes the order.
 func (g *Gateway) ExecuteDefi(ctx context.Context, q *DefiQuote) error {
 	sigs := make([]string, len(q.Payloads))

@@ -12,8 +12,9 @@ import (
 	"github.com/true-markets/examples/apps/cefi-quoter/tm"
 )
 
-// DefiVenue is what a DeFi top-up needs (see topup.go): a quote for buying the base asset on DeFi,
-// executing it, following it to completion, and allocating what it bought to CeFi. Live, it's the
+// DefiVenue is what a DeFi top-up and the DeFi arb need (see topup.go and arb.go): a quote for
+// buying or selling the base asset on DeFi, executing it, following it to completion, and
+// allocating what came of it to CeFi. Live, it's the
 // True Markets gateway (GatewayDefi); in paper mode, a simulation priced off the reference.
 type DefiVenue interface {
 	// Listing finds the DeFi listing of a CeFi book's base asset.
@@ -21,6 +22,11 @@ type DefiVenue interface {
 	// QuoteBuy asks what spend (in the quote currency) buys on DeFi. Nothing trades yet, and a
 	// quote that's never executed costs nothing.
 	QuoteBuy(ctx context.Context, l DefiListing, spend decimal.Decimal) (DefiQuote, error)
+	// QuoteSell asks what selling qty of the base asset on DeFi brings in the quote currency.
+	QuoteSell(ctx context.Context, l DefiListing, qty decimal.Decimal) (DefiQuote, error)
+	// QuoteListing is the wallet's quote currency (USDC) on the base listing's chain, where a DeFi
+	// sell's proceeds land, for allocating them to CeFi.
+	QuoteListing(ctx context.Context, m Market, base DefiListing) (DefiListing, error)
 	Execute(ctx context.Context, q DefiQuote) error
 	Order(ctx context.Context, orderID string) (DefiOrder, error)
 	// Allocate moves amount of the listing's asset from the wallet to CeFi.
@@ -36,30 +42,45 @@ type DefiListing struct {
 	Decimals int    `json:"decimals"` // -1 when the catalog doesn't say
 }
 
-// DefiQuote is a DeFi buy, priced and ready to execute. Spend and Receive are normalized so the
-// price includes the DeFi fee, whichever asset it's charged in.
+// DefiQuote is a DeFi buy or sell, priced and ready to execute. Spend and Receive are normalized
+// so the price includes the DeFi fee, whichever asset it's charged in.
 type DefiQuote struct {
 	OrderID    string
-	Spend      decimal.Decimal // quote currency in, fee included
-	Receive    decimal.Decimal // base asset out, fee taken off
+	Sell       bool
+	Spend      decimal.Decimal // what goes in, fee included: the quote currency for a buy, the base asset for a sell
+	Receive    decimal.Decimal // what comes out, fee taken off: the base asset for a buy, the quote currency for a sell
 	Fee        decimal.Decimal // what the venue charges, in the quote currency; already in Spend or Receive
 	Issues     []string        // what the gateway warns about (low liquidity, high price impact)
 	Executable bool
 	raw        any // the venue's own quote (the gateway's payloads to sign)
 }
 
-// Price is what one unit of the base asset costs, all in.
+// Price is what one unit of the base asset costs (a buy) or brings (a sell), all in.
 func (q DefiQuote) Price() decimal.Decimal {
+	if q.Sell {
+		if !q.Spend.IsPositive() {
+			return decimal.Zero
+		}
+		return q.Receive.Div(q.Spend)
+	}
 	if !q.Receive.IsPositive() {
 		return decimal.Zero
 	}
 	return q.Spend.Div(q.Receive)
 }
 
+// Base is how much of the base asset the quote buys or sells.
+func (q DefiQuote) Base() decimal.Decimal {
+	if q.Sell {
+		return q.Spend
+	}
+	return q.Receive
+}
+
 // DefiOrder is an executed DeFi order's state.
 type DefiOrder struct {
 	Status      string          // pending, active, complete, failed, canceled
-	Executed    decimal.Decimal // base asset received
+	Executed    decimal.Decimal // base asset received (a buy) or sold (a sell)
 	Vwap        decimal.Decimal
 	TxHash      string
 	ExplorerURL string
@@ -192,6 +213,7 @@ type GatewayDefi struct {
 
 	mu       sync.Mutex
 	listings map[string]DefiListing // by CeFi instrument symbol, and by "base:" + base symbol
+	bySymbol map[string]DefiListing // every DeFi listing, by symbol + ":" + chain
 	readAt   time.Time
 }
 
@@ -214,7 +236,13 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 				}
 			}
 		}
-		out := map[string]DefiListing{}
+		out, bySymbol := map[string]DefiListing{}, map[string]DefiListing{}
+		for _, a := range assets {
+			if a.Venue == "defi" {
+				l := listingOf(a)
+				bySymbol[strings.ToUpper(a.Symbol)+":"+l.Chain] = l
+			}
+		}
 		for _, a := range assets {
 			if a.Venue != "cefi" || a.EconomicAssetID == "" {
 				continue
@@ -223,13 +251,7 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 			if !ok {
 				continue
 			}
-			l := DefiListing{AssetID: d.ID, Symbol: d.Symbol, Decimals: -1}
-			if d.Chain != nil {
-				l.Chain = *d.Chain
-			}
-			if d.Decimals != nil {
-				l.Decimals = *d.Decimals
-			}
+			l := listingOf(d)
 			if a.CefiInstrument != "" {
 				out[a.CefiInstrument] = l
 			}
@@ -237,7 +259,7 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 			out["base:"+a.Symbol] = l
 		}
 		g.mu.Lock()
-		g.listings, g.readAt = out, time.Now()
+		g.listings, g.bySymbol, g.readAt = out, bySymbol, time.Now()
 		g.mu.Unlock()
 	}
 	g.mu.Lock()
@@ -249,6 +271,28 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 		return l, nil
 	}
 	return DefiListing{}, fmt.Errorf("%s has no DeFi listing that takes market orders", m.BaseSymbol)
+}
+
+// QuoteListing finds the quote currency's DeFi listing on the base listing's chain, from the
+// catalog Listing read.
+func (g *GatewayDefi) QuoteListing(_ context.Context, m Market, base DefiListing) (DefiListing, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if l, ok := g.bySymbol[strings.ToUpper(m.QuoteSymbol)+":"+base.Chain]; ok {
+		return l, nil
+	}
+	return DefiListing{}, fmt.Errorf("no %s listing on %s in the gateway's catalog", m.QuoteSymbol, chainName(base))
+}
+
+func listingOf(a tm.GatewayAsset) DefiListing {
+	l := DefiListing{AssetID: a.ID, Symbol: a.Symbol, Decimals: -1}
+	if a.Chain != nil {
+		l.Chain = *a.Chain
+	}
+	if a.Decimals != nil {
+		l.Decimals = *a.Decimals
+	}
+	return l
 }
 
 func hasMarket(types []string) bool {
@@ -286,6 +330,34 @@ func (g *GatewayDefi) QuoteBuy(ctx context.Context, l DefiListing, spend decimal
 			out.Fee = fee
 			out.Spend = out.Spend.Add(fee)
 		}
+	}
+	return out, nil
+}
+
+func (g *GatewayDefi) QuoteSell(ctx context.Context, l DefiListing, qty decimal.Decimal) (DefiQuote, error) {
+	if l.Decimals >= 0 {
+		qty = qty.Truncate(int32(l.Decimals))
+	}
+	q, err := g.Gateway.QuoteDefiSell(ctx, l.AssetID, qty.String())
+	if err != nil {
+		return DefiQuote{}, err
+	}
+	out := DefiQuote{
+		OrderID: q.OrderID, Sell: true, Spend: dec(q.Quote.Qty), Receive: dec(q.Quote.QtyOut), Issues: q.Quote.Issues,
+		Executable: q.OrderID != "" && len(q.Payloads) > 0, raw: q,
+	}
+	if !out.Spend.IsPositive() {
+		out.Spend = qty
+	}
+	// As for a buy, the fee is counted against the quote whichever asset it's in, so the price
+	// comes out no better than it is: off what comes in, valued in the quote currency.
+	if fee := dec(q.Quote.Fee); fee.IsPositive() {
+		if q.Quote.FeeAsset != "" && strings.EqualFold(q.Quote.FeeAsset, l.Symbol) && out.Spend.IsPositive() {
+			out.Fee = fee.Mul(out.Receive).Div(out.Spend)
+		} else {
+			out.Fee = fee
+		}
+		out.Receive = out.Receive.Sub(out.Fee)
 	}
 	return out, nil
 }

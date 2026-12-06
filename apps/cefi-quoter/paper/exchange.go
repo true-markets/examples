@@ -68,14 +68,16 @@ type Exchange struct {
 	MakerFeeBps decimal.Decimal
 	TakerFeeBps decimal.Decimal
 	// StuckBidBps, when positive, parks someone else's bid on every book StuckBidBps over the
-	// reference mid at the book's first tick, worth StuckBidUSD. It never moves: it is the stuck
-	// order a DeFi arb sells into. It shows as the best bid while any is left, and takes against
-	// the bid fill from it first. 0 leaves the books as the reference has them.
+	// reference mid at the book's first tick, worth StuckUSD; StuckAskBps an ask that far under it.
+	// Neither moves: they are the stuck orders a DeFi arb trades against. Each shows as the best
+	// price on its side while a dollar or more is left, and takes on that side fill from it first.
+	// 0 leaves the books as the reference has them.
 	StuckBidBps float64
-	StuckBidUSD decimal.Decimal
+	StuckAskBps float64
+	StuckUSD    decimal.Decimal
 
 	mu       sync.Mutex
-	stuck    map[string]*stuckBid // by symbol
+	stuck    map[string]*stuckOrder // by symbol and side, "BTC-USDC:BUY"
 	balances map[string]decimal.Decimal
 	orders   map[string]*order
 	nextID   int
@@ -138,32 +140,57 @@ func New(quoteAsset string, balances map[string]decimal.Decimal) *Exchange {
 	for k, v := range balances {
 		b[k] = v
 	}
-	return &Exchange{QuoteAsset: quoteAsset, balances: b, orders: map[string]*order{}, last: map[string]reference.Tick{}, stuck: map[string]*stuckBid{}, Latency: 20 * time.Millisecond}
+	return &Exchange{QuoteAsset: quoteAsset, balances: b, orders: map[string]*order{}, last: map[string]reference.Tick{}, stuck: map[string]*stuckOrder{}, Latency: 20 * time.Millisecond}
 }
 
-// stuckBid is the simulated stuck order on one book (see StuckBidBps).
-type stuckBid struct {
+// stuckOrder is a simulated stuck order on one side of one book (see StuckBidBps).
+type stuckOrder struct {
 	price, qty decimal.Decimal
 }
 
+// live is a dollar or more of it left: less is dust nothing would trade against.
+func (s *stuckOrder) live() bool {
+	return s != nil && s.qty.Mul(s.price).GreaterThanOrEqual(decimal.NewFromInt(1))
+}
+
 // bookLocked is the book a take fills against and the EBBO shows: the reference's, with the stuck
-// bid on top while a dollar or more of it is left. The stuck bid is placed at the book's first tick.
+// orders on top while they're live. Each is placed at the book's first tick.
 func (x *Exchange) bookLocked(symbol string, t reference.Tick) reference.Tick {
-	if x.StuckBidBps <= 0 || !x.StuckBidUSD.IsPositive() || !t.Mid.IsPositive() {
+	if !x.StuckUSD.IsPositive() || !t.Mid.IsPositive() {
 		return t
 	}
-	s := x.stuck[symbol]
-	if s == nil {
-		px := t.Mid.Mul(decimal.NewFromFloat(1 + x.StuckBidBps/10_000))
-		px, _ = quoter.FormatBid(px, decimal.NewFromInt(1))
-		s = &stuckBid{price: px, qty: x.StuckBidUSD.Div(px).Round(8)}
-		x.stuck[symbol] = s
+	if bid := x.stuckLocked(symbol, "BUY", t.Mid); bid.live() && bid.price.GreaterThan(t.Bid) {
+		t.Bid, t.BidSize = bid.price, bid.qty
 	}
-	// Under a dollar left is dust nothing would sell into: the bid is gone.
-	if s.qty.Mul(s.price).GreaterThanOrEqual(decimal.NewFromInt(1)) && s.price.GreaterThan(t.Bid) {
-		t.Bid, t.BidSize = s.price, s.qty
+	if ask := x.stuckLocked(symbol, "SELL", t.Mid); ask.live() && (ask.price.LessThan(t.Ask) || !t.Ask.IsPositive()) {
+		t.Ask, t.AskSize = ask.price, ask.qty
 	}
 	return t
+}
+
+// stuckLocked is the stuck order on one side of a book, placed now if it hasn't been: nil when
+// that side has none.
+func (x *Exchange) stuckLocked(symbol, side string, mid decimal.Decimal) *stuckOrder {
+	key := symbol + ":" + side
+	if s, ok := x.stuck[key]; ok {
+		return s
+	}
+	bps := x.StuckBidBps
+	if side == "SELL" {
+		bps = -x.StuckAskBps
+	}
+	if bps == 0 || (side == "BUY") != (bps > 0) {
+		return nil
+	}
+	px := mid.Mul(decimal.NewFromFloat(1 + bps/10_000))
+	if side == "BUY" {
+		px, _ = quoter.FormatBid(px, decimal.NewFromInt(1))
+	} else {
+		px, _ = quoter.FormatAsk(px, decimal.NewFromInt(1))
+	}
+	s := &stuckOrder{price: px, qty: x.StuckUSD.Div(px).Round(8)}
+	x.stuck[key] = s
+	return s
 }
 
 // Holdings is every balance, for carrying the paper account across a restart.
@@ -292,8 +319,9 @@ func (x *Exchange) takeLocked(n *order) {
 	crosses := ok && px.IsPositive() && ((n.side == "BUY" && px.LessThanOrEqual(n.price)) || (n.side == "SELL" && px.GreaterThanOrEqual(n.price)))
 	if crosses {
 		qty := decimal.Min(n.qty, size)
-		if s := x.stuck[n.symbol]; n.side == "SELL" && s != nil && px.Equal(s.price) {
-			s.qty = s.qty.Sub(qty) // sold into the stuck bid: that much of it is gone
+		// Traded against a stuck order: that much of it is gone.
+		if s := x.stuck[n.symbol+":"+map[string]string{"SELL": "BUY", "BUY": "SELL"}[n.side]]; s.live() && px.Equal(s.price) {
+			s.qty = s.qty.Sub(qty)
 		}
 		if qty.IsPositive() {
 			// Filled at the order's price, which a take sets to the best price it saw.
@@ -335,7 +363,7 @@ func (x *Exchange) OnTick(symbol string, t reference.Tick) {
 	defer x.mu.Unlock()
 	x.last[symbol] = t
 	if b := x.bookLocked(symbol, t); x.OnMarket != nil && b.Bid.IsPositive() && b.Ask.IsPositive() {
-		t := b // the EBBO and DEPTH show the stuck bid too
+		t := b // the EBBO and DEPTH show the stuck orders too
 		var e tm.EBBO
 		e.Symbol = symbol
 		e.Info.BestBid = &struct {

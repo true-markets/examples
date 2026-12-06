@@ -139,7 +139,7 @@ func TestStuckBid(t *testing.T) {
 	ctx := context.Background()
 	x := New("USDC", map[string]decimal.Decimal{"USDC": d("1000"), "BTC": d("1")})
 	x.Latency = 0
-	x.StuckBidBps, x.StuckBidUSD = 100, d("101")
+	x.StuckBidBps, x.StuckUSD = 100, d("101")
 	var mu sync.Mutex
 	var ebbo tm.Message
 	x.OnDropCopy = func(tm.Message) {}
@@ -182,5 +182,49 @@ func TestStuckBid(t *testing.T) {
 	defer mu.Unlock()
 	if !strings.Contains(string(ebbo.Data), `"price":"98.5"`) {
 		t.Fatalf("sold out, the reference's bid should be back: %s", ebbo.Data)
+	}
+}
+
+// The stuck ask, the other way: parked under the reference, shown as the best ask, bought first.
+func TestStuckAsk(t *testing.T) {
+	ctx := context.Background()
+	x := New("USDC", map[string]decimal.Decimal{"USDC": d("1000"), "BTC": d("1")})
+	x.Latency = 0
+	x.StuckAskBps, x.StuckUSD = 100, d("99")
+	var mu sync.Mutex
+	var ebbo tm.Message
+	x.OnDropCopy = func(tm.Message) {}
+	x.OnMarket = func(m tm.Message) {
+		mu.Lock()
+		if m.Channel == "EBBO" {
+			ebbo = m
+		}
+		mu.Unlock()
+	}
+	l := x.Listings()[0]
+	m := quoter.Market{Symbol: l.Symbol, InstrumentID: l.InstrumentID, BaseAssetID: l.BaseAssetID, QuoteAssetID: l.QuoteAssetID}
+	tick := func(mid string) {
+		x.OnTick(l.Symbol, reference.Tick{Mid: d(mid), Bid: d(mid).Sub(d("0.5")), Ask: d(mid).Add(d("0.5")), BidSize: d("3"), AskSize: d("3")})
+	}
+	tick("100")
+	tick("101") // it doesn't follow the reference up
+	mu.Lock()
+	if !strings.Contains(string(ebbo.Data), `"price":"99"`) || strings.Contains(string(ebbo.Data), `"price":"101.5"`) {
+		t.Fatalf("EBBO %s", ebbo.Data)
+	}
+	mu.Unlock()
+	book := quoter.NewBook("cq", l.InstrumentID)
+	if _, err := x.Transport(m).Create(ctx, book.BeginTake(quoter.Buy, d("99"), d("0.4"), quoter.ArbBuyTake)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	tick("101")
+	mu.Lock()
+	defer mu.Unlock()
+	if !strings.Contains(string(ebbo.Data), `"qty":"0.6"`) {
+		t.Fatalf("after buying 0.4: %s", ebbo.Data)
+	}
+	if h := x.Holdings(); !h["BTC"].Equal(d("1.4")) {
+		t.Fatalf("holdings %v", h)
 	}
 }

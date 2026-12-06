@@ -31,8 +31,9 @@ const TOPUP_TITLE =
   "DeFi top-up: the bar is how far short the book is, as a share of its max position change, with the trigger marked. Past the trigger it asks DeFi on its interval " +
   "and shows the last quote's edge under the CeFi ask against what a buy needs, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
 const ARB_TITLE =
-  "DeFi arb: the bar is how far the CeFi best bid sits over the reference, against the threshold (the arb edge plus the CeFi taker fee and the DeFi fee). Over it, the bid " +
-  "has to stand the linger, then a DeFi quote is asked for on the check interval. Grey is below the threshold, amber waiting, green selling or buying back. Sorts by how close to firing";
+  "DeFi arb, on whichever side is nearer: the bar is how far the CeFi best bid sits over the reference, or the best ask under it, against the threshold (the arb edge plus the " +
+  "CeFi taker fee and the DeFi fee). Past it, the price has to stand the linger, then a DeFi quote is asked for on the check interval. Grey is below the threshold, amber waiting, " +
+  "green trading. Sorts by how close to firing";
 
 export function QuotingView({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symbol: string) => void }) {
   const phone = usePhone();

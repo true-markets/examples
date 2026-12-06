@@ -2581,48 +2581,50 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   );
 }
 
-// The arb: how far the CeFi bid sits over the reference against what it needs (the arb edge plus
-// both fees), how long it has stood there against the linger, what an arb now would sell, and
-// what holds it back.
+// The arb, both ways: how far the CeFi bid sits over the reference and the ask under it, each
+// against what it needs (the arb edge plus both fees); then, for the side nearer an arb, how long
+// it has stood against the linger and what an arb now would trade; the last quote; and what holds
+// it back.
 function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
   const base = s.market.baseSymbol;
   const ready = v.enabled && !v.blocker;
-  const over = v.bidOverRefBps;
-  const fill = over === null || v.thresholdBps <= 0 ? 0 : Math.max(0, Math.min(1, over / v.thresholdBps));
   const minEdge = Number(s.params.arbMinEdgeBps ?? 0);
   const need = `${minEdge} bps edge + ${v.takerFeeBps} bps CeFi taker fee + ${v.defiFeeBps === null ? "the DeFi fee (not known until a quote shows it)" : `${v.defiFeeBps.toFixed(1)} bps DeFi fee`}`;
   const digits = priceDigits(s);
   const l = v.last;
+  const near = v.near === "BUY" ? v.buy : v.sell;
+  const word = v.near === "BUY" ? "ask" : "bid";
   return (
     <Card
-      title={<span title="Sells into a CeFi bid that sits over the DeFi price, from what this book holds on CeFi, and buys the same amount back on DeFi">DeFi arb</span>}
+      title={
+        <span title="Trades the CeFi book against DeFi when they're far enough apart: sells into a CeFi bid over the DeFi price and buys it back on DeFi, or buys a CeFi ask under it and sells it on DeFi">
+          DeFi arb
+        </span>
+      }
       plain
       action={<Counts done={s.stats.arbs} asked={s.stats.arbQuotes} what="Arbs" />}
     >
       {!v.available ? (
-        <div className="text-faint">needs an API key (or paper mode): the buy-back goes through the gateway</div>
+        <div className="text-faint">needs an API key (or paper mode): the DeFi leg goes through the gateway</div>
       ) : (
         <div className="num text-xs">
-          <div className="flex items-baseline gap-2 whitespace-nowrap">
-            <span className="text-muted">Bid over ref</span>
-            <span className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")} title={v.enabled ? undefined : "off: turn on DeFi arb in the parameters"}>
-              {v.bid ? `bid ${fmtPrice(Number(v.bid), digits)}` : "no bid"}
-            </span>
-            <span className="ml-auto" title={`Needs ${v.thresholdBps.toFixed(0)} bps: ${need}`}>
-              {bps(over)} <span className="text-faint">/ {v.thresholdBps.toFixed(0)} bps</span>
-            </span>
-          </div>
-          <span className="mt-1 mb-1.5 block h-1.5 overflow-hidden rounded-full bg-raised" title={`The free pre-check: ${need}`}>
-            <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
-          </span>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
-            <Row label="Bid stood" title="How long the CeFi bid has stayed at one price over the threshold. A DeFi quote waits for the linger: a bid that sits there is usually someone's stuck order">
-              {v.stoodSecs === null ? <span className="text-faint">—</span> : `${Math.floor(v.stoodSecs)}s`} <span className="text-faint">/ {v.lingerSecs}s</span>
+          <ArbGap label="Bid over ref" side={v.sell} v={v} ready={ready && v.near === "SELL"} need={need} digits={digits} />
+          <ArbGap label="Ask under ref" side={v.buy} v={v} ready={ready && v.near === "BUY"} need={need} digits={digits} />
+          <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
+            <Row label={`${word === "bid" ? "Bid" : "Ask"} stood`} title={`How long the CeFi ${word} has stayed at one price past the threshold. A DeFi quote waits for the linger: one that sits there is usually someone's stuck order`}>
+              {near.stoodSecs === null ? <span className="text-faint">—</span> : `${Math.floor(near.stoodSecs)}s`} <span className="text-faint">/ {v.lingerSecs}s</span>
             </Row>
-            <Row label="Would sell" title="What an arb now would sell into the bid and buy back on DeFi: the least of the bid's size, the max arb size, the base free on CeFi and the USDC free to buy back with">
-              {Number(v.qty) > 0 ? (
+            <Row
+              label={v.near === "BUY" ? "Would buy" : "Would sell"}
+              title={
+                v.near === "BUY"
+                  ? "What an arb now would buy at the CeFi ask and sell on DeFi: the least of the ask's size, the max arb size, the USDC free on CeFi and the base the DeFi sale draws on. Then what it costs"
+                  : "What an arb now would sell into the CeFi bid and buy back on DeFi: the least of the bid's size, the max arb size, the base free on CeFi and the USDC free to buy back with. Then the DeFi quote it asks for"
+              }
+            >
+              {Number(near.qty) > 0 ? (
                 <>
-                  {fmtQty(v.qty, 6)} {base} <span className="text-faint">{fmtUsd(Number(v.spend))}</span>
+                  {fmtQty(near.qty, 6)} {base} <span className="text-faint">{fmtUsd(Number(near.usd))}</span>
                 </>
               ) : (
                 <span className="text-faint">—</span>
@@ -2632,12 +2634,13 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
               label="Last quote"
               title={
                 l
-                  ? `${ago(Date.parse(l.time))}, at ${new Date(l.time).toLocaleTimeString()}: the DeFi price all in against the CeFi bid ${fmtPrice(Number(l.bid), digits)}, and the edge after both fees. ${l.decision}`
+                  ? `${ago(Date.parse(l.time))}, at ${new Date(l.time).toLocaleTimeString()}: a DeFi ${l.side === "BUY" ? "sale" : "buy"}, its price all in against the CeFi ${l.side === "BUY" ? "ask" : "bid"} ${fmtPrice(Number(l.cefiPrice), digits)}, and the edge after both fees. ${l.decision}`
                   : "No DeFi quote asked for yet"
               }
             >
               {l ? (
                 <>
+                  <span className="text-faint">{l.side === "BUY" ? "sell" : "buy"}</span>{" "}
                   {Number(l.defiPrice) > 0 ? fmtPrice(Number(l.defiPrice), digits) : <span className="text-faint">failed</span>}{" "}
                   {l.edgeBps !== null && (
                     <>
@@ -2665,6 +2668,43 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
   );
 }
 
+// One side of the arb: the CeFi price past the reference against the threshold, as a number and a bar.
+function ArbGap({
+  label,
+  side,
+  v,
+  ready,
+  need,
+  digits,
+}: {
+  label: string;
+  side: QuoterArbView["sell"];
+  v: QuoterArbView;
+  ready: boolean;
+  need: string;
+  digits: number;
+}) {
+  const gap = side.gapBps;
+  const fill = gap === null || v.thresholdBps <= 0 ? 0 : Math.max(0, Math.min(1, gap / v.thresholdBps));
+  const sell = label.startsWith("Bid");
+  return (
+    <div title={`The free pre-check, needing ${v.thresholdBps.toFixed(0)} bps: ${need}. ${side.blocker}`}>
+      <div className="flex items-baseline gap-2 whitespace-nowrap">
+        <span className="text-muted">{label}</span>
+        <span className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")} title={v.enabled ? undefined : "off: turn on DeFi arb in the parameters"}>
+          {side.price ? `${sell ? "bid" : "ask"} ${fmtPrice(Number(side.price), digits)}` : sell ? "no bid" : "no ask"}
+        </span>
+        <span className="ml-auto">
+          {bps(gap)} <span className="text-faint">/ {v.thresholdBps.toFixed(0)} bps</span>
+        </span>
+      </div>
+      <span className="mt-0.5 mb-1 block h-1 overflow-hidden rounded-full bg-raised">
+        <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
+      </span>
+    </div>
+  );
+}
+
 // A DeFi card's count in its header: bought out of quoted.
 function Counts({ done, asked, what }: { done?: number; asked?: number; what: string }) {
   return (
@@ -2684,7 +2724,7 @@ function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string;
     <div className="num min-w-0 text-xs" title={t.result}>
       <div className="flex items-baseline gap-2 whitespace-nowrap">
         <span className={tone}>{t.stage}</span>
-        {t.kind === "arb buy" && <span className="rounded bg-info-soft px-1 text-[10px] text-info">arb</span>}
+        {t.kind && <span className="rounded bg-info-soft px-1 text-[10px] text-info">arb</span>}
         <span className="min-w-0 truncate">
           {fmtQty(t.qty, 6)} {base} <span className="text-faint">@</span> {fmtPrice(Number(t.price), digits)}
         </span>
@@ -2696,8 +2736,10 @@ function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string;
             <span className="truncate text-sell">{t.result}</span>
           ) : (
             <>
-              {t.kind === "arb buy" ? (
+              {t.kind === "arb defi buy" ? (
                 <span title="Under the CeFi bid the arb sold at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps under the bid sold</span>
+              ) : t.kind === "arb defi sell" ? (
+                <span title="Over the CeFi ask the arb bought at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps over the ask bought</span>
               ) : (
                 <span title="Under the CeFi best ask, the fee included">{t.edgeBps.toFixed(0)} bps under ask</span>
               )}

@@ -9,103 +9,135 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// DeFi arb: someone's CeFi bid sits over what the asset costs on DeFi. Sell into it from what the
-// book holds on CeFi, buy the same amount back on DeFi, and allocate that to CeFi. The position
-// ends where it started, so the max position change doesn't hold it back; the edge is the bid over
-// the DeFi price, less the CeFi taker fee and the DeFi fee.
+// DeFi arb: the CeFi book is far enough from what the asset trades at on DeFi to trade one against
+// the other. It runs both ways:
+//
+//   - Sell: someone's CeFi bid sits over the DeFi price. Sell into it from what the book holds on
+//     CeFi, buy the same amount back on DeFi, and allocate that to CeFi.
+//   - Buy: someone's CeFi ask sits under the DeFi price. Lift it, sell the same amount on DeFi (the
+//     gateway frees it from CeFi to pay), and allocate the USDC that brings to CeFi.
+//
+// Either way the position ends where it started, so the max position change doesn't hold it back,
+// and the edge is the gap between the two prices less the CeFi taker fee and the DeFi fee.
 //
 // It asks for a DeFi quote only when one is likely to pay, like the top-up (topup.go), and shares
 // its check interval (topUpCheckSecs), the quote budget every book shares (DefiBudget), and its
 // one-at-a-time slot:
 //
-//  1. Free pre-check: the CeFi best bid is at least the threshold over the reference: arbMinEdgeBps
-//     plus the CeFi taker fee plus the DeFi fee (as this book's last DeFi quote charged; nothing
-//     until one has). DeFi usually trades close to the reference, so a bid nearer it can't pay.
-//  2. The bid has stood at one price over the threshold for arbLingerSecs. Most such bids are
-//     someone's stuck order and stay; one that flickers would be gone before the quote is back.
-//  3. One quote, for the least of the bid's size (ours excluded), arbMaxUsd, the base free on
-//     CeFi and the USDC free to pay with.
-//  4. Sell on CeFi first, an IOC at the bid, only if the DeFi price clears it by arbMinEdgeBps
+//  1. Free pre-check: the CeFi best bid is over the reference, or the best ask under it, by at
+//     least the threshold: arbMinEdgeBps plus the CeFi taker fee plus the DeFi fee (as this book's
+//     last DeFi quote charged; nothing until one has). DeFi usually trades close to the reference,
+//     so a price nearer it can't pay.
+//  2. That price has stood over the threshold for arbLingerSecs. Most such prices are someone's
+//     stuck order and stay; one that flickers would be gone before the quote is back.
+//  3. One quote, for the least of the order's size (ours excluded), arbMaxUsd, and what's free:
+//     the base on CeFi and the USDC to buy back with (sell), or the USDC on CeFi to lift with and
+//     the base the DeFi sale draws on (buy).
+//  4. The CeFi leg first, an IOC at that price, only if the DeFi price clears it by arbMinEdgeBps
 //     after both fees. CeFi is the leg that can vanish; a DeFi quote holds for a minute.
-//  5. Buy back on DeFi what the IOC sold: the quote as it is when the IOC filled nearly all of it
-//     (a few percent over leaves the book a little long, bought cheap), or a fresh quote for what
-//     it did sell. If that can't be had at an edge, the book is left short and says so; a top-up
-//     can buy it back.
-//  6. From there it is a top-up: follow the DeFi order, count it, allocate it to CeFi.
+//  5. The DeFi leg for what the IOC filled: the quote as it is when the IOC filled nearly all of
+//     it, or a fresh quote for what it did fill. If that can't be had at an edge, the book is left
+//     with the position and says so; a top-up or the ladder can close it.
+//  6. From there it runs as a top-up does: follow the DeFi order, count it, allocate what it brought
+//     (the asset for a buy-back, USDC for a sale) to CeFi.
 //
-// The reference guard still applies: a bid past maxRefGapBps halts the book, and the arb with it.
-// A bid that far over the reference more likely means the reference is wrong.
+// The reference guard still applies: a price past maxRefGapBps halts the book, and the arb with it.
+// A price that far from the reference more likely means the reference is wrong.
 
-// ArbTake is how the arb's CeFi sell shows in the trade journal; ArbBuyKind its DeFi buy.
+// How the arb's legs show in the trade journal: the CeFi IOC as a take (ArbTake when it sells
+// into a bid, ArbBuyTake when it lifts an ask), the DeFi leg as ArbDefiBuyKind or ArbDefiSellKind.
 const (
-	ArbTake    TakeKind = "arb sell"
-	ArbBuyKind          = "arb buy"
+	ArbTake         TakeKind = "arb sell"
+	ArbBuyTake      TakeKind = "arb buy"
+	ArbDefiBuyKind           = "arb defi buy"
+	ArbDefiSellKind          = "arb defi sell"
 )
 
-// StageSelling is an arb's CeFi IOC in flight.
-const StageSelling = "selling on CeFi"
+// The arb's CeFi IOC in flight, and its DeFi sale settling.
+const (
+	StageSelling       = "selling on CeFi"
+	StageBuyingCefi    = "buying on CeFi"
+	StageSellingOnDefi = "selling on DeFi"
+)
 
 const (
 	arbIOCWait = 15 * time.Second // give up waiting on the IOC's last drop copy after this
-	// arbFullFill is how much of the quote the IOC must sell for the quote to be bought as it is.
+	// arbFullFill is how much of the quote the IOC must fill for the quote to be taken as it is.
 	arbFullFill = 0.95
-	// arbSpendBufferBps is how much more than the DeFi fee the quote spends over the size at the
+	// arbSpendBufferBps is how much more than the DeFi fee a buy-back spends over the size at the
 	// reference, so it buys at least what the IOC sells and the IOC isn't cut a size step short.
 	arbSpendBufferBps = 10
 )
 
 // arbState is one book's arb, guarded by the engine's lock.
 type arbState struct {
-	seenAt     time.Time       // when the best bid first stood over the threshold at seenBid
-	seenBid    decimal.Decimal // the price it stood at
-	defiFeeBps *float64        // the fee this book's last DeFi quote charged, in bps of its spend
-	run        *arbRun         // from the CeFi IOC until it has finished
+	seen       map[Side]arbSeen // when each side's best price first stood over the threshold
+	defiFeeBps *float64         // the fee this book's last DeFi quote charged, in bps of its notional
+	run        *arbRun          // from the CeFi IOC until it has finished
 	last       *ArbCheck
+}
+
+type arbSeen struct {
+	at    time.Time
+	price decimal.Decimal
 }
 
 // arbRun is an arb between its DeFi quote and the end of its CeFi IOC.
 type arbRun struct {
-	quote        DefiQuote
-	listing      DefiListing
-	cefiID       string
-	bid          decimal.Decimal
-	sentAt       time.Time
-	sold         decimal.Decimal // filled so far, from the drop copy
-	soldNotional decimal.Decimal
-	check        *ArbCheck
+	side           Side // the CeFi leg's
+	quote          DefiQuote
+	listing        DefiListing
+	cefiID         string
+	price          decimal.Decimal
+	sentAt         time.Time
+	filled         decimal.Decimal // so far, from the drop copy
+	filledNotional decimal.Decimal
+	check          *ArbCheck
 }
 
 // ArbCheck is the last DeFi quote the arb asked for, and what came of it.
 type ArbCheck struct {
 	Time      time.Time       `json:"time"`
-	Bid       decimal.Decimal `json:"bid"`       // the CeFi bid it was measured against
-	Qty       decimal.Decimal `json:"qty"`       // what the DeFi quote would buy
+	Side      Side            `json:"side"`      // the CeFi leg: SELL into a bid, BUY an ask
+	CefiPrice decimal.Decimal `json:"cefiPrice"` // the CeFi bid or ask it was measured against
+	Qty       decimal.Decimal `json:"qty"`       // what the DeFi quote would buy or sell
 	DefiPrice decimal.Decimal `json:"defiPrice"` // all in; zero when the quote failed
 	EdgeBps   *float64        `json:"edgeBps"`   // after both fees
-	Sold      decimal.Decimal `json:"sold"`      // what the CeFi IOC sold
+	Filled    decimal.Decimal `json:"filled"`    // what the CeFi IOC filled
 	Decision  string          `json:"decision"`  // what happened, or why not
+}
+
+// ArbSideView is one way the arb could trade, for the management screen.
+type ArbSideView struct {
+	// Price is the CeFi best bid (sell) or ask (buy); GapBps how far it sits past the reference
+	// toward an arb: the bid over it, the ask under it.
+	Price     *decimal.Decimal `json:"price"`
+	GapBps    *float64         `json:"gapBps"`
+	StoodSecs *float64         `json:"stoodSecs"` // how long it has stood over the threshold
+	Qty       decimal.Decimal  `json:"qty"`       // what an arb now would trade
+	Usd       decimal.Decimal  `json:"usd"`       // the DeFi quote it would ask for (sell), or what the CeFi buy costs (buy)
+	Blocker   string           `json:"blocker"`   // what stops this side, before the linger
 }
 
 // ArbView is the book's arb for the management screen.
 type ArbView struct {
 	Enabled   bool `json:"enabled"`
 	Available bool `json:"available"` // a DeFi venue is set up
-	// ThresholdBps is how far over the reference the CeFi bid must be: the arb edge, the CeFi
+	// ThresholdBps is how far past the reference a CeFi price must be: the arb edge, the CeFi
 	// taker fee (TakerFeeBps) and the DeFi fee (DefiFeeBps, nil until a quote has shown it).
-	ThresholdBps  float64          `json:"thresholdBps"`
-	TakerFeeBps   float64          `json:"takerFeeBps"`
-	DefiFeeBps    *float64         `json:"defiFeeBps"`
-	BidOverRefBps *float64         `json:"bidOverRefBps"`
-	Bid           *decimal.Decimal `json:"bid"`
-	StoodSecs     *float64         `json:"stoodSecs"` // how long the bid has stood over the threshold
-	LingerSecs    int              `json:"lingerSecs"`
-	Qty           decimal.Decimal  `json:"qty"`   // what an arb now would sell
-	Spend         decimal.Decimal  `json:"spend"` // and the DeFi quote it would ask for
-	// Blocker is why no quote goes out now ("" means one would).
+	ThresholdBps float64     `json:"thresholdBps"`
+	TakerFeeBps  float64     `json:"takerFeeBps"`
+	DefiFeeBps   *float64    `json:"defiFeeBps"`
+	LingerSecs   int         `json:"lingerSecs"`
+	Sell         ArbSideView `json:"sell"`
+	Buy          ArbSideView `json:"buy"`
+	// Near is the side nearer to an arb, which Blocker is about: why no quote goes out now ("" means
+	// one would).
+	Near        Side       `json:"near"`
 	Blocker     string     `json:"blocker"`
 	NextCheckAt *time.Time `json:"nextCheckAt,omitempty"`
-	Stage       string     `json:"stage,omitempty"` // selling on CeFi, while the IOC is out
-	// Current is the arb's buy-back on DeFi, once the CeFi leg has sold.
+	Stage       string     `json:"stage,omitempty"` // the CeFi IOC in flight
+	// Current is the arb's DeFi leg, once the CeFi leg has filled.
 	Current *TopUp    `json:"current,omitempty"`
 	Last    *ArbCheck `json:"last,omitempty"`
 }
@@ -117,6 +149,8 @@ type arbInput struct {
 	RefMid      decimal.Decimal
 	BestBid     *decimal.Decimal
 	BidQty      decimal.Decimal // at the best bid, ours excluded
+	BestAsk     *decimal.Decimal
+	AskQty      decimal.Decimal // at the best ask, ours excluded
 	FreeBase    decimal.Decimal
 	FreeQuote   decimal.Decimal
 	TakerFeeBps float64
@@ -124,69 +158,105 @@ type arbInput struct {
 }
 
 type arbPlan struct {
-	Bid   decimal.Decimal
-	Qty   decimal.Decimal // base to sell on CeFi and buy back on DeFi
-	Spend decimal.Decimal // the DeFi quote: qty at the reference price, plus the fee and a buffer
+	Side  Side
+	Price decimal.Decimal // the CeFi bid or ask
+	Qty   decimal.Decimal // base the IOC trades, and the DeFi leg the other way
+	// For a sell, the USDC the buy-back spends (qty at the reference, plus the fee and a buffer);
+	// for a buy, what the CeFi buy costs.
+	Usd decimal.Decimal
 }
 
-// arbThreshold is how far over the reference the CeFi bid must sit: the edge plus both fees.
+// arbThreshold is how far past the reference the CeFi price must sit: the edge plus both fees.
 func arbThreshold(p Params, takerFeeBps, defiFeeBps float64) float64 {
 	return p.ArbMinEdgeBps + takerFeeBps + defiFeeBps
 }
 
-// planArb decides from what's free to know whether a DeFi quote is worth asking for: the bid over
-// the reference against the threshold, and the size. The linger and the quote budget come after.
-func planArb(in arbInput) (plan *arbPlan, bidOverRef *float64, blocker string) {
+// planArb decides from what's free to know whether a DeFi quote is worth asking for on one side:
+// the CeFi price past the reference against the threshold, and the size. The linger and the quote
+// budget come after.
+func planArb(in arbInput, side Side) (plan *arbPlan, gap *float64, blocker string) {
 	p := in.Params
-	if in.BestBid != nil && in.RefMid.IsPositive() {
-		v := in.BestBid.Sub(in.RefMid).Div(in.RefMid).Mul(tenK).InexactFloat64()
-		bidOverRef = &v
+	px, avail, word, past := in.BestBid, in.BidQty, "bid", "over"
+	if side == Buy {
+		px, avail, word, past = in.BestAsk, in.AskQty, "ask", "under"
+	}
+	if px != nil && in.RefMid.IsPositive() {
+		v := px.Sub(in.RefMid).Div(in.RefMid).Mul(tenK).InexactFloat64()
+		if side == Buy {
+			v = -v
+		}
+		gap = &v
 	}
 	need := arbThreshold(p, in.TakerFeeBps, in.DefiFeeBps)
 	switch {
-	case in.BestBid == nil || !in.BidQty.IsPositive():
-		return nil, bidOverRef, "no CeFi bid but ours"
+	case px == nil || !avail.IsPositive():
+		return nil, gap, fmt.Sprintf("no CeFi %s but ours", word)
 	case !in.RefMid.IsPositive():
-		return nil, bidOverRef, "no reference price"
-	case *bidOverRef < need:
-		return nil, bidOverRef, fmt.Sprintf("CeFi bid %.0f bps over the reference; needs %.0f", *bidOverRef, need)
+		return nil, gap, "no reference price"
+	case *gap < need:
+		return nil, gap, fmt.Sprintf("CeFi %s %.0f bps %s the reference; needs %.0f", word, *gap, past, need)
 	case !p.ArbMaxUsd.IsPositive():
-		return nil, bidOverRef, "max arb size is 0"
+		return nil, gap, "max arb size is 0"
 	}
-	bid := *in.BestBid
-	// The quote spends a little over qty at the reference, for the DeFi fee and a buffer, so what
-	// it buys covers what the IOC sells.
-	perUnit := in.RefMid.Mul(decimal.NewFromFloat(1 + (in.DefiFeeBps+arbSpendBufferBps)/10_000))
-	qty := decimal.Min(in.BidQty, p.ArbMaxUsd.Div(bid), in.FreeBase, in.FreeQuote.Div(perUnit))
-	qty = formatSize(bid, qty, IncrementsFor(bid))
-	spend := qty.Mul(perUnit).Round(2)
+	price := *px
+	if side == Sell {
+		// The buy-back spends a little over qty at the reference, for the DeFi fee and a buffer, so
+		// what it buys covers what the IOC sells.
+		perUnit := in.RefMid.Mul(decimal.NewFromFloat(1 + (in.DefiFeeBps+arbSpendBufferBps)/10_000))
+		qty := decimal.Min(avail, p.ArbMaxUsd.Div(price), in.FreeBase, in.FreeQuote.Div(perUnit))
+		qty = formatSize(price, qty, IncrementsFor(price))
+		spend := qty.Mul(perUnit).Round(2)
+		switch {
+		case !in.FreeBase.IsPositive():
+			return nil, gap, "no base free on CeFi to sell"
+		case in.FreeQuote.LessThan(decimal.NewFromInt(minTopUpSpend)):
+			return nil, gap, "no free USDC to buy back with"
+		case !qty.IsPositive() || spend.LessThan(decimal.NewFromInt(minTopUpSpend)):
+			return nil, gap, "arb would be under $1"
+		}
+		return &arbPlan{Side: Sell, Price: price, Qty: qty, Usd: spend}, gap, ""
+	}
+	// Lifting the ask pays the taker fee on top. The DeFi sale draws on the base the book holds
+	// (the gateway frees it from CeFi), which the IOC puts back.
+	perUnit := price.Mul(decimal.NewFromFloat(1 + in.TakerFeeBps/10_000))
+	qty := decimal.Min(avail, p.ArbMaxUsd.Div(price), in.FreeQuote.Div(perUnit), in.FreeBase)
+	qty = formatSize(price, qty, IncrementsFor(price))
+	cost := qty.Mul(price).Round(2)
 	switch {
-	case !in.FreeBase.IsPositive():
-		return nil, bidOverRef, "no base free on CeFi to sell"
 	case in.FreeQuote.LessThan(decimal.NewFromInt(minTopUpSpend)):
-		return nil, bidOverRef, "no free USDC to buy back with"
-	case !qty.IsPositive() || spend.LessThan(decimal.NewFromInt(minTopUpSpend)):
-		return nil, bidOverRef, "arb would be under $1"
+		return nil, gap, "no free USDC on CeFi to buy with"
+	case !in.FreeBase.IsPositive():
+		return nil, gap, "no base free for the DeFi sale to draw on"
+	case !qty.IsPositive() || cost.LessThan(decimal.NewFromInt(minTopUpSpend)):
+		return nil, gap, "arb would be under $1"
 	}
-	return &arbPlan{Bid: bid, Qty: qty, Spend: spend}, bidOverRef, ""
+	return &arbPlan{Side: Buy, Price: price, Qty: qty, Usd: cost}, gap, ""
 }
 
-// arbEdge is what selling at bid and buying back at defiPrice (all in) keeps, in bps of the DeFi
-// price, after the CeFi taker fee.
-func arbEdge(bid, defiPrice decimal.Decimal, takerFeeBps float64) float64 {
-	if !defiPrice.IsPositive() {
+// arbEdge is what the two legs keep, in bps, after the CeFi taker fee: selling at the CeFi bid and
+// buying back at the DeFi price (all in), or buying at the CeFi ask and selling at the DeFi price.
+func arbEdge(side Side, cefi, defiPrice decimal.Decimal, takerFeeBps float64) float64 {
+	if !defiPrice.IsPositive() || !cefi.IsPositive() {
 		return 0
 	}
-	net := bid.Mul(decimal.NewFromFloat(1 - takerFeeBps/10_000))
-	return net.Sub(defiPrice).Div(defiPrice).Mul(tenK).InexactFloat64()
+	if side == Sell {
+		net := cefi.Mul(decimal.NewFromFloat(1 - takerFeeBps/10_000))
+		return net.Sub(defiPrice).Div(defiPrice).Mul(tenK).InexactFloat64()
+	}
+	cost := cefi.Mul(decimal.NewFromFloat(1 + takerFeeBps/10_000))
+	return defiPrice.Sub(cost).Div(cost).Mul(tenK).InexactFloat64()
 }
 
-// judgeArbQuote decides on a DeFi quote against the bid: go, or why not.
-func judgeArbQuote(q DefiQuote, bid decimal.Decimal, p Params, takerFeeBps float64) (edge *float64, reason string) {
+// judgeArbQuote decides on a DeFi quote against the CeFi price: go, or why not.
+func judgeArbQuote(side Side, q DefiQuote, cefi decimal.Decimal, p Params, takerFeeBps float64) (edge *float64, reason string) {
 	price := q.Price()
-	if price.IsPositive() && bid.IsPositive() {
-		v := arbEdge(bid, price, takerFeeBps)
+	if price.IsPositive() && cefi.IsPositive() {
+		v := arbEdge(side, cefi, price, takerFeeBps)
 		edge = &v
+	}
+	word := "bid"
+	if side == Buy {
+		word = "ask"
 	}
 	switch {
 	case !q.Executable:
@@ -194,11 +264,11 @@ func judgeArbQuote(q DefiQuote, bid decimal.Decimal, p Params, takerFeeBps float
 	case len(q.Issues) > 0:
 		return edge, "the gateway flagged the quote: " + strings.Join(q.Issues, "; ")
 	case !price.IsPositive():
-		return edge, "the quote buys nothing"
-	case !bid.IsPositive():
-		return edge, "the CeFi bid is gone"
+		return edge, "the quote trades nothing"
+	case !cefi.IsPositive():
+		return edge, "the CeFi " + word + " is gone"
 	case *edge < p.ArbMinEdgeBps:
-		return edge, fmt.Sprintf("DeFi %s against the CeFi bid %s keeps %.0f bps after fees; needs %.0f", price.StringFixed(4), bid, *edge, p.ArbMinEdgeBps)
+		return edge, fmt.Sprintf("DeFi %s against the CeFi %s %s keeps %.0f bps after fees; needs %.0f", price.StringFixed(4), word, cefi, *edge, p.ArbMinEdgeBps)
 	}
 	return edge, ""
 }
@@ -207,7 +277,10 @@ func judgeArbQuote(q DefiQuote, bid decimal.Decimal, p Params, takerFeeBps float
 
 // arbInputLocked gathers what planArb needs.
 func (e *Engine) arbInputLocked() arbInput {
-	in := arbInput{BestBid: e.bestBid, FreeBase: e.ledger.Free(e.market.BaseAssetID), FreeQuote: e.ledger.Free(e.market.QuoteAssetID)}
+	in := arbInput{
+		BestBid: e.bestBid, BestAsk: e.bestAsk,
+		FreeBase: e.ledger.Free(e.market.BaseAssetID), FreeQuote: e.ledger.Free(e.market.QuoteAssetID),
+	}
 	if e.ref != nil {
 		in.RefMid = e.ref.Mid
 	}
@@ -216,19 +289,22 @@ func (e *Engine) arbInputLocked() arbInput {
 	if e.arb.defiFeeBps != nil {
 		in.DefiFeeBps = *e.arb.defiFeeBps
 	}
-	in.BidQty = e.externalBidLocked()
+	in.BidQty, in.AskQty = e.externalLocked(Buy), e.externalLocked(Sell)
 	return in
 }
 
-// externalBidLocked is what other people show at the best bid: our own quotes there aren't
-// liquidity an IOC can take.
-func (e *Engine) externalBidLocked() decimal.Decimal {
-	if e.bestBid == nil {
+// externalLocked is what other people show at the best price on one side of the book (Buy: the
+// bid): our own quotes there aren't liquidity an IOC can take.
+func (e *Engine) externalLocked(side Side) decimal.Decimal {
+	px, qty := e.bestBid, e.bestBidQty
+	if side == Sell {
+		px, qty = e.bestAsk, e.bestAskQty
+	}
+	if px == nil {
 		return decimal.Zero
 	}
-	qty := e.bestBidQty
 	for _, o := range e.book.Snapshot() {
-		if !o.Take && o.Side == Buy && o.EffectivePrice().Equal(*e.bestBid) {
+		if !o.Take && o.Side == side && o.EffectivePrice().Equal(*px) {
 			qty = qty.Sub(o.EffectiveLeaves())
 		}
 	}
@@ -244,7 +320,7 @@ func (e *Engine) arbBlockerLocked() string {
 	case !e.params.Arb:
 		return "off"
 	case e.arb.run != nil:
-		return "an arb is selling on CeFi"
+		return "an arb is " + arbStage(e.arb.run.side)
 	case e.topUp.current != nil:
 		return "a DeFi " + e.topUp.current.label() + " is in progress"
 	case e.topUp.listing == nil && e.topUp.listingErr != "":
@@ -261,18 +337,44 @@ func (e *Engine) arbBlockerLocked() string {
 	return ""
 }
 
-// lingerLocked keeps the clock on how long the best bid has stood over the threshold at one price,
-// and says how long that is (zero when it isn't).
-func (e *Engine) lingerLocked(over bool) time.Duration {
+func arbStage(side Side) string {
+	if side == Buy {
+		return StageBuyingCefi
+	}
+	return StageSelling
+}
+
+// lingerLocked keeps the clock on how long one side's best price has stood over the threshold at
+// one price, and says how long that is (zero when it isn't).
+func (e *Engine) lingerLocked(side Side, over bool) time.Duration {
 	st := &e.arb
-	if !over || e.bestBid == nil {
-		st.seenAt, st.seenBid = time.Time{}, decimal.Zero
+	if st.seen == nil {
+		st.seen = map[Side]arbSeen{}
+	}
+	px := e.bestBid
+	if side == Buy {
+		px = e.bestAsk
+	}
+	if !over || px == nil {
+		delete(st.seen, side)
 		return 0
 	}
-	if st.seenAt.IsZero() || !st.seenBid.Equal(*e.bestBid) {
-		st.seenAt, st.seenBid = time.Now(), *e.bestBid
+	s, ok := st.seen[side]
+	if !ok || !s.price.Equal(*px) {
+		s = arbSeen{at: time.Now(), price: *px}
+		st.seen[side] = s
 	}
-	return time.Since(st.seenAt)
+	return time.Since(s.at)
+}
+
+// stoodLocked is how long one side has stood, without moving the clock: nil when it isn't over.
+func (e *Engine) stoodLocked(side Side) *float64 {
+	s, ok := e.arb.seen[side]
+	if !ok {
+		return nil
+	}
+	v := time.Since(s.at).Seconds()
+	return &v
 }
 
 // stepArb runs from the top-up loop, once a second, when no top-up holds the slot.
@@ -281,7 +383,7 @@ func (e *Engine) stepArb(ctx context.Context) {
 	run := e.arb.run
 	e.mu.Unlock()
 	if run != nil {
-		e.followArbSell(ctx, run)
+		e.followArbIOC(ctx, run)
 		return
 	}
 	e.checkArb(ctx)
@@ -290,17 +392,24 @@ func (e *Engine) stepArb(ctx context.Context) {
 func (e *Engine) checkArb(ctx context.Context) {
 	e.mu.Lock()
 	if e.defi == nil || !e.params.Arb {
-		e.lingerLocked(false)
+		e.lingerLocked(Sell, false)
+		e.lingerLocked(Buy, false)
 		e.mu.Unlock()
 		return
 	}
 	e.ensureListingLocked(ctx)
 	st := &e.arb
 	in := e.arbInputLocked()
-	plan, _, blocker := planArb(in)
-	stood := e.lingerLocked(plan != nil)
-	if blocker != "" || e.arbBlockerLocked() != "" || e.topUp.listing == nil ||
-		stood < time.Duration(e.params.ArbLingerSecs)*time.Second ||
+	// Both sides keep their linger clocks; the first that has stood the linger goes.
+	var plan *arbPlan
+	for _, side := range []Side{Sell, Buy} {
+		pl, _, why := planArb(in, side)
+		stood := e.lingerLocked(side, pl != nil)
+		if plan == nil && why == "" && stood >= time.Duration(e.params.ArbLingerSecs)*time.Second {
+			plan = pl
+		}
+	}
+	if plan == nil || e.arbBlockerLocked() != "" || e.topUp.listing == nil ||
 		time.Since(e.topUp.lastQuote) < time.Duration(e.params.TopUpCheckSecs)*time.Second {
 		e.mu.Unlock()
 		return
@@ -310,16 +419,28 @@ func (e *Engine) checkArb(ctx context.Context) {
 		return
 	}
 	e.topUp.lastQuote = time.Now()
-	spend := e.ledger.SetAside(e.market.QuoteAssetID, plan.Spend)
-	e.topUp.aside = spend
+	// Kept from every book until the arb is through: the USDC a buy-back spends, or the base a DeFi
+	// sale draws on.
+	asset, want := e.market.QuoteAssetID, plan.Usd
+	if plan.Side == Buy {
+		asset, want = e.market.BaseAssetID, plan.Qty
+	}
+	got := e.ledger.SetAside(asset, want)
+	e.topUp.aside, e.topUp.asideAsset = got, asset
 	listing := *e.topUp.listing
 	e.stats.ArbQuotes++
 	e.mu.Unlock()
 
-	q, err := e.defi.QuoteBuy(ctx, listing, spend)
+	var q DefiQuote
+	var err error
+	if plan.Side == Sell {
+		q, err = e.defi.QuoteBuy(ctx, listing, got)
+	} else {
+		q, err = e.defi.QuoteSell(ctx, listing, got)
+	}
 
 	e.mu.Lock()
-	check := &ArbCheck{Time: time.Now()}
+	check := &ArbCheck{Time: time.Now(), Side: plan.Side}
 	st.last = check
 	if err != nil {
 		e.releaseAsideLocked()
@@ -333,22 +454,35 @@ func (e *Engine) checkArb(ctx context.Context) {
 		e.mu.Unlock()
 		return
 	}
-	if q.Spend.IsPositive() {
-		fee := q.Fee.Div(q.Spend).Mul(tenK).InexactFloat64()
+	if notional := q.Price().Mul(q.Base()); notional.IsPositive() {
+		fee := q.Fee.Div(notional).Mul(tenK).InexactFloat64()
 		st.defiFeeBps = &fee
 	}
-	// Measured against the bid now, not when the quote was asked for.
+	// Measured against the CeFi price now, not when the quote was asked for.
 	in = e.arbInputLocked()
-	if in.BestBid != nil {
-		check.Bid = *in.BestBid
+	px, avail := in.BestBid, in.BidQty
+	if plan.Side == Buy {
+		px, avail = in.BestAsk, in.AskQty
 	}
-	check.Qty, check.DefiPrice = q.Receive, q.Price()
-	edge, reason := judgeArbQuote(q, check.Bid, in.Params, in.TakerFeeBps)
+	if px != nil {
+		check.CefiPrice = *px
+	}
+	check.Qty, check.DefiPrice = q.Base(), q.Price()
+	edge, reason := judgeArbQuote(plan.Side, q, check.CefiPrice, in.Params, in.TakerFeeBps)
 	check.EdgeBps = edge
-	// No more than planned (the max arb size), nor than the quote buys back.
-	qty := formatSize(check.Bid, decimal.Min(q.Receive, plan.Qty, in.BidQty, in.FreeBase), IncrementsFor(check.Bid))
+	// No more than planned (the max arb size), nor than the DeFi leg covers, nor than is there.
+	qty := decimal.Zero
+	if check.CefiPrice.IsPositive() {
+		limit := decimal.Min(q.Base(), plan.Qty, avail)
+		if plan.Side == Sell {
+			limit = decimal.Min(limit, in.FreeBase)
+		} else {
+			limit = decimal.Min(limit, in.FreeQuote.Div(check.CefiPrice.Mul(decimal.NewFromFloat(1+in.TakerFeeBps/10_000))))
+		}
+		qty = formatSize(check.CefiPrice, limit, IncrementsFor(check.CefiPrice))
+	}
 	if reason == "" && !qty.IsPositive() {
-		reason = "nothing left to sell into at the bid"
+		reason = "nothing left to trade at the CeFi price"
 	}
 	if reason != "" {
 		e.releaseAsideLocked()
@@ -359,7 +493,7 @@ func (e *Engine) checkArb(ctx context.Context) {
 	}
 	e.mu.Unlock()
 
-	// Sell first: the bid is the leg that can vanish.
+	// The CeFi leg first: it's the one that can vanish.
 	if !e.pacer.Take() {
 		e.mu.Lock()
 		e.releaseAsideLocked()
@@ -368,29 +502,37 @@ func (e *Engine) checkArb(ctx context.Context) {
 		return
 	}
 	var o *Order
-	e.ledger.Reserve(e.book, e.market.BaseAssetID, decimal.Zero, func(room decimal.Decimal) {
-		if n := fit(Sell, check.Bid, qty, decimal.Zero, room); n.IsPositive() {
-			o = e.book.BeginTake(Sell, check.Bid, n, ArbTake)
+	pays, kind := e.market.BaseAssetID, ArbTake
+	if plan.Side == Buy {
+		pays, kind = e.market.QuoteAssetID, ArbBuyTake
+	}
+	e.ledger.Reserve(e.book, pays, decimal.Zero, func(room decimal.Decimal) {
+		if n := fit(plan.Side, check.CefiPrice, qty, decimal.Zero, room); n.IsPositive() {
+			o = e.book.BeginTake(plan.Side, check.CefiPrice, n, kind)
 		}
 	})
 	e.mu.Lock()
 	if o == nil {
 		e.releaseAsideLocked()
-		check.Decision = "no base free to sell when it came to it"
+		check.Decision = "nothing free to trade on CeFi when it came to it"
 		e.mu.Unlock()
 		return
 	}
-	e.arb.run = &arbRun{quote: q, listing: listing, cefiID: o.ExternalID, bid: check.Bid, sentAt: time.Now(), check: check}
+	e.arb.run = &arbRun{side: plan.Side, quote: q, listing: listing, cefiID: o.ExternalID, price: check.CefiPrice, sentAt: time.Now(), check: check}
 	e.stats.Takes++
-	check.Decision = "selling on CeFi"
-	e.eventLocked("take", fmt.Sprintf("DeFi arb: SELL %s %s @ %s on CeFi, to buy back on DeFi at %s (%.0f bps after fees)",
-		o.Qty, e.market.BaseSymbol, o.Price, check.DefiPrice.StringFixed(4), *edge))
+	check.Decision = arbStage(plan.Side)
+	then := "buy back"
+	if plan.Side == Buy {
+		then = "sell"
+	}
+	e.eventLocked("take", fmt.Sprintf("DeFi arb: %s %s %s @ %s on CeFi, to %s on DeFi at %s (%.0f bps after fees)",
+		plan.Side, o.Qty, e.market.BaseSymbol, o.Price, then, check.DefiPrice.StringFixed(4), *edge))
 	e.mu.Unlock()
 	id, err := e.tx.Create(ctx, o)
 	if err == nil && id != "" {
 		e.book.SetOrderID(o.ExternalID, id)
 	}
-	e.after(Step{Kind: Create, Side: Sell, Level: TakeLevel, Price: o.Price, Qty: o.Qty}, o.ExternalID, err)
+	e.after(Step{Kind: Create, Side: plan.Side, Level: TakeLevel, Price: o.Price, Qty: o.Qty}, o.ExternalID, err)
 }
 
 // ensureListingLocked finds the DeFi listing once (and again a minute after a failure). It drops
@@ -412,23 +554,23 @@ func (e *Engine) ensureListingLocked(ctx context.Context) {
 }
 
 // arbHalfwayLocked reports an arb part way through: its CeFi leg has moved the position and its
-// DeFi leg hasn't yet put it back. Takes wait, or the profit taker would close a short that the
-// buy-back is about to close.
+// DeFi leg hasn't yet put it back. Takes wait, or the profit taker would close a position that the
+// DeFi leg is about to close.
 func (e *Engine) arbHalfwayLocked() bool {
 	cur := e.topUp.current
-	return e.arb.run != nil || (cur != nil && cur.Kind == ArbBuyKind && cur.Stage == StageBuying)
+	return e.arb.run != nil || (cur != nil && cur.isArb() && (cur.Stage == StageBuying || cur.Stage == StageSellingOnDefi))
 }
 
-// arbFillLocked counts a fill of the arb's IOC toward what it has to buy back.
+// arbFillLocked counts a fill of the arb's IOC toward what the DeFi leg has to trade.
 func (e *Engine) arbFillLocked(f Fill) {
 	if r := e.arb.run; r != nil && f.ExternalID == r.cefiID {
-		r.sold = r.sold.Add(f.Qty)
-		r.soldNotional = r.soldNotional.Add(f.Qty.Mul(f.Price))
+		r.filled = r.filled.Add(f.Qty)
+		r.filledNotional = r.filledNotional.Add(f.Qty.Mul(f.Price))
 	}
 }
 
-// followArbSell waits for the IOC to finish, then buys back on DeFi what it sold.
-func (e *Engine) followArbSell(ctx context.Context, r *arbRun) {
+// followArbIOC waits for the IOC to finish, then trades on DeFi what it filled.
+func (e *Engine) followArbIOC(ctx context.Context, r *arbRun) {
 	e.mu.Lock()
 	if _, live := e.book.Get(r.cefiID); live && time.Since(r.sentAt) < arbIOCWait {
 		e.mu.Unlock()
@@ -436,27 +578,35 @@ func (e *Engine) followArbSell(ctx context.Context, r *arbRun) {
 	}
 	e.arb.run = nil
 	check := r.check
-	check.Sold = r.sold
-	if !r.sold.IsPositive() {
+	check.Filled = r.filled
+	word := "bid"
+	if r.side == Buy {
+		word = "ask"
+	}
+	if !r.filled.IsPositive() {
 		e.releaseAsideLocked()
-		check.Decision = "the bid was gone: the IOC sold nothing, and the DeFi quote is left unexecuted"
+		check.Decision = fmt.Sprintf("the %s was gone: the IOC filled nothing, and the DeFi quote is left unexecuted", word)
 		e.eventLocked("info", "DeFi arb: "+check.Decision)
 		e.mu.Unlock()
 		return
 	}
-	bid := r.soldNotional.Div(r.sold) // what it really sold at
+	px := r.filledNotional.Div(r.filled) // what it really traded at
 	takerFee := e.feesLocked(e.params).TakerBps
 	p := e.params
 	e.mu.Unlock()
 
 	q := r.quote
-	if r.sold.LessThan(q.Receive.Mul(decimal.NewFromFloat(arbFullFill))) {
-		// Sold less than the quote buys: ask again for what it did sell.
-		fresh, why := e.requoteArb(ctx, r, bid, p, takerFee)
+	if r.filled.LessThan(q.Base().Mul(decimal.NewFromFloat(arbFullFill))) {
+		// Filled less than the quote covers: ask again for what it did fill.
+		fresh, why := e.requoteArb(ctx, r, px, p, takerFee)
 		if why != "" {
 			e.mu.Lock()
 			e.releaseAsideLocked()
-			check.Decision = fmt.Sprintf("sold %s on CeFi but didn't buy it back: %s. The book is %s short until a top-up or the ladder buys it", r.sold, why, r.sold)
+			if r.side == Buy {
+				check.Decision = fmt.Sprintf("bought %s on CeFi but didn't sell it on DeFi: %s. The book is %s long until the ladder sells it", r.filled, why, r.filled)
+			} else {
+				check.Decision = fmt.Sprintf("sold %s on CeFi but didn't buy it back: %s. The book is %s short until a top-up or the ladder buys it", r.filled, why, r.filled)
+			}
 			e.eventLocked("warn", "DeFi arb: "+check.Decision)
 			e.mu.Unlock()
 			return
@@ -466,8 +616,12 @@ func (e *Engine) followArbSell(ctx context.Context, r *arbRun) {
 
 	e.mu.Lock()
 	cur := &TopUp{
-		Kind: ArbBuyKind, OrderID: q.OrderID, Stage: StageBuying, StartedAt: time.Now(), checkedAt: time.Now(),
-		Spend: q.Spend, Qty: q.Receive, Fee: q.Fee, CefiAsk: bid, EdgeBps: arbEdge(bid, q.Price(), takerFee),
+		Kind: ArbDefiBuyKind, OrderID: q.OrderID, Stage: StageBuying, StartedAt: time.Now(), checkedAt: time.Now(),
+		Spend: q.Spend, Qty: q.Receive, Fee: q.Fee, CefiAsk: px, EdgeBps: arbEdge(r.side, px, q.Price(), takerFee),
+	}
+	if r.side == Buy {
+		// A sale: Spend is the USDC it brings, after the fee, and Qty the base it sells.
+		cur.Kind, cur.Stage, cur.Spend, cur.Qty = ArbDefiSellKind, StageSellingOnDefi, q.Receive, q.Spend
 	}
 	cur.Price = cur.priceBeforeFee()
 	e.topUp.current = cur
@@ -479,19 +633,29 @@ func (e *Engine) followArbSell(ctx context.Context, r *arbRun) {
 	defer e.mu.Unlock()
 	if err != nil {
 		e.releaseAsideLocked()
-		check.Decision = fmt.Sprintf("sold %s on CeFi but the DeFi buy didn't execute: %v", r.sold, err)
+		if r.side == Buy {
+			check.Decision = fmt.Sprintf("bought %s on CeFi but the DeFi sale didn't execute: %v", r.filled, err)
+		} else {
+			check.Decision = fmt.Sprintf("sold %s on CeFi but the DeFi buy didn't execute: %v", r.filled, err)
+		}
 		e.finishTopUpLocked(cur, StageFailed, check.Decision)
 		return
 	}
 	e.stats.Arbs++
-	check.Decision = fmt.Sprintf("sold %s at %s on CeFi; buying %s back on DeFi", r.sold, bid.StringFixed(4), cur.Qty.StringFixed(6))
+	if r.side == Buy {
+		check.Decision = fmt.Sprintf("bought %s at %s on CeFi; selling %s on DeFi", r.filled, px.StringFixed(4), cur.Qty.StringFixed(6))
+		e.eventLocked("take", fmt.Sprintf("DeFi arb: selling %s %s for %s %s on %s, %.0f bps after fees",
+			cur.Qty.StringFixed(6), e.market.BaseSymbol, cur.Spend.StringFixed(2), QuoteUnit(e.market.QuoteSymbol), chainName(r.listing), cur.EdgeBps))
+		return
+	}
+	check.Decision = fmt.Sprintf("sold %s at %s on CeFi; buying %s back on DeFi", r.filled, px.StringFixed(4), cur.Qty.StringFixed(6))
 	e.eventLocked("take", fmt.Sprintf("DeFi arb: buying %s %s for %s %s on %s, %.0f bps after fees",
 		cur.Qty.StringFixed(6), e.market.BaseSymbol, cur.Spend.StringFixed(2), QuoteUnit(e.market.QuoteSymbol), chainName(r.listing), cur.EdgeBps))
 }
 
-// requoteArb asks for a DeFi quote for what the IOC sold, and judges it against what it sold at.
-// It needs the quote budget but not the check interval: the short is already there.
-func (e *Engine) requoteArb(ctx context.Context, r *arbRun, bid decimal.Decimal, p Params, takerFee float64) (DefiQuote, string) {
+// requoteArb asks for a DeFi quote for what the IOC filled, and judges it against what it traded
+// at. It needs the quote budget but not the check interval: the position is already there.
+func (e *Engine) requoteArb(ctx context.Context, r *arbRun, px decimal.Decimal, p Params, takerFee float64) (DefiQuote, string) {
 	if ok, _ := e.defiBudget.Take(); !ok {
 		return DefiQuote{}, "no DeFi quote left in the budget"
 	}
@@ -499,8 +663,13 @@ func (e *Engine) requoteArb(ctx context.Context, r *arbRun, bid decimal.Decimal,
 	e.topUp.lastQuote = time.Now()
 	e.stats.ArbQuotes++
 	e.mu.Unlock()
-	spend := r.sold.Mul(r.quote.Price()).Round(2)
-	q, err := e.defi.QuoteBuy(ctx, r.listing, spend)
+	var q DefiQuote
+	var err error
+	if r.side == Buy {
+		q, err = e.defi.QuoteSell(ctx, r.listing, r.filled)
+	} else {
+		q, err = e.defi.QuoteBuy(ctx, r.listing, r.filled.Mul(r.quote.Price()).Round(2))
+	}
 	if err != nil {
 		if isRateLimitErr(err) {
 			e.mu.Lock()
@@ -509,7 +678,7 @@ func (e *Engine) requoteArb(ctx context.Context, r *arbRun, bid decimal.Decimal,
 		}
 		return DefiQuote{}, "the DeFi quote failed: " + err.Error()
 	}
-	if _, why := judgeArbQuote(q, bid, p, takerFee); why != "" {
+	if _, why := judgeArbQuote(r.side, q, px, p, takerFee); why != "" {
 		return DefiQuote{}, why
 	}
 	return q, ""
@@ -521,7 +690,7 @@ func (e *Engine) arbViewLocked() *ArbView {
 	in := e.arbInputLocked()
 	v := &ArbView{
 		Enabled: e.params.Arb, Available: e.defi != nil, LingerSecs: e.params.ArbLingerSecs,
-		TakerFeeBps: in.TakerFeeBps, Bid: e.bestBid,
+		TakerFeeBps:  in.TakerFeeBps,
 		ThresholdBps: arbThreshold(in.Params, in.TakerFeeBps, in.DefiFeeBps),
 	}
 	// Copies: the arb goes on writing to its own after the lock is let go.
@@ -534,21 +703,36 @@ func (e *Engine) arbViewLocked() *ArbView {
 		v.DefiFeeBps = &f
 	}
 	if st.run != nil {
-		v.Stage = StageSelling
+		v.Stage = arbStage(st.run.side)
 	}
-	if cur := e.topUp.current; cur != nil && cur.Kind == ArbBuyKind {
+	if cur := e.topUp.current; cur != nil && cur.isArb() {
 		c := *cur
 		v.Current = &c
 	}
-	plan, bidOverRef, blocker := planArb(in)
-	v.BidOverRefBps = bidOverRef
-	if plan != nil {
-		v.Qty, v.Spend = plan.Qty, plan.Spend
-		if !st.seenAt.IsZero() {
-			s := time.Since(st.seenAt).Seconds()
-			v.StoodSecs = &s
+	for _, side := range []Side{Sell, Buy} {
+		sv := &v.Sell
+		sv.Price = e.bestBid
+		if side == Buy {
+			sv = &v.Buy
+			sv.Price = e.bestAsk
+		}
+		plan, gap, blocker := planArb(in, side)
+		sv.GapBps, sv.Blocker = gap, blocker
+		if plan != nil {
+			sv.Qty, sv.Usd = plan.Qty, plan.Usd
+			sv.StoodSecs = e.stoodLocked(side)
 		}
 	}
+	// The nearer side is the one further past the reference toward an arb.
+	v.Near = Sell
+	if g := v.Buy.GapBps; g != nil && (v.Sell.GapBps == nil || *g > *v.Sell.GapBps) {
+		v.Near = Buy
+	}
+	near, word := &v.Sell, "bid"
+	if v.Near == Buy {
+		near, word = &v.Buy, "ask"
+	}
+	blocker := near.Blocker
 	if b := e.arbBlockerLocked(); b != "" {
 		blocker = b
 	} else if blocker == "" && e.topUp.listing == nil {
@@ -559,12 +743,12 @@ func (e *Engine) arbViewLocked() *ArbView {
 		next := e.topUp.lastQuote.Add(time.Duration(e.params.TopUpCheckSecs) * time.Second)
 		budget := e.defiBudget.Status()
 		switch {
-		case v.StoodSecs == nil || *v.StoodSecs < linger:
+		case near.StoodSecs == nil || *near.StoodSecs < linger:
 			stood := 0.0
-			if v.StoodSecs != nil {
-				stood = *v.StoodSecs
+			if near.StoodSecs != nil {
+				stood = *near.StoodSecs
 			}
-			blocker = fmt.Sprintf("bid has stood %.0fs of %.0fs", stood, linger)
+			blocker = fmt.Sprintf("%s has stood %.0fs of %.0fs", word, stood, linger)
 		case time.Now().Before(next):
 			v.NextCheckAt = &next
 			blocker = fmt.Sprintf("next DeFi check in %ds", int(time.Until(next).Seconds()+0.999))

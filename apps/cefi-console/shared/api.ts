@@ -460,46 +460,57 @@ export interface QuoterStatus {
 // The last DeFi quote the arb asked for, and what came of it.
 export interface QuoterArbCheck {
   time: string;
-  bid: string; // the CeFi bid it was measured against
-  qty: string; // what the DeFi quote would buy
+  side: "SELL" | "BUY"; // the CeFi leg: sell into a bid, or buy an ask
+  cefiPrice: string; // the CeFi bid or ask it was measured against
+  qty: string; // what the DeFi quote would buy or sell
   defiPrice: string; // all in; "0" when the quote failed
   edgeBps: number | null; // after both fees
-  sold: string; // what the CeFi IOC sold
+  filled: string; // what the CeFi IOC filled
   decision: string;
+}
+
+// One way the arb could trade: SELL into a CeFi bid over the reference, or BUY an ask under it.
+export interface QuoterArbSide {
+  price: string | null; // the CeFi best bid (sell) or ask (buy)
+  gapBps: number | null; // how far past the reference toward an arb: the bid over it, the ask under it
+  stoodSecs: number | null; // how long it has stood past the threshold at one price
+  qty: string; // what an arb now would trade
+  usd: string; // the DeFi quote it would spend (sell), or what the CeFi buy costs (buy)
+  blocker: string; // what stops this side, before the linger
 }
 
 export interface QuoterArbView {
   enabled: boolean;
   available: boolean;
-  // How far over the reference the CeFi bid must be: the arb edge plus the CeFi taker fee and the
+  // How far past the reference a CeFi price must be: the arb edge plus the CeFi taker fee and the
   // DeFi fee (null until a quote has shown it).
   thresholdBps: number;
   takerFeeBps: number;
   defiFeeBps: number | null;
-  bidOverRefBps: number | null;
-  bid: string | null;
-  stoodSecs: number | null; // how long the bid has stood over the threshold at one price
   lingerSecs: number;
-  qty: string; // what an arb now would sell
-  spend: string; // and the DeFi quote it would ask for
+  sell: QuoterArbSide;
+  buy: QuoterArbSide;
+  near: "SELL" | "BUY"; // the side nearer an arb, which blocker is about
   blocker: string; // why no quote goes out now; empty means one would
   nextCheckAt?: string;
-  stage?: "selling on CeFi";
-  current?: QuoterTopUp; // the buy-back on DeFi, once the CeFi leg has sold
+  stage?: "selling on CeFi" | "buying on CeFi";
+  current?: QuoterTopUp; // the DeFi leg, once the CeFi leg has filled
   last?: QuoterArbCheck;
 }
 
 // One DeFi top-up, from the quote it bought on to the allocation.
 export interface QuoterTopUp {
-  // "arb buy" for an arb's buy-back, whose cefiAsk is the CeFi bid it sold at; absent for a top-up.
-  kind?: "arb buy";
+  // Set for an arb's DeFi leg, absent for a top-up: "arb defi buy" buys back what it sold into a
+  // CeFi bid (cefiAsk is that bid); "arb defi sell" sells what it bought at a CeFi ask (cefiAsk is
+  // that ask), and then spend is the USDC it brings after the fee, which is what's allocated.
+  kind?: "arb defi buy" | "arb defi sell";
   orderId: string;
-  stage: "quoting" | "buying on DeFi" | "allocating" | "done" | "failed";
+  stage: "quoting" | "buying on DeFi" | "selling on DeFi" | "allocating" | "done" | "failed";
   startedAt: string;
   doneAt?: string;
   spend: string; // quote currency, fee included
   qty: string; // base asset: quoted, then received
-  price: string; // before the fee: (spend - fee) / qty
+  price: string; // before the fee: (spend - fee) / qty, or for a sale (spend + fee) / qty
   fee?: string; // the DeFi venue's fee, quote currency; older quoters don't send it
   cefiAsk: string;
   edgeBps: number; // under the CeFi ask, fee included
