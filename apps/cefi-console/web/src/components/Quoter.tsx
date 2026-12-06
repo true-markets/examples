@@ -2581,8 +2581,8 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   );
 }
 
-// The arb, both ways: how far the CeFi bid sits over the reference and the ask under it, each
-// against what it needs (the arb edge plus both fees); then, for the side nearer an arb, how long
+// The arb, both ways: how far the CeFi bid sits over the reference or the ask under it, whichever
+// is nearer, against what it needs (the arb edge plus both fees); then, for that side, how long
 // it has stood against the linger and what an arb now would trade; the last quote; and what holds
 // it back.
 function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
@@ -2608,8 +2608,7 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
         <div className="text-faint">needs an API key (or paper mode): the DeFi leg goes through the gateway</div>
       ) : (
         <div className="num text-xs">
-          <ArbGap label="Bid over ref" side={v.sell} v={v} ready={ready && v.near === "SELL"} need={need} digits={digits} />
-          <ArbGap label="Ask under ref" side={v.buy} v={v} ready={ready && v.near === "BUY"} need={need} digits={digits} />
+          <ArbGap v={v} ready={ready} need={need} digits={digits} />
           <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
             <Row label={`${word === "bid" ? "Bid" : "Ask"} stood`} title={`How long the CeFi ${word} has stayed at one price past the threshold. A DeFi quote waits for the linger: one that sits there is usually someone's stuck order`}>
               {near.stoodSecs === null ? <span className="text-faint">—</span> : `${Math.floor(near.stoodSecs)}s`} <span className="text-faint">/ {v.lingerSecs}s</span>
@@ -2668,29 +2667,21 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
   );
 }
 
-// One side of the arb: the CeFi price past the reference against the threshold, as a number and a bar.
-function ArbGap({
-  label,
-  side,
-  v,
-  ready,
-  need,
-  digits,
-}: {
-  label: string;
-  side: QuoterArbView["sell"];
-  v: QuoterArbView;
-  ready: boolean;
-  need: string;
-  digits: number;
-}) {
+// The arb's nearer side: the CeFi bid over the reference or the ask under it, against the
+// threshold. One side going past the reference means the other is inside the spread, so only the
+// nearer one shows; the bar runs both ways from zero in the middle, the ask to the left and the bid
+// to the right, each end that side's threshold. Hover for both.
+function ArbGap({ v, ready, need, digits }: { v: QuoterArbView; ready: boolean; need: string; digits: number }) {
+  const sell = v.near !== "BUY";
+  const side = sell ? v.sell : v.buy;
   const gap = side.gapBps;
   const fill = gap === null || v.thresholdBps <= 0 ? 0 : Math.max(0, Math.min(1, gap / v.thresholdBps));
-  const sell = label.startsWith("Bid");
+  const bar = cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info");
+  const line = (w: string, x: QuoterArbView["sell"]) => `${w} ${x.gapBps === null ? "—" : `${x.gapBps.toFixed(1)} bps`}: ${x.blocker}`;
   return (
-    <div title={`The free pre-check, needing ${v.thresholdBps.toFixed(0)} bps: ${need}. ${side.blocker}`}>
+    <div title={`The free pre-check, needing ${v.thresholdBps.toFixed(0)} bps: ${need}.\n${line("Bid over ref", v.sell)}\n${line("Ask under ref", v.buy)}`}>
       <div className="flex items-baseline gap-2 whitespace-nowrap">
-        <span className="text-muted">{label}</span>
+        <span className="text-muted">{sell ? "Bid over ref" : "Ask under ref"}</span>
         <span className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")} title={v.enabled ? undefined : "off: turn on DeFi arb in the parameters"}>
           {side.price ? `${sell ? "bid" : "ask"} ${fmtPrice(Number(side.price), digits)}` : sell ? "no bid" : "no ask"}
         </span>
@@ -2698,8 +2689,9 @@ function ArbGap({
           {bps(gap)} <span className="text-faint">/ {v.thresholdBps.toFixed(0)} bps</span>
         </span>
       </div>
-      <span className="mt-0.5 mb-1 block h-1 overflow-hidden rounded-full bg-raised">
-        <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
+      <span className="mt-0.5 mb-1 grid h-1 grid-cols-2 gap-px overflow-hidden rounded-full bg-raised">
+        <span className="flex justify-end">{!sell && <span className={bar} style={{ width: `${fill * 100}%` }} />}</span>
+        <span className="flex">{sell && <span className={bar} style={{ width: `${fill * 100}%` }} />}</span>
       </span>
     </div>
   );
