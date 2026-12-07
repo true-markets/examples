@@ -121,6 +121,27 @@ export function useFillEnrichment() {
   }, []);
 }
 
+// DROPCOPY doesn't carry an order's exec inst flags (ALO); REST does. When an open order streams in
+// without them (one placed somewhere else, such as by the quoter), read the open orders from REST
+// shortly after: one call per burst.
+export function useExecInstEnrichment() {
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    store.onUnknownExecInst = () => {
+      if (timer) return;
+      timer = setTimeout(async () => {
+        const rows = await call<OrderRow[]>("GET", "/api/orders?active=1").catch(() => undefined);
+        if (rows) store.seedOrders(rows);
+        timer = undefined;
+      }, 2_000);
+    };
+    return () => {
+      clearTimeout(timer);
+      store.onUnknownExecInst = () => {};
+    };
+  }, []);
+}
+
 export const useBalances = () =>
   useQuery({ queryKey: ["balances"], queryFn: () => call<Balances>("GET", "/api/balances"), refetchInterval: 10_000 });
 
@@ -163,10 +184,18 @@ function useAction<I, O>(fn: (input: I) => Promise<O>, opts: { success?: (o: O, 
 }
 
 export const usePlaceOrder = () =>
-  useAction((input: NewOrderInput) => call<{ orderId: string }>("POST", "/api/orders", input), {
-    // A USD-sized market order says so, so "100" doesn't read as 100 shares.
-    success: (_o, i) => (i.quoteQty ? `${i.side} ${usdText(Number(i.qty))} of ${i.symbol} at market sent` : `${i.side} ${i.qty} ${i.symbol} sent`),
-  });
+  useAction(
+    async (input: NewOrderInput) => {
+      const out = await call<{ orderId: string }>("POST", "/api/orders", input);
+      store.noteExecInst(out.orderId, input.postOnly ? ["ALO"] : []);
+      return out;
+    },
+    {
+      // A USD-sized market order says so, so "100" doesn't read as 100 shares. A post-only one says ALO.
+      success: (_o, i) =>
+        i.quoteQty ? `${i.side} ${usdText(Number(i.qty))} of ${i.symbol} at market sent` : `${i.side} ${i.qty} ${i.symbol}${i.postOnly ? " ALO" : ""} sent`,
+    },
+  );
 
 export const useModifyOrder = () =>
   useAction(({ orderId, ...input }: ModifyOrderInput & { orderId: string }) => call("PATCH", `/api/orders/${orderId}`, input), {

@@ -30,7 +30,7 @@ function fillPct(p: number): string {
 }
 
 // Columns whose filter is a multi-select, and the record field their choices come from.
-const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", venue: "venueLabel", side: "side", type: "type", tif: "tif", status: "statusLabel", event: "event" };
+const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", venue: "venueLabel", side: "side", type: "type", tif: "tif", exec: "execLabel", status: "statusLabel", event: "event" };
 
 // Your orders, from a TanStack DB live query over the orders collection: the column filters, the
 // Open/Filled/Canceled tab and the search box all become its where clause, so as DROPCOPY updates
@@ -104,6 +104,19 @@ export function OrdersTable() {
         col.accessor("side", { header: "Side", size: 68, meta: m({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
         col.accessor("type", { header: "Type", size: 66, meta: m({ label: "Type", filter: { kind: "multi" } }), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
         col.accessor("tif", { header: "TIF", size: 60, meta: m({ label: "TIF", filter: { kind: "multi" } }), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
+        // Post-only (ALO) shows plainly, so an order sent without it stands out.
+        col.accessor("execLabel", {
+          id: "exec",
+          header: "Exec",
+          size: 60,
+          meta: m({ label: "Exec inst", filter: { kind: "multi" } }),
+          cell: (c) => {
+            const v = c.getValue() as string;
+            if (v === "None") return <span className="text-muted" title="No exec inst flags: this order can take liquidity">—</span>;
+            if (v === "Unknown") return <span className="text-faint" title="Not known yet: the order stream doesn't carry exec inst flags, so they come from the next REST read">…</span>;
+            return <span className="font-medium">{v}</span>;
+          },
+        }),
         col.accessor("priceN", {
           id: "price",
           header: "Price",

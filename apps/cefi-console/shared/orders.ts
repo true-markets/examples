@@ -65,6 +65,7 @@ export interface RestOrder {
     side?: "BUY" | "SELL";
     type?: OrderRow["type"];
     tif?: OrderRow["tif"];
+    exec_inst_flags?: string[];
   };
   modify_info?: { new_qty?: string; new_price?: string };
   leaves_qty?: string;
@@ -97,6 +98,7 @@ export function fromRest(o: RestOrder, symbolOf: (instrumentId: string) => strin
     leavesQty: o.leaves_qty ?? "0",
     executedQty: o.executed_qty ?? "0",
     vwap: nonZero(o.executed_vwap),
+    execInst: info.exec_inst_flags ?? [],
     createdNs: created,
     updatedNs: o.update_timestamp ?? created,
   };

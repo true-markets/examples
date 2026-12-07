@@ -97,6 +97,9 @@ export interface OrderRow {
   updatedNs: string;
   lastEvent?: OrderEvent;
   text?: string;
+  // The order's exec inst flags (ALO, AON), [] for none. Only REST carries them, not DROPCOPY, so an
+  // order seen only on the stream has none known (undefined) until REST is read or this console placed it.
+  execInst?: string[];
   // Set on a DeFi order (through the gateway, from this console or anywhere else); unset on CeFi.
   venue?: "defi";
   explorerUrl?: string;

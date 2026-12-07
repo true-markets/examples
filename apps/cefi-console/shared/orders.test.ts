@@ -45,6 +45,19 @@ describe("orders", () => {
     expect(mergeOrder(older, newer).status).toBe("FILLED");
   });
 
+  it("takes exec inst flags from REST, and a later DROPCOPY update (which has none) keeps them", () => {
+    const rest = (flags?: string[]) =>
+      fromRest(
+        { id: "1", status: "ACTIVE", order_info: { instrument_id: "77", qty: "1", price: "380", side: "BUY", exec_inst_flags: flags }, timestamp: "1795039483000000000" },
+        () => "TSLA-USDC",
+      )!;
+    expect(rest(["ALO"]).execInst).toEqual(["ALO"]);
+    expect(rest(undefined).execInst).toEqual([]);
+    expect(fromDropcopy(dropcopy).execInst).toBeUndefined();
+    const merged = mergeOrder(rest(["ALO"]), fromDropcopy({ ...dropcopy, event_type: "TRADE", timestamp: "1795039490000000000" }));
+    expect(merged.execInst).toEqual(["ALO"]);
+  });
+
   it("compares nanosecond strings numerically", () => {
     expect(compareNs("999", "1000")).toBeLessThan(0);
     expect(compareNs("1795039490000000001", "1795039490000000000")).toBeGreaterThan(0);

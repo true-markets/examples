@@ -21,7 +21,7 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
 
   app.get("/api/session", async (c) => c.json({ ...(await backend.session()), quoter: quoter ? { url: quoter.url } : null }));
   app.get("/api/instruments", async (c) => c.json(await backend.instruments()));
-  app.get("/api/orders", async (c) => c.json(await backend.orders()));
+  app.get("/api/orders", async (c) => c.json(await (c.req.query("active") === "1" ? backend.activeOrders() : backend.orders())));
   app.get("/api/fills", async (c) => c.json(await backend.fills(c.req.query("recent") === "1")));
 
   app.post("/api/orders", async (c) => {

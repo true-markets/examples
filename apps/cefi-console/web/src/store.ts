@@ -61,6 +61,10 @@ class Store {
   depthWanted = new Set<string>();
   // Called when a fill streams in, so its liquidity and fee can be fetched from REST.
   onLiveFill: () => void = () => {};
+  // An open order came in on the stream with its exec inst flags unknown (DROPCOPY doesn't carry them).
+  onUnknownExecInst: () => void = () => {};
+  // Flags for orders this console placed, kept until the order shows up.
+  private placedExecInst = new Map<string, string[]>();
   // Set by the feed client: asks for a fresh DEPTH snapshot after a skipped sequence number.
   onBookGap: (symbol: string) => void = () => {};
 
@@ -223,9 +227,29 @@ class Store {
     if (closed) this.changed("orders");
   }
 
+  // The flags this console sent with an order, so it shows them before REST is read again.
+  noteExecInst(orderId: string, flags: string[]): void {
+    const o = this.orders.get(orderId);
+    if (!o) {
+      this.placedExecInst.set(orderId, flags);
+      return;
+    }
+    if (o.execInst) return;
+    this.orders.set(orderId, { ...o, execInst: flags });
+    this.dirtyOrders.add(orderId);
+    this.changed("orders");
+  }
+
   private applyOrder(o: DropcopyOrder): void {
-    const row = fromDropcopy(o);
-    this.orders.set(row.orderId, mergeOrder(this.orders.get(row.orderId), row));
+    let row = mergeOrder(this.orders.get(o.order_id), fromDropcopy(o));
+    if (!row.execInst) {
+      const placed = this.placedExecInst.get(row.orderId);
+      if (placed) {
+        row = { ...row, execInst: placed };
+        this.placedExecInst.delete(row.orderId);
+      } else if (isOpen(row.status)) this.onUnknownExecInst();
+    }
+    this.orders.set(row.orderId, row);
     this.dirtyOrders.add(row.orderId);
     this.touchedAt.set(row.orderId, Date.now());
     this.changed("orders");

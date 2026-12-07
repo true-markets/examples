@@ -33,6 +33,9 @@ export interface OrderRecord extends OrderRow {
   event: string;
   // Where it traded, for the Venue column and its filter.
   venueLabel: "CeFi" | "DeFi";
+  // The exec inst flags as the Exec column shows them: "ALO", "None", "Unknown" before REST says,
+  // or "" on a DeFi order, which has none.
+  execLabel: string;
 }
 
 export interface FillRecord extends FillRow {
@@ -71,6 +74,7 @@ export function toOrderRecord(o: OrderRow): OrderRecord {
     statusLabel: o.status === "ACTIVE" && executedN > 0 ? "PARTIAL" : o.status.replace("_", " "),
     event: o.lastEvent ?? "",
     venueLabel: o.venue === "defi" ? "DeFi" : "CeFi",
+    execLabel: o.venue === "defi" ? "" : !o.execInst ? "Unknown" : o.execInst.length ? o.execInst.join(" ") : "None",
   };
 }
 

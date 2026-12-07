@@ -188,7 +188,7 @@ export class SimBackend implements Backend {
 
   private row(o: SimOrder): OrderRow {
     const row = fromDropcopy(this.exchange.dropcopyData(o));
-    return { ...row, createdNs: o.createdNs };
+    return { ...row, createdNs: o.createdNs, execInst: o.postOnly ? ["ALO"] : [] };
   }
 
   async fills(_recent?: boolean): Promise<FillRow[]> {
