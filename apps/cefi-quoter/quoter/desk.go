@@ -878,6 +878,15 @@ func (d *Desk) OnCancelReject(clOrdID, origClOrdID, responseTo, text string) {
 	}
 }
 
+// OnGapFill is told when the FIX session answered a ResendRequest with a gap-fill: the exchange
+// skipped the requests in that range, so every book gives up on its orders and quotes afresh.
+func (d *Desk) OnGapFill(begin, next int) {
+	why := fmt.Sprintf("FIX gap-filled seq %d-%d (the exchange skipped those requests)", begin, next-1)
+	for _, e := range d.engines() {
+		e.AbandonAll(why)
+	}
+}
+
 // --- status ----------------------------------------------------------------------------------
 
 // DeskStatus is the whole process at a glance: shared connections and balances, one line per

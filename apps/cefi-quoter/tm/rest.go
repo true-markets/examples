@@ -475,6 +475,12 @@ func (c *REST) CancelOrder(ctx context.Context, externalID string) error {
 	return c.do(ctx, http.MethodDelete, "/orders/"+url.PathEscape(externalID), url.Values{"id_type": {"client"}}, nil, nil)
 }
 
+// CancelOrderByID cancels by the exchange's order id (DELETE /orders/{id}?id_type=exchange). It
+// works whatever ClOrdID chain a FIX order went through.
+func (c *REST) CancelOrderByID(ctx context.Context, orderID string) error {
+	return c.do(ctx, http.MethodDelete, "/orders/"+url.PathEscape(orderID), url.Values{"id_type": {"exchange"}}, nil, nil)
+}
+
 func tif(ioc bool) string {
 	if ioc {
 		return "IOC"

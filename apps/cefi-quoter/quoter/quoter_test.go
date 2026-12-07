@@ -333,3 +333,47 @@ func TestEmptySideReason(t *testing.T) {
 		}
 	}
 }
+
+func TestBookAbandonKeepsCountingFills(t *testing.T) {
+	b := NewBook("cq", "7")
+	o := b.BeginCreate(Sell, 0, d("100"), d("1"))
+	b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, OrderID: "55", InstrumentID: "7", EventType: "NEW", LeavesQty: "1", ExecutedQty: "0"})
+	cl1, _, _ := b.BeginModify(o.ExternalID, d("101"), d("1"))
+
+	// The exchange never saw cl1: the replace after it comes back "Unknown order".
+	lost, ok := b.Abandon(cl1)
+	if !ok || lost.OrderID != "55" || lost.ExternalID != o.ExternalID {
+		t.Fatalf("abandon: %+v %v", lost, ok)
+	}
+	if b.Len() != 0 || b.LostCount() != 1 {
+		t.Fatalf("len %d lost %d", b.Len(), b.LostCount())
+	}
+	// It fills before the cancel lands: the fill still counts.
+	res := b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, OrderID: "55", InstrumentID: "7", EventType: "TRADE", Status: "PARTIALLY_FILLED", LeavesQty: "0.6", ExecutedQty: "0.4", TradePrice: "100"})
+	if res.Fill == nil || !res.Fill.Qty.Equal(d("0.4")) || res.Orphan != "" {
+		t.Fatalf("fill on a lost order: %+v", res)
+	}
+	// Canceled: forgotten, and its ClOrdIDs with it.
+	b.ApplyDropCopy(tm.DropCopy{OrderID: "55", InstrumentID: "7", EventType: "CANCELED", Status: "CANCELED", LeavesQty: "0", ExecutedQty: "0.4"})
+	if b.LostCount() != 0 || b.Knows(cl1) || b.Knows(o.ExternalID) {
+		t.Fatalf("lost order not forgotten: lost %d", b.LostCount())
+	}
+}
+
+func TestBookAbandonAllLeavesTakes(t *testing.T) {
+	b := NewBook("cq", "7")
+	b.BeginCreate(Buy, 0, d("99"), d("1"))
+	b.BeginCreate(Sell, 0, d("101"), d("1"))
+	tk := b.BeginCreate(Buy, TakeLevel, d("102"), d("1"))
+	b.mu.Lock()
+	b.orders[tk.ExternalID].Take = true
+	b.mu.Unlock()
+	if lost := b.AbandonAll(); len(lost) != 2 || b.Len() != 1 {
+		t.Fatalf("abandoned %d, left %d", len(lost), b.Len())
+	}
+	// A resync that no longer shows them resting forgets them.
+	b.Resync(nil, 0)
+	if b.LostCount() != 0 {
+		t.Fatalf("lost %d after resync", b.LostCount())
+	}
+}

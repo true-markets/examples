@@ -473,6 +473,20 @@ func (x *Exchange) ActiveOrders(context.Context) ([]tm.RestOrder, error) {
 	return out, nil
 }
 
+// CancelOrderByID cancels by the exchange's order id.
+func (x *Exchange) CancelOrderByID(_ context.Context, orderID string) error {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for ext, o := range x.orders {
+		if o.id == orderID {
+			delete(x.orders, ext)
+			x.emitLocked(o, "CANCELED", "CANCELED", "", nil)
+			return nil
+		}
+	}
+	return &tm.APIError{Status: 404, Message: "paper exchange: order not found"}
+}
+
 // ParseBalances reads "USDC=10000,BTC=0.05" into balances by asset.
 func ParseBalances(s string) (map[string]decimal.Decimal, error) {
 	out := map[string]decimal.Decimal{}

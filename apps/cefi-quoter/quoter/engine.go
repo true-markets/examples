@@ -35,6 +35,8 @@ type Market struct {
 type Venue interface {
 	Balances(ctx context.Context) (*tm.Balances, error)
 	ActiveOrders(ctx context.Context) ([]tm.RestOrder, error)
+	// CancelOrderByID cancels by the exchange's order id, for an order FIX can no longer name.
+	CancelOrderByID(ctx context.Context, orderID string) error
 }
 
 const (
@@ -110,6 +112,7 @@ type Engine struct {
 	resyncAt     time.Time
 	lastSend     time.Time
 	orphans      []string
+	lost         []LostOrder // abandoned orders still to cancel by exchange order id
 	lastLadder   Ladder
 	lastHalt     string
 	lastHaltLog  time.Time   // when the halt was last logged
@@ -338,7 +341,17 @@ func (e *Engine) OnCancelReject(clOrdID, _ string, responseTo, text string) {
 		}
 	}
 	e.book.CancelRejected(clOrdID, responseTo)
+	// The exchange doesn't know the ClOrdID we pointed at: our chain is out of step with it and
+	// no replace or cancel over FIX can reach this order now. Give up on it.
+	lost, abandoned := LostOrder{}, false
+	if isUnknownOrder(text) {
+		lost, abandoned = e.book.Abandon(clOrdID)
+	}
 	e.mu.Lock()
+	if abandoned {
+		e.lost = append(e.lost, lost)
+		e.eventLocked("warn", fmt.Sprintf("%s %s: exchange doesn't know our ClOrdID; canceling by order id and quoting afresh", r.Side, r.Level))
+	}
 	e.rejectLocked(r)
 	if isRateLimitReject(text) {
 		e.rateLimitedLocked(text)
@@ -460,6 +473,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 func (e *Engine) cycle(ctx context.Context) {
 	e.cancelOrphans(ctx)
+	e.cancelLost(ctx)
 	e.maybeResync(ctx)
 
 	if ready := e.tx.Ready(); ready != e.connUp(ConnOrders) {
@@ -837,6 +851,50 @@ func (e *Engine) cancelOrphans(ctx context.Context) {
 	for _, id := range orphans { // cancels: not rate limited
 		e.log.Warn("canceling an order of ours we weren't tracking", "external_id", id)
 		_ = e.tx.Cancel(ctx, id, e.book.NewID(), id)
+	}
+}
+
+// AbandonAll gives up on every order this book is quoting and cancels each by its exchange order
+// id; the ladder is then quoted afresh. Called after the FIX session gap-filled a resend: the
+// exchange skipped requests we sent, so our ClOrdID chains may name replaces it never saw.
+func (e *Engine) AbandonAll(why string) {
+	lost := e.book.AbandonAll()
+	if len(lost) == 0 {
+		return
+	}
+	e.mu.Lock()
+	e.lost = append(e.lost, lost...)
+	e.needResync = true
+	e.eventLocked("warn", fmt.Sprintf("%s: canceling %d orders by exchange order id and quoting afresh", why, len(lost)))
+	e.mu.Unlock()
+	e.Nudge()
+}
+
+// cancelLost cancels abandoned orders by exchange order id over REST. One whose order id we never
+// learned goes the orphan way (by its first ClOrdID). A cancel that fails for a reason other than
+// the exchange refusing it (the order is gone, say) is tried again next cycle.
+func (e *Engine) cancelLost(ctx context.Context) {
+	e.mu.Lock()
+	lost := e.lost
+	e.lost = nil
+	e.mu.Unlock()
+	var retry []LostOrder
+	for _, l := range lost { // cancels: not rate limited
+		if l.OrderID == "" {
+			e.mu.Lock()
+			e.orphans = append(e.orphans, l.ExternalID)
+			e.mu.Unlock()
+			continue
+		}
+		if err := e.venue.CancelOrderByID(ctx, l.OrderID); err != nil && !tm.IsRejection(err) {
+			e.log.Warn("cancel by order id failed; will retry", "order_id", l.OrderID, "err", err)
+			retry = append(retry, l)
+		}
+	}
+	if len(retry) > 0 {
+		e.mu.Lock()
+		e.lost = append(e.lost, retry...)
+		e.mu.Unlock()
 	}
 }
 

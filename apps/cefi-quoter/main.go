@@ -376,6 +376,7 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 			return nil
 		}
 		fixSession.OnCancelReject = d.OnCancelReject
+		fixSession.OnGapFill = d.OnGapFill
 		fixSession.OnExecutionReport = func(m fix.Message) {
 			if m.Get(150) == "8" {
 				log.Warn("FIX order rejected", "clOrdID", m.Get(11), "text", m.Get(58))

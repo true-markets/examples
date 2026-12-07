@@ -80,6 +80,8 @@ FIX_TARGET_COMP_ID=...      # assigned by the exchange
 
 The connection is plain FIX over TCP, not TLS: the private network is what protects it. If the server logs "Received data that is not a FIX message" and drops you, the quoter is speaking TLS to it; check `FIX_TLS=false`. Every book shares one FIX session; each order names its symbol. The session uses the same API key file as REST. The Logon carries your `key_id` as Username (553) and, as Password (554), an ES256 signature over `SendingTime + MsgType + MsgSeqNum + SenderCompID + TargetCompID + Username` ([fix/session.go](fix/session.go)). Only order entry moves to FIX. Order state still comes from the WebSocket drop copy, so the rest of the quoter can't tell the difference.
 
+Every logon resets sequence numbers, so nothing is stored between sessions. If the exchange asks for a resend, the quoter answers with a gap-fill and never replays an old order. The exchange then never acts on the requests in that range. A skipped replace leaves the quoter's chain of ClOrdIDs pointing at one the exchange has never seen, and every replace or cancel after it is refused as "Unknown order". So after a gap-fill, each book gives up on all of its orders: it cancels each one over REST by its exchange order ID (`DELETE /v1/cefi/orders/{id}`), which doesn't depend on the chain, and quotes a fresh ladder. A single replace refused as "Unknown order" is handled the same way, for that one order only. Until the exchange confirms an order is gone, its fills still count toward position.
+
 ## How it works
 
 ```

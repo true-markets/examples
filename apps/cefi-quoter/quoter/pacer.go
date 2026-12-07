@@ -200,6 +200,12 @@ func (p *Pacer) PausedFor() time.Duration {
 
 // isRateLimitReject reports a reject that names the exchange's rate limit ("Rate limit exceeded"
 // on FIX and the drop copy).
+// isUnknownOrder reports the exchange refusing a FIX replace or cancel because it doesn't know
+// the ClOrdID it points at.
+func isUnknownOrder(text string) bool {
+	return strings.Contains(strings.ToLower(text), "unknown order")
+}
+
 func isRateLimitReject(text string) bool {
 	t := strings.ToLower(text)
 	return strings.Contains(t, "rate limit") || strings.Contains(t, "too many requests")
