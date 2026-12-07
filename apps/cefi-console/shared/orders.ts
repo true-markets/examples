@@ -210,10 +210,12 @@ export function fromGateway(o: GatewayOrder, symbolOf: (assetId: string) => stri
 
 // Folds a newer view of an order into what we already have. An older message (a REST page that
 // raced a DROPCOPY update) never overwrites a newer one, and the earliest time seen is kept as created.
+// The exec inst flags are the exception: only REST carries them, and its view is usually older than
+// the stream's (always after a modify), so they're taken from whichever view has them.
 export function mergeOrder(prev: OrderRow | undefined, next: OrderRow): OrderRow {
   if (!prev) return next;
   const created = minNs(prev.createdNs, next.createdNs);
-  if (compareNs(next.updatedNs, prev.updatedNs) < 0) return { ...prev, createdNs: created };
+  if (compareNs(next.updatedNs, prev.updatedNs) < 0) return { ...prev, createdNs: created, execInst: prev.execInst ?? next.execInst };
   return {
     ...prev,
     ...stripUndefined(next),

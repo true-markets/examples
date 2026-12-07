@@ -56,6 +56,10 @@ describe("orders", () => {
     expect(fromDropcopy(dropcopy).execInst).toBeUndefined();
     const merged = mergeOrder(rest(["ALO"]), fromDropcopy({ ...dropcopy, event_type: "TRADE", timestamp: "1795039490000000000" }));
     expect(merged.execInst).toEqual(["ALO"]);
+    // REST read after a newer stream update (a modify, say): its flags still land.
+    const streamed = fromDropcopy({ ...dropcopy, event_type: "MODIFIED", timestamp: "1795039490000000000" });
+    expect(mergeOrder(streamed, rest(["ALO"])).execInst).toEqual(["ALO"]);
+    expect(mergeOrder(streamed, rest(["ALO"])).lastEvent).toBe("MODIFIED");
   });
 
   it("compares nanosecond strings numerically", () => {
