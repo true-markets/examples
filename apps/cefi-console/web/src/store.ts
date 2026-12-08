@@ -7,6 +7,7 @@ import type { DefiHistory, FillRow, OrderRow } from "../../shared/api.ts";
 import { OrderBook } from "../../shared/book.ts";
 import { fromDropcopy, isOpen, mergeOrder } from "../../shared/orders.ts";
 import { fills, orders, toFillRecord, toOrderRecord } from "./db.ts";
+import type { QuoterPending } from "./quoter-pending.ts";
 import type { DropcopyOrder, EbboData, InstrumentData, ServerMessage, TradeData } from "../../shared/wire.ts";
 
 export type Slice = "orders" | "fills" | "defi" | "market" | "conn";
@@ -43,6 +44,8 @@ class Store {
   // into the tables' collections alongside the CeFi rows, but stay out of orders and fills above,
   // which the books, open-order counts and cancels work from.
   defi: DefiHistory = { orders: [], fills: [] };
+  // The quoter's in-flight modifies and cancels, by exchange order id (see setQuoterPending).
+  quoterPending = new Map<string, QuoterPending>();
   readonly books = new Map<string, OrderBook>();
   readonly ebbo = new Map<string, EbboData>();
   readonly instruments = new Map<string, InstrumentData>();
@@ -87,11 +90,11 @@ class Store {
       if (this.dirtyOrders.size) {
         orders.mirror.upsert([...this.dirtyOrders].flatMap((id) => {
           const o = this.orders.get(id);
-          return o ? [toOrderRecord(o)] : [];
+          return o ? [toOrderRecord(o, this.quoterPending.get(id)?.status)] : [];
         }));
         this.dirtyOrders.clear();
       }
-      if (this.dirty.has("defi")) orders.mirror.upsert(this.defi.orders.map(toOrderRecord));
+      if (this.dirty.has("defi")) orders.mirror.upsert(this.defi.orders.map((o) => toOrderRecord(o)));
       if (this.dirty.has("fills") || this.dirty.has("defi")) fills.mirror.replaceAll([...this.fills, ...this.defi.fills].map(toFillRecord));
       for (const s of this.dirty) this.versions[s]++;
       this.dirty.clear();
@@ -109,6 +112,20 @@ class Store {
       this.dirtyOrders.add(row.orderId);
     }
     this.changed("orders");
+  }
+
+  // Re-mirrors only the orders whose quoter status changed, so the Status column's filter and
+  // choices follow it; the wait itself ticks every second and is read live by the cell.
+  setQuoterPending(next: Map<string, QuoterPending>): void {
+    const prev = this.quoterPending;
+    this.quoterPending = next;
+    let any = false;
+    for (const id of new Set([...prev.keys(), ...next.keys()])) {
+      if (prev.get(id)?.status === next.get(id)?.status || !this.orders.has(id)) continue;
+      this.dirtyOrders.add(id);
+      any = true;
+    }
+    if (any) this.changed("orders");
   }
 
   setDefi(h: DefiHistory): void {

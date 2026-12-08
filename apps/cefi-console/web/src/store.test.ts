@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ordersCollection } from "./db.ts";
 import { store } from "./store.ts";
 
 describe("tape", () => {
@@ -76,5 +77,24 @@ describe("orders after a reconnect", () => {
     store.beginDropcopySnapshot();
     complete();
     expect([...store.orders.values()].filter((o) => o.status === "ACTIVE")).toEqual([]);
+  });
+});
+
+describe("quoter pending", () => {
+  const order = (id: string, status: "ACTIVE" | "FILLED") => ({
+    orderId: id, symbol: "TSLA-USDC", side: "BUY" as const, type: "LIMIT" as const, tif: "GTC" as const, status,
+    price: "380", qty: "1", leavesQty: "1", executedQty: "0", createdNs: "1795039483539000000", updatedNs: "1795039483539000000",
+  });
+
+  it("puts the quoter's in-flight modify in an open order's status label, and takes it out again", async () => {
+    store.seedOrders([order("Q1", "ACTIVE"), order("Q2", "FILLED")]);
+    store.setQuoterPending(new Map([["Q1", { status: "MODIFY_PENDING", ms: 1200 }], ["Q2", { status: "CANCEL_PENDING", ms: 1200 }]]));
+    await new Promise((r) => setTimeout(r, 60));
+    const label = (id: string) => [...ordersCollection.values()].find((o) => o.orderId === id)?.statusLabel;
+    expect(label("Q1")).toBe("MODIFY PENDING");
+    expect(label("Q2")).toBe("FILLED"); // done at the exchange: its word wins
+    store.setQuoterPending(new Map());
+    await new Promise((r) => setTimeout(r, 60));
+    expect(label("Q1")).toBe("ACTIVE");
   });
 });

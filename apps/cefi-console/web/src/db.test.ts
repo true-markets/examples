@@ -22,7 +22,7 @@ const settle = () => new Promise((r) => setTimeout(r, 0));
 
 describe("orders collection", () => {
   it("answers a live query with ranges, multi-select and partial search, and follows updates", async () => {
-    orders.mirror.upsert([row("8001", "TSLA-USDC", "382.1"), row("8002", "NVDA-USDC", "152.3"), row("9003", "TSLA-USDC", "1000")].map(toOrderRecord));
+    orders.mirror.upsert([row("8001", "TSLA-USDC", "382.1"), row("8002", "NVDA-USDC", "152.3"), row("9003", "TSLA-USDC", "1000")].map((o) => toOrderRecord(o)));
 
     // Price in a band, one of two symbols, order id containing "00": numbers compare as numbers.
     const live = createLiveQueryCollection({

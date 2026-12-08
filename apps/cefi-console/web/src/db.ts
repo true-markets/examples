@@ -54,7 +54,9 @@ export interface FillRecord extends FillRow {
 const num = (v: string | undefined) => (v === undefined || v === "" ? null : Number(v));
 const nsToMs = (ns: string) => (ns.length > 6 ? Number(ns.slice(0, -6)) : 0);
 
-export function toOrderRecord(o: OrderRow): OrderRecord {
+// quoterPending: a modify or cancel the quoter is waiting on for this order. The exchange still
+// says ACTIVE then, so the Status filter goes by the quoter's word while the order is open.
+export function toOrderRecord(o: OrderRow, quoterPending?: "MODIFY_PENDING" | "CANCEL_PENDING"): OrderRecord {
   const priceN = num(o.price);
   const qtyN = Number(o.qty);
   const executedN = Number(o.executedQty);
@@ -71,7 +73,8 @@ export function toOrderRecord(o: OrderRow): OrderRecord {
     updatedMs: nsToMs(o.updatedNs),
     open: isOpen(o.status),
     partial: o.status === "ACTIVE" && executedN > 0,
-    statusLabel: o.status === "ACTIVE" && executedN > 0 ? "PARTIAL" : o.status.replace("_", " "),
+    statusLabel:
+      quoterPending && isOpen(o.status) ? quoterPending.replace("_", " ") : o.status === "ACTIVE" && executedN > 0 ? "PARTIAL" : o.status.replace("_", " "),
     event: o.lastEvent ?? "",
     venueLabel: o.venue === "defi" ? "DeFi" : "CeFi",
     execLabel: o.venue === "defi" ? "" : !o.execInst ? "Unknown" : o.execInst.length ? o.execInst.join(" ") : "None",

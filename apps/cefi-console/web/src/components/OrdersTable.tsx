@@ -30,7 +30,8 @@ function fillPct(p: number): string {
   return v < 10 ? `${Math.max(0.1, Math.floor(v * 10) / 10)}%` : `${Math.floor(v)}%`;
 }
 
-// Columns whose filter is a multi-select, and the record field their choices come from.
+// Columns whose filter is a multi-select, and the record field their choices come from. A column
+// whose id isn't its field names the field in its filter too, so it matches what it lists.
 const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", venue: "venueLabel", side: "side", type: "type", tif: "tif", exec: "execLabel", status: "statusLabel", event: "event" };
 
 // Your orders, from a TanStack DB live query over the orders collection: the column filters, the
@@ -47,7 +48,9 @@ export function OrdersTable() {
   const { symbol: selectedSymbol, setSymbol, setFocusOrderId, focusOrderId } = useUi();
   const { mutate: cancelOrder } = useCancelOrder();
   const cancelMany = useCancelMany();
-  const jammed = slowCount(useQuoterPending());
+  const pending = useQuoterPending();
+  useSyncQuoterPending(pending);
+  const jammed = slowCount(pending);
 
   const [view, setView] = useState<View>("open");
   const [search, setSearch] = useState("");
@@ -100,7 +103,7 @@ export function OrdersTable() {
           id: "venue",
           header: "Venue",
           size: 64,
-          meta: m({ label: "Venue", filter: { kind: "multi" } }),
+          meta: m({ label: "Venue", filter: { kind: "multi", field: MULTI.venue } }),
           cell: (c) => <VenueTag venue={c.getValue() as OrderRecord["venueLabel"]} href={c.row.original.explorerUrl} />,
         }),
         col.accessor("side", { header: "Side", size: 68, meta: m({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
@@ -111,7 +114,7 @@ export function OrdersTable() {
           id: "exec",
           header: "Exec",
           size: 60,
-          meta: m({ label: "Exec inst", filter: { kind: "multi" } }),
+          meta: m({ label: "Exec inst", filter: { kind: "multi", field: MULTI.exec } }),
           cell: (c) => {
             const v = c.getValue() as string;
             if (v === "None") return <span className="text-muted" title="No exec inst flags: this order can take liquidity">—</span>;
@@ -180,7 +183,7 @@ export function OrdersTable() {
           id: "status",
           header: "Status",
           size: 136,
-          meta: m({ label: "Status", filter: { kind: "multi" } }),
+          meta: m({ label: "Status", filter: { kind: "multi", field: MULTI.status } }),
           cell: (c) => <OrderStatus o={c.row.original} />,
         }),
         col.accessor("event", {
@@ -292,7 +295,7 @@ export function OrdersTable() {
   // Choices for the multi-select filters, with counts over every order.
   const facets = useMemo(() => {
     const out: Record<string, Facet[]> = {};
-    const records = all.map(toOrderRecord);
+    const records = all.map((o) => toOrderRecord(o, store.quoterPending.get(o.orderId)?.status));
     for (const [id, field] of Object.entries(MULTI)) {
       const n = new Map<string, number>();
       for (const r of records) n.set(String(r[field] ?? ""), (n.get(String(r[field] ?? "")) ?? 0) + 1);
@@ -421,6 +424,11 @@ function useQuoterPending() {
   const { data: session } = useSession();
   const { data: desk } = useQuoterStatus(!!session?.quoter);
   return useMemo(() => quoterPending(desk), [desk]);
+}
+
+// Keeps the store's copy current, for the Status filter. Once, in the table, not in every cell.
+function useSyncQuoterPending(pending: ReturnType<typeof quoterPending>) {
+  useEffect(() => store.setQuoterPending(pending), [pending]);
 }
 
 // The exchange's status, or the quoter's while it waits on a modify or cancel for the order: the

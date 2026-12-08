@@ -85,7 +85,7 @@ function Fills({ symbol }: { symbol?: string }) {
           id: "venue",
           header: "Venue",
           size: 64,
-          meta: fm({ label: "Venue", filter: { kind: "multi" } }),
+          meta: fm({ label: "Venue", filter: { kind: "multi", field: "venueLabel" } }),
           cell: (c) => <VenueTag venue={c.getValue() as FillRecord["venueLabel"]} href={c.row.original.explorerUrl} />,
         }),
         fcol.accessor("side", { id: "side", header: "Side", size: 52, meta: fm({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
