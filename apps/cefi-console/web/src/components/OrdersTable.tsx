@@ -3,9 +3,10 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState, type RowSe
 import { Ban, ChevronDown, Pencil, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { isActionable, isOpen } from "../../../shared/orders.ts";
-import { useCancelMany, useCancelOrder, useDefiHistory, useOrderHistory } from "../api.ts";
+import { useCancelMany, useCancelOrder, useDefiHistory, useOrderHistory, useQuoterStatus, useSession } from "../api.ts";
 import { ordersCollection, toOrderRecord, type OrderRecord } from "../db.ts";
 import { price, qty, shortId, time } from "../format.ts";
+import { quoterPending, SLOW_PENDING_MS, slowCount } from "../quoter-pending.ts";
 import { store, useDefi, useOrders } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import { FilterEditor, type Facet } from "../table/FilterEditor.tsx";
@@ -46,6 +47,7 @@ export function OrdersTable() {
   const { symbol: selectedSymbol, setSymbol, setFocusOrderId, focusOrderId } = useUi();
   const { mutate: cancelOrder } = useCancelOrder();
   const cancelMany = useCancelMany();
+  const jammed = slowCount(useQuoterPending());
 
   const [view, setView] = useState<View>("open");
   const [search, setSearch] = useState("");
@@ -177,9 +179,9 @@ export function OrdersTable() {
         col.accessor("statusLabel", {
           id: "status",
           header: "Status",
-          size: 104,
+          size: 136,
           meta: m({ label: "Status", filter: { kind: "multi" } }),
-          cell: (c) => <StatusBadge status={c.row.original.status} partial={c.row.original.partial} />,
+          cell: (c) => <OrderStatus o={c.row.original} />,
         }),
         col.accessor("event", {
           id: "event",
@@ -319,6 +321,14 @@ export function OrdersTable() {
         <span className="flex items-center gap-2">
           Orders
           <span className="rounded bg-raised px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-muted normal-case">{counts.open} open</span>
+          {jammed > 0 && (
+            <span
+              className="rounded bg-sell-soft px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-sell normal-case"
+              title={`The quoter has been waiting over ${SLOW_PENDING_MS / 1000}s on a modify or cancel for ${jammed} order${jammed === 1 ? "" : "s"}`}
+            >
+              {jammed} jammed
+            </span>
+          )}
         </span>
       }
       actions={
@@ -403,6 +413,28 @@ export function OrdersTable() {
         />
       )}
     </Panel>
+  );
+}
+
+// The quoter's in-flight modifies and cancels, from the status the header already polls each second.
+function useQuoterPending() {
+  const { data: session } = useSession();
+  const { data: desk } = useQuoterStatus(!!session?.quoter);
+  return useMemo(() => quoterPending(desk), [desk]);
+}
+
+// The exchange's status, or the quoter's while it waits on a modify or cancel for the order: the
+// exchange keeps saying ACTIVE through a replace it refused or never saw. Past a second, the wait.
+function OrderStatus({ o }: { o: OrderRecord }) {
+  const p = useQuoterPending().get(o.orderId);
+  if (!p || !o.open) return <StatusBadge status={o.status} partial={o.partial} />;
+  const secs = `${(p.ms / 1000).toFixed(1)}s`;
+  const what = p.status === "MODIFY_PENDING" ? `a modify${p.price ? ` to ${p.price}` : ""}` : "a cancel";
+  return (
+    <span className="inline-flex items-center gap-1" title={`Exchange: ${o.status.replace("_", " ")}. The quoter has been waiting ${secs} on ${what}.`}>
+      <StatusBadge status={p.status} />
+      {p.ms >= SLOW_PENDING_MS && <span className="num text-[10px] text-sell">{secs}</span>}
+    </span>
   );
 }
 
