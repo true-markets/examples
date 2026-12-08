@@ -10,8 +10,10 @@ import {
   type ColumnFiltersState,
   type OnChangeFn,
   type PaginationState,
+  type RowModel,
   type RowSelectionState,
   type SortingState,
+  type Table,
   type Updater,
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, Columns3, Filter, GripVertical, RotateCcw, X } from "lucide-react";
@@ -61,6 +63,9 @@ export interface DataTableProps<T> {
   onRowSelectionChange?: OnChangeFn<RowSelectionState>;
   canSelect?: (row: T) => boolean;
   pageSize?: number;
+  // Rows to keep above the rest whatever the sort, in sorted order among themselves (and on the
+  // first page). Read on every render, so it can depend on state outside the rows.
+  pinFirst?: (row: T) => boolean;
   rowClassName?: (row: T) => string | false | undefined;
   onRowClick?: (row: T) => void;
   // Flash a row when its key changes, if it changed in the last 1.5 s.
@@ -73,6 +78,9 @@ export interface DataTableProps<T> {
 }
 
 export function DataTable<T>(p: DataTableProps<T>) {
+  // The row models are built once, so they read the pin through a ref.
+  const pinRef = useRef(p.pinFirst);
+  pinRef.current = p.pinFirst;
   const fixedLeft = p.columns.filter((c) => metaOf(c).fixed === "left").map(idOf);
   const fixedRight = p.columns.filter((c) => metaOf(c).fixed === "right").map(idOf);
   const movable = p.columns.filter((c) => !metaOf(c).fixed).map(idOf);
@@ -160,7 +168,7 @@ export function DataTable<T>(p: DataTableProps<T>) {
     columnResizeMode: "onChange",
     defaultColumn: { size: 110, minSize: 44, maxSize: 640 },
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
+    getSortedRowModel: pinFirst(getSortedRowModel<T>(), () => pinRef.current),
     getFilteredRowModel: p.manualFiltering ? undefined : getFilteredRowModel(),
     getPaginationRowModel: p.pageSize ? getPaginationRowModel() : undefined,
     autoResetPageIndex: false,
@@ -506,6 +514,22 @@ function headerWidth(text: string): number {
 
 // A row that flashes when its key changes. The animation starts from an effect rather than by
 // re-keying, so the row (and any button under the cursor) is never re-created mid-click.
+// Wraps the sorted row model to move the pinned rows to the top, keeping each group's sorted order.
+// Rebuilt on every call while a pin is set, so a pin that changes without the data still applies.
+export function pinFirst<T>(inner: (t: Table<T>) => () => RowModel<T>, pin: () => ((row: T) => boolean) | undefined) {
+  return (t: Table<T>) => {
+    const sorted = inner(t);
+    return (): RowModel<T> => {
+      const model = sorted();
+      const first = pin();
+      if (!first) return model;
+      const top = model.rows.filter((r) => first(r.original));
+      if (!top.length) return model;
+      return { ...model, rows: [...top, ...model.rows.filter((r) => !first(r.original))] };
+    };
+  };
+}
+
 function Row({ flashKey, flashAt, children, ...rest }: { flashKey?: string; flashAt: number } & ComponentProps<"tr">) {
   const ref = useRef<HTMLTableRowElement>(null);
   useEffect(() => {

@@ -26,8 +26,6 @@ export function quoterPending(desk: QuoterDeskStatus | undefined): Map<string, Q
   return out;
 }
 
-export function slowCount(pending: Map<string, QuoterPending>): number {
-  let n = 0;
-  for (const p of pending.values()) if (p.ms >= SLOW_PENDING_MS) n++;
-  return n;
-}
+// The Status labels of an order with a modify or cancel in flight, by the quoter's word or the
+// exchange's: the Pending tab, and choices the Status filter always offers.
+export const PENDING_LABELS: readonly string[] = ["MODIFY PENDING", "CANCEL PENDING"];

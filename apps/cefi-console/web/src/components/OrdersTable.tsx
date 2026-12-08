@@ -6,7 +6,7 @@ import { isActionable, isOpen } from "../../../shared/orders.ts";
 import { useCancelMany, useCancelOrder, useDefiHistory, useOrderHistory, useQuoterStatus, useSession } from "../api.ts";
 import { ordersCollection, toOrderRecord, type OrderRecord } from "../db.ts";
 import { price, qty, shortId, time } from "../format.ts";
-import { quoterPending, SLOW_PENDING_MS, slowCount } from "../quoter-pending.ts";
+import { PENDING_LABELS, quoterPending, SLOW_PENDING_MS } from "../quoter-pending.ts";
 import { store, useDefi, useOrders } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import { FilterEditor, type Facet } from "../table/FilterEditor.tsx";
@@ -17,7 +17,7 @@ import { ConfirmCancel } from "./ConfirmCancel.tsx";
 import { ModifyDialog } from "./ModifyDialog.tsx";
 import { Button, Panel, Segmented, SideText, StatusBadge, VenueTag, cx } from "./ui.tsx";
 
-type View = "open" | "filled" | "canceled" | "all";
+type View = "open" | "pending" | "filled" | "canceled" | "all";
 
 const col = createColumnHelper<OrderRecord>();
 const m = (meta: ColMeta) => meta;
@@ -50,7 +50,6 @@ export function OrdersTable() {
   const cancelMany = useCancelMany();
   const pending = useQuoterPending();
   useSyncQuoterPending(pending);
-  const jammed = slowCount(pending);
 
   const [view, setView] = useState<View>("open");
   const [search, setSearch] = useState("");
@@ -273,7 +272,7 @@ export function OrdersTable() {
       // where() needs an expression, so with nothing to filter on there is no where at all.
       if (view === "all" && !q && active.length === 0) return base;
       return base.where(({ o }) => {
-        const tab = view === "open" ? eq(o.open, true) : view === "filled" ? eq(o.status, "FILLED") : view === "canceled" ? inArray(o.status, ["CANCELED", "REJECTED"]) : undefined;
+        const tab = view === "open" ? eq(o.open, true) : view === "pending" ? inArray(o.statusLabel, [...PENDING_LABELS]) : view === "filled" ? eq(o.status, "FILLED") : view === "canceled" ? inArray(o.status, ["CANCELED", "REJECTED"]) : undefined;
         const text = q ? or(ilike(o.orderId, `%${q}%`), ilike(o.externalId, `%${q}%`), ilike(o.symbol, `%${q}%`)) : undefined;
         return dbWhere(o as never, active, now, [tab, text]);
       });
@@ -282,27 +281,32 @@ export function OrdersTable() {
 
   // ---------- counts, choices and selection ----------
 
+  // As the table's rows have them: with the quoter's pending status in the label.
+  const records = useMemo(() => all.map((o) => toOrderRecord(o, store.quoterPending.get(o.orderId)?.status)), [all]);
+
   const counts = useMemo(() => {
-    const c: Record<View, number> = { open: 0, filled: 0, canceled: 0, all: all.length };
+    const c: Record<View, number> = { open: 0, pending: 0, filled: 0, canceled: 0, all: all.length };
+    for (const r of records) if (PENDING_LABELS.includes(r.statusLabel)) c.pending++;
     for (const o of all) {
       if (isOpen(o.status)) c.open++;
       else if (o.status === "FILLED") c.filled++;
       else if (o.status === "CANCELED" || o.status === "REJECTED") c.canceled++;
     }
     return c;
-  }, [all]);
+  }, [all, records]);
 
   // Choices for the multi-select filters, with counts over every order.
   const facets = useMemo(() => {
     const out: Record<string, Facet[]> = {};
-    const records = all.map((o) => toOrderRecord(o, store.quoterPending.get(o.orderId)?.status));
     for (const [id, field] of Object.entries(MULTI)) {
       const n = new Map<string, number>();
       for (const r of records) n.set(String(r[field] ?? ""), (n.get(String(r[field] ?? "")) ?? 0) + 1);
+      // The pending statuses stay on offer when nothing is pending, so they don't come and go.
+      if (id === "status") for (const l of PENDING_LABELS) n.set(l, n.get(l) ?? 0);
       out[id] = [...n].map(([value, count]) => ({ value, count })).sort((a, b) => a.value.localeCompare(b.value));
     }
     return out;
-  }, [all]);
+  }, [records]);
 
   // Drop selections for orders that can no longer be canceled.
   useEffect(() => {
@@ -324,14 +328,6 @@ export function OrdersTable() {
         <span className="flex items-center gap-2">
           Orders
           <span className="rounded bg-raised px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-muted normal-case">{counts.open} open</span>
-          {jammed > 0 && (
-            <span
-              className="rounded bg-sell-soft px-1.5 py-0.5 text-[10px] font-medium tracking-normal text-sell normal-case"
-              title={`The quoter has been waiting over ${SLOW_PENDING_MS / 1000}s on a modify or cancel for ${jammed} order${jammed === 1 ? "" : "s"}`}
-            >
-              {jammed} jammed
-            </span>
-          )}
         </span>
       }
       actions={
@@ -357,6 +353,9 @@ export function OrdersTable() {
         onRowSelectionChange={setSelection}
         canSelect={(o) => isActionable(o.status) && !o.venue}
         pageSize={50}
+        // Orders the quoter has waited on for over a second stay on top: a healthy modify never
+        // takes that long, so only a jam moves rows.
+        pinFirst={(o) => o.open && (pending.get(o.orderId)?.ms ?? 0) >= SLOW_PENDING_MS}
         total={all.length}
         flash={{ key: (o) => o.updatedNs, at: (o) => store.touchedAt.get(o.orderId) ?? 0 }}
         rowClassName={(o) => cx(focusOrderId === o.orderId && "bg-info-soft", !o.open && "opacity-75")}
@@ -372,6 +371,7 @@ export function OrdersTable() {
               onChange={setView}
               options={[
                 { value: "open", label: `Open ${counts.open}` },
+                { value: "pending", label: `Pending ${counts.pending}` },
                 { value: "filled", label: `Filled ${counts.filled}` },
                 { value: "canceled", label: `Canceled/Rejected ${counts.canceled}` },
                 { value: "all", label: `All ${counts.all}` },
@@ -422,7 +422,9 @@ export function OrdersTable() {
 // The quoter's in-flight modifies and cancels, from the status the header already polls each second.
 function useQuoterPending() {
   const { data: session } = useSession();
-  const { data: desk } = useQuoterStatus(!!session?.quoter);
+  // A failed read keeps the last answer; a quoter that stopped answering isn't waiting on anything.
+  const { data, isError } = useQuoterStatus(!!session?.quoter);
+  const desk = isError ? undefined : data;
   return useMemo(() => quoterPending(desk), [desk]);
 }
 

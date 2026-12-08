@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterDeskStatus, QuoterOrder } from "../../shared/api.ts";
-import { quoterPending, slowCount } from "./quoter-pending.ts";
+import { quoterPending } from "./quoter-pending.ts";
 
 const order = (o: Partial<QuoterOrder>): QuoterOrder => ({ externalId: "x", side: "BUY", level: 0, price: "100", qty: "1", leaves: "1", executed: "0", status: "ACTIVE", ...o });
 const desk = (quotes: QuoterOrder[]) => ({ books: [{ quotes }, {}] }) as unknown as QuoterDeskStatus;
@@ -17,7 +17,6 @@ describe("quoterPending", () => {
     );
     expect([...p.keys()]).toEqual(["1", "2"]);
     expect(p.get("1")).toEqual({ status: "MODIFY_PENDING", ms: 2400, price: "101" });
-    expect(slowCount(p)).toBe(1);
   });
 
   it("is empty without a quoter", () => {
