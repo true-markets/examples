@@ -185,11 +185,11 @@ Sometimes someone's CeFi quote sits well away from what the asset trades at on D
 - **Sell:** a CeFi bid over DeFi. An IOC sells into the bid, DeFi buys the base back, and the base is allocated to CeFi.
 - **Buy:** a CeFi ask under DeFi. An IOC buys the ask, DeFi sells the same base (the gateway frees it from the CeFi allocation to pay), and the USDC it gets is allocated to CeFi.
 
-The position ends where it started, so the max position change doesn't hold it back the way it holds back takeout. Off by default; turn on **DeFi arb** in a book's parameters (`ARB=true` for new books). It asks for a DeFi quote as sparingly as a top-up, and shares its check interval, the quote budget and its one-at-a-time slot. The two sides share the threshold and settings, and each keeps its own linger clock; when both qualify, the one that has stood the linger goes first, the sell side if both have:
+The position ends where it started, so the max position change doesn't hold it back the way it holds back takeout. Off by default; turn on **DeFi arb** in a book's parameters (`ARB=true` for new books). It asks for a DeFi quote as sparingly as a top-up, on its own edge (`ARB_MIN_EDGE_BPS`) and its own check interval (`ARB_CHECK_SECS`), and shares the quote budget and the top-up's one-at-a-time slot. The two sides share the threshold and settings, and each keeps its own linger clock; when both qualify, the one that has stood the linger goes first, the sell side if both have:
 
 1. **A free pre-check.** The CeFi best bid sits over the reference, or the best ask under it, by at least `ARB_MIN_EDGE_BPS` (30) plus the CeFi taker fee plus the DeFi fee, as this book's last DeFi quote charged (nothing until one has). The fees are added to the edge, so the edge is what's kept.
 2. **The quote lingers.** It has stayed at one price over that threshold for `ARB_LINGER_SECS` (10). A quote that flickers would be gone before the DeFi quote comes back.
-3. **Not too often.** `TOPUP_CHECK_SECS` since this book's last DeFi quote (a top-up's or the arb's), and room in `DEFI_QUOTES_PER_MIN`.
+3. **Not too often.** `ARB_CHECK_SECS` (30) since this book's last arb quote, and room in `DEFI_QUOTES_PER_MIN`. A top-up's quotes don't hold it back, and its quotes don't hold back a top-up; the budget is what keeps the two together under the gateway's rate limit.
 4. **One quote.** A sell is sized at the least of the bid's size (our own orders there aside), `ARB_MAX_USD` (100) of the base asset, the base free on CeFi and the USDC free to buy back with; it spends that much at the reference plus the DeFi fee and 10 bps more, so it buys back at least what the IOC sells, and the book ends a hair long rather than a size step short. A buy is sized at the least of the ask's size, `ARB_MAX_USD`, the USDC free on CeFi to pay the ask and its fee, and the base free on CeFi for the DeFi sale to draw on; the DeFi quote sells exactly that much.
 5. **CeFi first.** If the DeFi price clears the CeFi price by `ARB_MIN_EDGE_BPS` after both fees, an IOC takes the CeFi quote. CeFi is the leg that can vanish; a DeFi quote holds for a minute.
 6. **Undo what traded.** If the IOC filled nearly all of it (95%), the DeFi quote is executed as it is. Otherwise a fresh quote is asked for what it did fill. If the CeFi quote was gone, nothing more happens and the DeFi quote is never executed. If the fresh quote has no edge, the book is left short (or long) and says so in its events; a top-up or the ladder can bring it back.
@@ -360,12 +360,13 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `TOPUP_TARGET_PCT` | 30 | Buy back until the position is only this short |
 | `TOPUP_MIN_EDGE_BPS` | 100 | How far under the CeFi best ask the DeFi price must be, after its fee, to buy |
 | `TOPUP_REF_CHECK_BPS` | 50 | Free pre-check: skip the DeFi quote unless the CeFi ask is this far over the reference. 0 turns it off |
-| `TOPUP_CHECK_SECS` | 30 | Least time between two DeFi quotes for a book, a top-up's or the arb's (at least 5 while either is on) |
+| `TOPUP_CHECK_SECS` | 30 | Least time between two top-up DeFi quotes for a book (at least 5 while top-ups are on) |
 | `TOPUP_MAX_SIZE` | 0 | Largest single top-up, in `SIZE_UNIT`; 0 means only the target limits it |
 | `TOPUP_BELOW_AVG_SALE` | false | Only buy back below the average price the short was sold at |
 | `ARB` | false | Sell into a CeFi bid over the DeFi price and buy it back on DeFi ([DeFi arb](#defi-arb-selling-into-a-cefi-bid-over-defi)) |
 | `ARB_MAX_USD` | 100 | Most one arb trades, in the quote currency |
 | `ARB_MIN_EDGE_BPS` | 30 | Least edge an arb keeps after the CeFi taker fee and the DeFi fee |
+| `ARB_CHECK_SECS` | 30 | Least time between two arb DeFi quotes for a book (at least 5 while the arb is on). Books saved before it existed keep their `topUpCheckSecs` |
 | `ARB_LINGER_SECS` | 10 | How long a bid or ask must stand at one price past the threshold before a DeFi quote; 0 asks at once |
 
 Sizes in USDC are the easy default: one set of numbers works on any book, from BTC to a $270 tokenized stock, and a $10 level stays $10 as the price moves. The exchange still sizes orders in the base asset, so each level is rounded down to the book's lot: $2.18 of GOOGLC at $272 is 0.008, which the 0.001 lot leaves as 0.007 ($1.91). Each book has its own **Sizes in** switch at the top of its parameters on the Quoter screen; flipping it converts that book's sizes at the current reference price. Books saved before this setting existed keep their sizes in the base asset.

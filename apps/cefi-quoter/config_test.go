@@ -96,6 +96,17 @@ func TestEnvExampleLoads(t *testing.T) {
 		t.Fatalf("take defaults %+v", cfg.Params)
 	}
 
+	// A book saved before the arb had its own check interval keeps the one it shared with top-ups.
+	if err := os.WriteFile(cfg.BooksFile, []byte(`{"books": {"BTC-USDC": {"params": {"topUpCheckSecs": 90}}, "ETH-USDC": {"params": {"topUpCheckSecs": 90, "arbCheckSecs": 20}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if books, _, err := loadBooks(cfg.BooksFile, cfg.Params, &quoter.Settings{}); err != nil || books[0].Params.ArbCheckSecs != 90 || books[1].Params.ArbCheckSecs != 20 {
+		t.Fatalf("arb check %+v %v", books, err)
+	}
+	if cfg.Params.ArbCheckSecs != 30 {
+		t.Fatalf("arb check default %d", cfg.Params.ArbCheckSecs)
+	}
+
 	// QUOTER_SYMBOL from the single-book version gets a pointer to the books file.
 	t.Setenv("QUOTER_SYMBOL", "BTC-USDC")
 	if _, err := loadConfig(); err == nil {

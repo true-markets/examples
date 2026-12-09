@@ -20,9 +20,9 @@ import (
 // Either way the position ends where it started, so the max position change doesn't hold it back,
 // and the edge is the gap between the two prices less the CeFi taker fee and the DeFi fee.
 //
-// It asks for a DeFi quote only when one is likely to pay, like the top-up (topup.go), and shares
-// its check interval (topUpCheckSecs), the quote budget every book shares (DefiBudget), and its
-// one-at-a-time slot:
+// It asks for a DeFi quote only when one is likely to pay, like the top-up (topup.go). It has its
+// own check interval (arbCheckSecs), and shares with the top-up the quote budget every book shares
+// (DefiBudget) and its one-at-a-time slot:
 //
 //  1. Free pre-check: the CeFi best bid is over the reference, or the best ask under it, by at
 //     least the threshold: arbMinEdgeBps plus the CeFi taker fee plus the DeFi fee (as this book's
@@ -74,6 +74,7 @@ type arbState struct {
 	seen       map[Side]arbSeen // when each side's best price first stood over the threshold
 	defiFeeBps *float64         // the fee this book's last DeFi quote charged, in bps of its notional
 	run        *arbRun          // from the CeFi IOC until it has finished
+	lastQuote  time.Time        // this book's last arb DeFi quote, for arbCheckSecs
 	last       *ArbCheck
 }
 
@@ -410,7 +411,7 @@ func (e *Engine) checkArb(ctx context.Context) {
 		}
 	}
 	if plan == nil || e.arbBlockerLocked() != "" || e.topUp.listing == nil ||
-		time.Since(e.topUp.lastQuote) < time.Duration(e.params.TopUpCheckSecs)*time.Second {
+		time.Since(st.lastQuote) < time.Duration(e.params.ArbCheckSecs)*time.Second {
 		e.mu.Unlock()
 		return
 	}
@@ -418,7 +419,7 @@ func (e *Engine) checkArb(ctx context.Context) {
 		e.mu.Unlock()
 		return
 	}
-	e.topUp.lastQuote = time.Now()
+	st.lastQuote = time.Now()
 	// Kept from every book until the arb is through: the USDC a buy-back spends, or the base a DeFi
 	// sale draws on.
 	asset, want := e.market.QuoteAssetID, plan.Usd
@@ -660,7 +661,7 @@ func (e *Engine) requoteArb(ctx context.Context, r *arbRun, px decimal.Decimal, 
 		return DefiQuote{}, "no DeFi quote left in the budget"
 	}
 	e.mu.Lock()
-	e.topUp.lastQuote = time.Now()
+	e.arb.lastQuote = time.Now()
 	e.stats.ArbQuotes++
 	e.mu.Unlock()
 	var q DefiQuote
@@ -740,7 +741,7 @@ func (e *Engine) arbViewLocked() *ArbView {
 	}
 	if blocker == "" {
 		linger := float64(e.params.ArbLingerSecs)
-		next := e.topUp.lastQuote.Add(time.Duration(e.params.TopUpCheckSecs) * time.Second)
+		next := e.arb.lastQuote.Add(time.Duration(e.params.ArbCheckSecs) * time.Second)
 		budget := e.defiBudget.Status()
 		switch {
 		case near.StoodSecs == nil || *near.StoodSecs < linger:

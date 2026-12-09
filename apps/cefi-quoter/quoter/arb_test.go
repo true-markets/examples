@@ -12,7 +12,7 @@ import (
 
 func arbParams() Params {
 	p := testParams()
-	p.Arb, p.ArbMaxUsd, p.ArbMinEdgeBps, p.ArbLingerSecs, p.TopUpCheckSecs = true, d("300"), 30, 0, 30
+	p.Arb, p.ArbMaxUsd, p.ArbMinEdgeBps, p.ArbLingerSecs, p.ArbCheckSecs = true, d("300"), 30, 0, 30
 	return p
 }
 
@@ -325,5 +325,39 @@ func TestArbLeavesTheQuoteWhenTheAskIsGone(t *testing.T) {
 	})
 	if s := e.Status(); !s.Position.Qty.IsZero() || defi.count("execute") != 0 {
 		t.Fatalf("position %s, defi %v", s.Position.Qty, defi.log)
+	}
+}
+
+// The arb waits on its own check interval, not the top-up's, and its quotes don't start the
+// top-up's clock.
+func TestArbKeepsItsOwnCheckInterval(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50900"), moves: map[string]decimal.Decimal{}} // too thin: declined
+	p := arbParams()
+	p.ArbCheckSecs, p.TopUpCheckSecs = 3600, 5
+	_, e := arbBook(t, fx, defi, 4, Buy, "51000", "0.01", p)
+
+	waitFor(t, "a quote", func() bool { return e.Status().Arb.Last != nil })
+	v := e.Status().Arb
+	if v.NextCheckAt == nil || time.Until(*v.NextCheckAt) < 59*time.Minute {
+		t.Fatalf("next check %v, blocker %q: should wait the arb's hour", v.NextCheckAt, v.Blocker)
+	}
+	e.mu.Lock()
+	topUpClock := e.topUp.lastQuote
+	e.mu.Unlock()
+	if !topUpClock.IsZero() {
+		t.Fatalf("the arb's quote started the top-up's clock at %v", topUpClock)
+	}
+}
+
+func TestCheckIntervalsAreValidatedApart(t *testing.T) {
+	p := arbParams()
+	p.TopUpCheckSecs = 0 // top-ups off: the arb doesn't need it
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	p.ArbCheckSecs = 1
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "arbCheckSecs") {
+		t.Fatalf("err %v", err)
 	}
 }

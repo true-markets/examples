@@ -163,6 +163,7 @@ func loadConfig() (Config, error) {
 			Arb:                 getBool("ARB", false),
 			ArbMaxUsd:           getDec("ARB_MAX_USD", "100"),
 			ArbMinEdgeBps:       getFloat("ARB_MIN_EDGE_BPS", 30),
+			ArbCheckSecs:        getInt("ARB_CHECK_SECS", 30),
 			ArbLingerSecs:       getInt("ARB_LINGER_SECS", 10),
 		},
 	}
