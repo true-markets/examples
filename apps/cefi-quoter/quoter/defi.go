@@ -93,7 +93,7 @@ func (o DefiOrder) Failed() bool { return o.Status == "failed" || o.Status == "c
 // Allocation is a move from the wallet to CeFi.
 type Allocation struct {
 	ID      string
-	Status  string // allocating, crediting, completed, rejected, stranded
+	Status  string // funding, allocating, crediting, completed, rejected, stranded
 	Failure string
 }
 
@@ -388,6 +388,12 @@ func (g *GatewayDefi) Allocate(ctx context.Context, l DefiListing, amount decima
 	m, err := g.Gateway.Allocate(ctx, l.AssetID, amount.String())
 	if err != nil {
 		return Allocation{}, err
+	}
+	// It has to bridge first (USDC can): sign now, well inside the 3 minutes it waits for us.
+	if m.Status == "funding" && len(m.Payloads) > 0 {
+		if m, err = g.Gateway.ExecuteAllocation(ctx, m); err != nil {
+			return Allocation{}, fmt.Errorf("signing the allocation: %w", err)
+		}
 	}
 	return Allocation{ID: m.ID, Status: m.Status, Failure: m.FailureReason}, nil
 }

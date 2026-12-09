@@ -1,6 +1,7 @@
 package quoter
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +255,28 @@ func TestArbBuysOnCefiAndSellsOnDefi(t *testing.T) {
 		defer e.mu.Unlock()
 		return !e.topUp.aside.IsPositive()
 	})
+}
+
+// The USDC from a DeFi sale can need signing to allocate. If that fails, the arb says the USDC is
+// in the wallet and where to allocate it from, and still counts the sale.
+func TestArbSellReportsAFailedAllocation(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50000"), fee: d("0.25"), moves: map[string]decimal.Decimal{}, allocErr: errors.New("signing the allocation: signature count mismatch")}
+	_, e := arbBook(t, fx, defi, 4, Sell, "49000", "0.01", arbParams())
+
+	waitFor(t, "the arb to finish", func() bool {
+		v := e.Status().TopUp
+		return len(v.History) == 1 && v.Current == nil
+	})
+	s := e.Status()
+	h := s.TopUp.History[0]
+	if h.Kind != ArbDefiSellKind || h.Stage != StageFailed || !strings.Contains(h.Result, "the USDC is in the wallet: allocate it from the console's Balances panel") ||
+		!strings.Contains(h.Result, "signature count mismatch") {
+		t.Fatalf("sale %+v", h)
+	}
+	if !s.Position.Qty.IsZero() || s.Stats.Arbs != 1 {
+		t.Fatalf("the sale still counts: position %s, stats %+v", s.Position.Qty, s.Stats)
+	}
 }
 
 func TestArbWaitsForTheBidToLinger(t *testing.T) {

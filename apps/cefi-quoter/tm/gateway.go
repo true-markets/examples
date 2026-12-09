@@ -134,13 +134,18 @@ func (g *Gateway) DefiOrder(ctx context.Context, orderID string) (*DefiOrder, er
 }
 
 // CustodyMove is an allocation (wallet to CeFi) or a release (CeFi to wallet). Status is
-// allocating, crediting, releasing, debiting, completed, rejected or stranded.
+// funding, allocating, crediting, releasing, debiting, completed, rejected or stranded. An
+// allocation that has to bridge first (USDC, a settlement listing, can) is created as funding with
+// payloads to sign: ExecuteAllocation signs them, and unsigned it's rejected after 3 minutes.
 type CustodyMove struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"`
 	AssetID       string `json:"asset_id"`
 	Amount        string `json:"amount"`
 	FailureReason string `json:"failure_reason"`
+	Payloads      []struct {
+		Payload string `json:"payload"`
+	} `json:"payloads"`
 }
 
 // Allocate moves amount of the wallet asset to CeFi, where it can be traded.
@@ -150,6 +155,25 @@ func (g *Gateway) Allocate(ctx context.Context, assetID, amount string) (*Custod
 		return nil, err
 	}
 	return &m, nil
+}
+
+// ExecuteAllocation signs a funding allocation's payloads, each in the order given, and sends them.
+// It returns the allocation as it stands after. One past funding comes back as it is, so a retry is
+// harmless.
+func (g *Gateway) ExecuteAllocation(ctx context.Context, m *CustodyMove) (*CustodyMove, error) {
+	sigs := make([]string, len(m.Payloads))
+	for i, p := range m.Payloads {
+		sigs[i] = g.key.Stamp(p.Payload)
+	}
+	body := map[string]any{"signatures": sigs, "auth_type": "api_key"}
+	var out CustodyMove
+	if err := g.rest.do(ctx, http.MethodPost, "/custody/allocations/"+url.PathEscape(m.ID)+"/execute", nil, body, &out); err != nil {
+		return nil, err
+	}
+	if out.ID == "" {
+		out.ID = m.ID
+	}
+	return &out, nil
 }
 
 func (g *Gateway) Allocation(ctx context.Context, id string) (*CustodyMove, error) {

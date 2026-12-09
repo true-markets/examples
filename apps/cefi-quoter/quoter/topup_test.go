@@ -133,6 +133,8 @@ type fakeDefi struct {
 	log   []string
 	moves map[string]decimal.Decimal
 	n     int
+	// allocErr fails every allocation, as one whose signing the gateway refused would.
+	allocErr error
 }
 
 func (f *fakeDefi) Listing(_ context.Context, m Market) (DefiListing, error) {
@@ -173,6 +175,10 @@ func (f *fakeDefi) Order(context.Context, string) (DefiOrder, error) {
 func (f *fakeDefi) Allocate(_ context.Context, l DefiListing, amount decimal.Decimal) (Allocation, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.allocErr != nil {
+		f.log = append(f.log, "allocate failed")
+		return Allocation{}, f.allocErr
+	}
 	f.n++
 	id := fmt.Sprint("a", f.n)
 	f.moves[id] = amount
