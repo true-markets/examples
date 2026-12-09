@@ -498,8 +498,13 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocation %s; the %s is in the wallet: allocate it from the console's Balances panel", why, asset))
 		return
 	}
-	// Read balances now rather than at the next 10-second read, so the orders can use it.
-	e.ledger.MarkDirty()
+	// What came from DeFi is in CeFi now: lift any hold-back on it, and read balances now rather
+	// than at the next 10-second read, so the orders can use it.
+	if cur.Kind == ArbDefiSellKind {
+		e.ledger.Trust(e.market.QuoteAssetID)
+	} else {
+		e.ledger.Trust(e.market.BaseAssetID)
+	}
 	if cur.Kind == ArbDefiSellKind {
 		usd := cur.Spend.Truncate(2)
 		cur.Allocated = &usd

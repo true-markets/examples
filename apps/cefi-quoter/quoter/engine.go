@@ -305,7 +305,7 @@ func (e *Engine) OnDropCopy(d tm.DropCopy) {
 		e.rejectLocked(r)
 		e.cooldown[cooldownKey(res.Side, res.Level)] = time.Now().Add(rejectCooldown)
 		if isBalanceReject(res.Reject) {
-			e.ledger.MarkDirty()
+			e.ledger.HoldBack(e.pays(res.Side))
 		}
 		if isRateLimitReject(res.Reject) {
 			e.rateLimitedLocked(res.Reject)
@@ -744,6 +744,9 @@ func (e *Engine) execute(ctx context.Context, steps []Step) {
 					return
 				}
 				s.Qty = leaves.Add(o.Executed)
+				if s.Qty.Equal(o.Qty) && s.Price.Equal(o.EffectivePrice()) {
+					return // cut back to what it already is: nothing to send
+				}
 				cl, orig, ok = e.book.BeginModify(s.ExternalID, s.Price, s.Qty)
 			})
 			if !ok {
@@ -799,7 +802,7 @@ func (e *Engine) after(s Step, externalID string, err error) {
 			e.cooldown[cooldownKey(s.Side, s.Level)] = time.Now().Add(rejectCooldown)
 		}
 		if isBalanceReject(err.Error()) {
-			e.ledger.MarkDirty()
+			e.ledger.HoldBack(e.pays(s.Side))
 		}
 		if s.Kind == Cancel {
 			// A cancel refused usually means the order already filled or was canceled.
@@ -1041,6 +1044,14 @@ func levelName(level int) string {
 		return "added by hand"
 	}
 	return fmt.Sprintf("L%d", level)
+}
+
+// pays is the asset an order on side holds: quote for a bid, base for an ask.
+func (e *Engine) pays(side Side) string {
+	if side == Sell {
+		return e.market.BaseAssetID
+	}
+	return e.market.QuoteAssetID
 }
 
 func cooldownKey(side Side, level int) string { return fmt.Sprintf("%s:%d", side, level) }
