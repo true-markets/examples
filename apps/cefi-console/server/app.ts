@@ -86,7 +86,19 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
     if (!/^[A-Za-z0-9]+[-/][A-Za-z0-9]+$/.test(raw)) throw new TmError(`${raw} isn't a book symbol`, 400);
     return raw;
   };
+  // An outcome chain's name: a code, -UD and the period length (BTC-UD5M). The quoter checks it too.
+  const chainName = (raw: string): string => {
+    const name = raw.trim().toUpperCase();
+    if (!/^[A-Z0-9]{1,16}-UD[0-9]{1,4}[A-Z]{0,2}$/.test(name)) throw new TmError(`${raw} isn't a chain name (like BTC-UD5M)`, 400);
+    return name;
+  };
   app.get("/api/quoter/status", async (c) => c.json(await needQuoter().status()));
+  app.post("/api/quoter/chains", async (c) => {
+    const body = await json<{ chain?: unknown }>(c);
+    if (typeof body?.chain !== "string") throw new TmError("send the name of the chain to follow", 400);
+    return c.json(await needQuoter().addChain(chainName(body.chain)));
+  });
+  app.delete("/api/quoter/chains/:chain", async (c) => c.json(await needQuoter().removeChain(chainName(c.req.param("chain")))));
   app.get("/api/quoter/trades", async (c) => c.json(await needQuoter().trades(Number(c.req.query("limit") ?? 500) || 500)));
   app.get("/api/quoter/rejects", async (c) => c.json(await needQuoter().rejects(Number(c.req.query("limit") ?? 1000) || 1000)));
   app.post("/api/quoter/books", async (c) => {

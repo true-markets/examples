@@ -609,6 +609,27 @@ export interface QuoterListing {
 }
 
 // GET /api/status: the whole quoter process.
+// One market of an outcome chain (BTC-UD5M-2612102100 of BTC-UD5M): a yes/no question on whether
+// the index ends the period above its strike.
+export interface QuoterPeriod {
+  symbol: string;
+  instrumentId: string;
+  // The exchange's state: INITIALIZED/DISABLED before the pre-open, OPENING (the opening auction),
+  // LOCKED, ACTIVE, HALTED, RESOLVED or VOID.
+  state: string;
+  // The index level the period is judged against; null until the market opens.
+  strike: string | null;
+  openTime: string;
+  expiryTime: string;
+  // YES, NO or VOID once decided.
+  outcome?: string;
+}
+
+export interface QuoterChain {
+  name: string;
+  periods: QuoterPeriod[];
+}
+
 export interface QuoterDeskStatus {
   mode: "live" | "paper";
   // The client order id prefix on every order the quoter places. Older quoters don't send it.
@@ -621,6 +642,8 @@ export interface QuoterDeskStatus {
   balances: QuoterAssetBalance[];
   balancesReadAt: string | null;
   books: QuoterBookSummary[];
+  // The outcome chains the quoter follows, with their live periods. Older quoters don't send it.
+  chains?: QuoterChain[];
   available: QuoterListing[];
   warnings: string[];
   totals: QuoterTotals[];

@@ -49,6 +49,15 @@ export class QuoterClient {
     return this.call("POST", `/api/references/${encodeURIComponent(symbol)}/preview`, blend);
   }
 
+  // Follow an outcome chain (BTC-UD5M): each of its periods is picked up as it's listed.
+  addChain(chain: string): Promise<unknown> {
+    return this.call("POST", "/api/chains", { chain });
+  }
+
+  removeChain(chain: string): Promise<unknown> {
+    return this.call("DELETE", `/api/chains/${encodeURIComponent(chain)}`);
+  }
+
   removeBook(symbol: string): Promise<unknown> {
     return this.call("DELETE", `/api/books/${encodeURIComponent(symbol)}`);
   }

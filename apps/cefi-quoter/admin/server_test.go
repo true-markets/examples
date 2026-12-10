@@ -49,6 +49,19 @@ func TestAdminAPI(t *testing.T) {
 	if code, body := do("GET", "/api/status", tok, ""); code != 200 || !strings.Contains(body, `"books":[]`) || !strings.Contains(body, `"symbol":"BTC-USDC"`) {
 		t.Fatalf("status: %d %s", code, body)
 	}
+	if code, body := do("GET", "/api/status", tok, ""); code != 200 || !strings.Contains(body, `"chains":[]`) {
+		t.Fatalf("status without chains: %d %s", code, body)
+	}
+	// Paper mode lists no outcome markets, so it follows no chain; the name is checked first.
+	if code, body := do("POST", "/api/chains", tok, `{"chain": "btc-ud5m"}`); code != 400 || !strings.Contains(body, "live exchange") {
+		t.Fatalf("chain in paper mode: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/chains", tok, `{"chain": "<b>BTC</b>"}`); code != 400 || !strings.Contains(body, "isn't a chain name") {
+		t.Fatalf("bad chain name: %d %s", code, body)
+	}
+	if code, _ := do("DELETE", "/api/chains/BTC-UD5M", tok, ""); code != 404 {
+		t.Fatalf("removed a chain not followed: %d", code)
+	}
 	if code, body := do("POST", "/api/books", tok, `{"symbol": "DOGE-USDC"}`); code != 400 || !strings.Contains(body, "not a book") {
 		t.Fatalf("unknown book: %d %s", code, body)
 	}

@@ -75,9 +75,15 @@ type DeskConfig struct {
 	// OnReference sees every book's blended reference price (the paper exchange fills from it).
 	// Optional.
 	OnReference func(symbol string, t reference.Tick)
-	// Save stores the books and the quoter-wide settings after any change, so they come back on
-	// the next start. Optional.
-	Save func(map[string]BookConfig, Settings) error
+	// Instruments reads every instrument, for following outcome chains. Optional: without it
+	// (paper mode) no chain can be followed.
+	Instruments func(ctx context.Context) ([]tm.Instrument, error)
+	// OnChain is called when the first chain is followed, to subscribe the INSTRUMENT channel
+	// that brings each period's changes. Optional.
+	OnChain func()
+	// Save stores the books, the chains and the quoter-wide settings after any change, so they
+	// come back on the next start. Optional.
+	Save func(map[string]BookConfig, map[string]ChainConfig, Settings) error
 	// SaveState stores position, PnL, activity and the trade journal, so a restart picks up where
 	// this run left off (see state.go). Optional.
 	SaveState func(State) error
@@ -122,6 +128,10 @@ type Desk struct {
 	checked      map[string]time.Time      // sources found to exist, and when
 	saved        *State                    // the last run's state, for books still to be added
 	lastState    []byte                    // the state last written, to skip unchanged writes
+	// chains is each followed chain's live periods, by instrument id; periodsDue is when the
+	// instruments are next read for them (see chain.go).
+	chains     map[string]map[string]Period
+	periodsDue time.Time
 }
 
 type deskBook struct {
@@ -156,6 +166,7 @@ func NewDesk(cfg DeskConfig) *Desk {
 		conns:        map[string]*ConnState{},
 		latest:       map[string]reference.Tick{},
 		checked:      map[string]time.Time{},
+		chains:       map[string]map[string]Period{},
 	}
 	d.setCatalog(cfg.Catalog)
 	d.catalogDue = time.Now().Add(catalogEvery)
@@ -539,9 +550,9 @@ func (d *Desk) save() {
 		b := db.blend
 		out[sym] = BookConfig{Blend: &b, Params: db.engine.Params()}
 	}
-	settings := d.settingsLocked()
+	settings, chains := d.settingsLocked(), d.chainConfigsLocked()
 	d.mu.Unlock()
-	if err := d.cfg.Save(out, settings); err != nil {
+	if err := d.cfg.Save(out, chains, settings); err != nil {
 		d.log.Warn("saving books failed", "err", err)
 	}
 }
@@ -565,6 +576,7 @@ func (d *Desk) Run(ctx context.Context) {
 		d.maybeReadFees(ctx)
 		d.maybeReadFeeRates(ctx)
 		d.maybeRefreshCatalog(ctx)
+		d.maybeReadPeriods(ctx)
 		if time.Since(lastSave) >= stateEvery {
 			d.SaveState(false)
 			lastSave = time.Now()
@@ -676,6 +688,9 @@ func (d *Desk) SetConn(name string, up bool, reason string) {
 	d.mu.Lock()
 	d.conns[name] = &ConnState{Up: up, Reason: reason, Since: time.Now()}
 	d.mu.Unlock()
+	if name == ConnMarket && up {
+		d.readPeriodsSoon() // the period changes sent while it was down are gone
+	}
 	for _, e := range d.engines() {
 		e.SetConn(name, up, reason)
 	}
@@ -699,8 +714,23 @@ func (d *Desk) OnDropCopy(m tm.Message) {
 	}
 }
 
-// OnMarket routes an EBBO or DEPTH update to its book.
+// OnMarket routes an EBBO or DEPTH update to its book, and an INSTRUMENT update to the chains.
 func (d *Desk) OnMarket(m tm.Message) {
+	if m.Channel == "INSTRUMENT" && len(m.Data) > 0 {
+		var insts []tm.Instrument
+		if m.Data[0] == '[' {
+			_ = json.Unmarshal(m.Data, &insts)
+		} else {
+			var one tm.Instrument
+			if json.Unmarshal(m.Data, &one) == nil {
+				insts = append(insts, one)
+			}
+		}
+		for _, inst := range insts {
+			d.OnInstrument(inst)
+		}
+		return
+	}
 	if m.Channel == "DEPTH" && len(m.Data) > 0 && m.Update != "SNAPSHOT_COMPLETE" {
 		var dp tm.Depth
 		if json.Unmarshal(m.Data, &dp) != nil {
@@ -875,8 +905,10 @@ type DeskStatus struct {
 	Balances       []AssetBalance        `json:"balances"`
 	BalancesReadAt *time.Time            `json:"balancesReadAt"`
 	Books          []Summary             `json:"books"`
-	Available      []Listing             `json:"available"`
-	Warnings       []string              `json:"warnings"`
+	// Chains is every outcome chain followed, with its live periods.
+	Chains    []ChainStatus `json:"chains"`
+	Available []Listing     `json:"available"`
+	Warnings  []string      `json:"warnings"`
 	// Totals adds every book up, per quote currency (PnL and volume can't be added across them).
 	Totals []Totals `json:"totals"`
 	// Trades rolls up every fill this run: edge at fill and mark-outs.
@@ -962,6 +994,7 @@ func (d *Desk) Status() DeskStatus {
 			s.Available = append(s.Available, l)
 		}
 	}
+	s.Chains = d.Chains()
 	s.Warnings = sharedFundsWarnings(s.Books)
 	s.Totals = totals(s.Books)
 	s.Trades = d.journal.Report(1).Total

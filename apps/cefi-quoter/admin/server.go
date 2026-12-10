@@ -27,6 +27,9 @@
 //	POST   /api/start                   start every book
 //	POST   /api/stop                    stop every book and pull every quote
 //	POST   /api/reset-rejects           reset every book's reject, error and rate-limit counts
+//	POST   /api/chains                  follow an outcome chain: {"chain": "BTC-UD5M"}; its periods
+//	                                    show in /api/status under "chains"
+//	DELETE /api/chains/{chain}          stop following a chain
 //
 // When ADMIN_TOKEN is set every request needs "Authorization: Bearer <token>".
 package admin
@@ -226,6 +229,29 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
+	})
+	mux.HandleFunc("POST /api/chains", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Chain string `json:"chain"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		name := strings.ToUpper(strings.TrimSpace(req.Chain))
+		if err := d.AddChain(r.Context(), name); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		log.Info("chain added over the management API", "chain", name, "from", r.RemoteAddr)
+		writeJSON(w, http.StatusOK, map[string]string{"chain": name})
+	})
+	mux.HandleFunc("DELETE /api/chains/{chain}", func(w http.ResponseWriter, r *http.Request) {
+		if err := d.RemoveChain(r.PathValue("chain")); err != nil {
+			fail(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"removed": true})
 	})
 	for action, on := range map[string]bool{"start": true, "stop": false} {
 		mux.HandleFunc("POST /api/books/{symbol}/"+action, func(w http.ResponseWriter, r *http.Request) {

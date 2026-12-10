@@ -5,6 +5,7 @@ import {
   CircleAlert,
   CircleHelp,
   Gauge,
+  Hourglass,
   History,
   Layers,
   LayoutDashboard,
@@ -67,6 +68,7 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@ta
 import { DataTable, type ColMeta } from "../table/DataTable.tsx";
 import { useUi } from "../ui-state.tsx";
 import { BulkParams } from "./BulkParams.tsx";
+import { ChainsPanel } from "./Chains.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
 import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, usd as fmtUsd } from "../format.ts";
@@ -189,6 +191,7 @@ export function QuoterScreen() {
                 node: <BooksPanel d={desk} selected={selected} onSelect={select} />,
               },
               { key: "balances", label: "Balances", icon: Wallet, group: desk_, node: <SharedBalancesPanel d={desk} onOpen={select} /> },
+              ...(desk.chains ? [{ key: "chains" as const, label: "Outcome chains", icon: Hourglass, group: desk_, note: desk.chains.length || undefined, node: <ChainsPanel d={desk} /> }] : []),
               { key: "trades", label: "Trades", icon: Receipt, group: desk_, note: desk.trades.trades || undefined, node: <TradesView onOpen={select} /> },
               { key: "open-pnl", label: "Open PnL", icon: Scale, group: desk_, node: <OpenPnlView d={desk} onOpen={select} /> },
               { key: "quoting", label: "Quoting", icon: Radar, group: desk_, node: <QuotingView d={desk} onOpen={select} /> },
@@ -249,6 +252,17 @@ export function QuoterScreen() {
                       <SharedBalancesPanel d={desk} onOpen={select} />
                     </div>
                   </Pane>
+                  {/* Only a quoter that can follow outcome chains sends them; an older one doesn't. */}
+                  {desk.chains && (
+                    <>
+                      <Divider vertical />
+                      <Pane id="quoter-chains" defaultSize="30" minSize={80}>
+                        <div className={pane}>
+                          <ChainsPanel d={desk} />
+                        </div>
+                      </Pane>
+                    </>
+                  )}
                 </Split>
               </Pane>
               <Divider />
@@ -951,7 +965,7 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
 }
 
 // The quoter screen's panes on a phone.
-const QUOTER_PANES = ["overview", "books", "balances", "trades", "open-pnl", "quoting", "all-params", "cards", "ladder", "params", "events"] as const;
+const QUOTER_PANES = ["overview", "books", "balances", "chains", "trades", "open-pnl", "quoting", "all-params", "cards", "ladder", "params", "events"] as const;
 type QuoterPane = (typeof QUOTER_PANES)[number];
 type BookPart = "cards" | "ladder" | "params" | "events";
 

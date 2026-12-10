@@ -72,7 +72,7 @@ func run() error {
 
 	// Rate limits saved from the management API win over .env's.
 	settings := quoter.Settings{OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin}
-	saved, dropped, err := loadBooks(cfg.BooksFile, cfg.Params, &settings)
+	saved, chains, dropped, err := loadBooks(cfg.BooksFile, cfg.Params, &settings)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,9 @@ func run() error {
 		}
 	}
 	dc.Log = log
-	dc.Save = func(b map[string]quoter.BookConfig, s quoter.Settings) error { return saveBooks(cfg.BooksFile, b, s) }
+	dc.Save = func(b map[string]quoter.BookConfig, c map[string]quoter.ChainConfig, s quoter.Settings) error {
+		return saveBooks(cfg.BooksFile, b, c, s)
+	}
 	dc.SaveState = func(s quoter.State) error {
 		f := stateFile{State: s}
 		if paperX != nil {
@@ -185,6 +187,11 @@ func run() error {
 		if _, err := desk.Add(ctx, b.Symbol, b.Blend, &p, cfg.AutoStart); err != nil {
 			// One bad book shouldn't keep the others from running. It stays in the file.
 			log.Error("couldn't add a saved book; fix or remove it in "+cfg.BooksFile, "book", b.Symbol, "err", err)
+		}
+	}
+	for _, c := range chains {
+		if err := desk.RestoreChain(c); err != nil {
+			log.Error("couldn't follow a saved chain; fix or remove it in "+cfg.BooksFile, "chain", c, "err", err)
 		}
 	}
 
@@ -308,7 +315,7 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 	v := &venue{done: make(chan struct{}), listBooks: func(ctx context.Context) ([]quoter.Listing, error) { return listBooks(ctx, rest) }}
 	v.desk = quoter.DeskConfig{
 		Mode: "live", Environment: cfg.Environment, ClientID: clientID, Transport: cfg.Transport,
-		Catalog: catalog, Venue: rest,
+		Catalog: catalog, Venue: rest, Instruments: rest.Instruments,
 	}
 	var fixSession *fix.Session
 	if cfg.Transport == "fix" {
@@ -341,6 +348,12 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 	v.onAdd = func(m quoter.Market) {
 		marketFeed.Add("EBBO", m.Symbol)
 		marketFeed.Add("DEPTH", m.Symbol)
+	}
+	// Every instrument's changes, once a chain is followed: that's how each new period arrives.
+	v.desk.OnChain = func() {
+		if marketFeed != nil {
+			marketFeed.Add("INSTRUMENT", "ALL")
+		}
 	}
 	v.desk.ResyncDepth = func(symbol string) {
 		if marketFeed != nil {
@@ -411,7 +424,8 @@ func stockReferences(ctx context.Context, catalogURL string, listings []quoter.L
 	return out
 }
 
-// listBooks is every active instrument, with asset names, as books the desk can add.
+// listBooks is every active spot instrument, with asset names, as books the desk can add. Outcome
+// markets are followed by chain instead (see quoter/chain.go).
 func listBooks(ctx context.Context, rest *tm.REST) ([]quoter.Listing, error) {
 	instruments, err := rest.Instruments(ctx)
 	if err != nil {
@@ -423,9 +437,12 @@ func listBooks(ctx context.Context, rest *tm.REST) ([]quoter.Listing, error) {
 			names[string(a.ID)] = a.Fields.Name
 		}
 	}
+	if len(instruments) == 0 {
+		return nil, errors.New("the exchange lists no instruments")
+	}
 	var out []quoter.Listing
 	for _, inst := range instruments {
-		if inst.Status != "ACTIVE" {
+		if inst.Status != "ACTIVE" || inst.Outcome() {
 			continue
 		}
 		sym := inst.Info.Symbol
@@ -446,9 +463,6 @@ func listBooks(ctx context.Context, rest *tm.REST) ([]quoter.Listing, error) {
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
-	if len(out) == 0 {
-		return nil, errors.New("the exchange lists no active instruments")
-	}
 	return out, nil
 }
 

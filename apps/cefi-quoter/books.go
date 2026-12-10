@@ -32,11 +32,14 @@ import (
 // The quoter-wide settings (the order rate limits) are saved under "settings" beside "books", and
 // win over .env's ORDER_RATE_LIMIT and ORDER_RATE_LIMIT_PER_MIN.
 //
+// The outcome chains followed are under "chains", by name: {"chains": {"BTC-UD5M": {}}}.
+//
 // A book with no blend uses the listing's default reference. "reference": "ETH-USD", from before
 // blends, still reads as a blend of that one source.
 type booksFile struct {
-	Books    map[string]bookEntry `json:"books"`
-	Settings json.RawMessage      `json:"settings,omitempty"` // the quoter-wide settings, over .env's
+	Books    map[string]bookEntry          `json:"books"`
+	Chains   map[string]quoter.ChainConfig `json:"chains,omitempty"`
+	Settings json.RawMessage               `json:"settings,omitempty"` // the quoter-wide settings, over .env's
 }
 
 type bookEntry struct {
@@ -59,25 +62,30 @@ var retired = map[string]string{
 	"maxBaseAllocUsd": "set the book's \"Sizes in\" to the quote currency and put the dollar cap in maxBaseAlloc",
 }
 
-// loadBooks reads the books file. A missing file means no books yet. warnings name any retired
-// settings it dropped. settings is the quoter-wide settings: the file's over these defaults.
-func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (books []savedBook, warnings []string, err error) {
+// loadBooks reads the books file. A missing file means no books yet. chains is the outcome
+// chains followed, by name. warnings name any retired settings it dropped. settings is the
+// quoter-wide settings: the file's over these defaults.
+func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (books []savedBook, chains, warnings []string, err error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var f booksFile
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	if len(f.Settings) > 0 {
 		if *settings, err = settings.Merge(f.Settings); err != nil {
-			return nil, nil, fmt.Errorf("%s: settings: %w", path, err)
+			return nil, nil, nil, fmt.Errorf("%s: settings: %w", path, err)
 		}
 	}
+	for name := range f.Chains {
+		chains = append(chains, name)
+	}
+	sort.Strings(chains)
 	var out []savedBook
 	for sym, b := range f.Books {
 		p := defaults
@@ -98,7 +106,7 @@ func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (
 		}
 		if len(b.Params) > 0 {
 			if p, err = p.Merge(b.Params); err != nil {
-				return nil, nil, fmt.Errorf("%s: %s: %w", path, sym, err)
+				return nil, nil, nil, fmt.Errorf("%s: %s: %w", path, sym, err)
 			}
 		}
 		// Books saved before taking existed have no take size of their own, and the default is in
@@ -116,16 +124,17 @@ func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol })
 	sort.Strings(warnings)
-	return out, warnings, nil
+	return out, chains, warnings, nil
 }
 
 // saveBooks writes the books file in one step (write a temporary file, then rename), so a crash
 // mid-write never leaves half a file.
-func saveBooks(path string, books map[string]quoter.BookConfig, settings quoter.Settings) error {
+func saveBooks(path string, books map[string]quoter.BookConfig, chains map[string]quoter.ChainConfig, settings quoter.Settings) error {
 	f := struct {
-		Books    map[string]quoter.BookConfig `json:"books"`
-		Settings quoter.Settings              `json:"settings"`
-	}{Books: books, Settings: settings}
+		Books    map[string]quoter.BookConfig  `json:"books"`
+		Chains   map[string]quoter.ChainConfig `json:"chains,omitempty"`
+		Settings quoter.Settings               `json:"settings"`
+	}{Books: books, Chains: chains, Settings: settings}
 	raw, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
