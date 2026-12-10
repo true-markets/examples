@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -213,5 +214,45 @@ func TestRestoredChainFillsInFromTheNextRead(t *testing.T) {
 	paper := NewDesk(DeskConfig{Mode: "paper", Environment: "paper", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err := paper.RestoreChain("BTC-UD5M"); err == nil {
 		t.Fatal("paper mode followed a chain")
+	}
+}
+
+// TestChainFollowsRecordedFrames replays the INSTRUMENT frames the exchange sent for one real
+// period (local stack, 2026-12-10): listed, opening, active, resolved YES, settled.
+func TestChainFollowsRecordedFrames(t *testing.T) {
+	raw, err := os.ReadFile("testdata/updown_period_frames.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cd := newChainDesk(t, periodJSON("BTC-UD5M-2612102140", "1", "DISABLED", "0", "INVALID", time.Unix(1796938800, 0)))
+	if err := cd.AddChain(context.Background(), "BTC-UD5M"); err != nil {
+		t.Fatal(err)
+	}
+	const sym = "BTC-UD5M-2612102145"
+	var states []string
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var m tm.Message
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		cd.OnMarket(m)
+		p, ok := cd.periods(t, "BTC-UD5M")[sym]
+		if !ok {
+			states = append(states, "dropped")
+			continue
+		}
+		states = append(states, p.State)
+		if p.State == "ACTIVE" && (p.Strike == nil || p.Strike.IsZero() || p.ObservableID == "" || p.NoAssetID == "") {
+			t.Fatalf("active period is missing its terms: %+v", p)
+		}
+		if p.State == "RESOLVED" && p.Outcome != "YES" {
+			t.Fatalf("resolved outcome = %q, want YES", p.Outcome)
+		}
+		if p.State != "RESOLVED" && p.Outcome != "" {
+			t.Fatalf("%s period has outcome %q before it resolved", p.State, p.Outcome)
+		}
+	}
+	if got, want := strings.Join(states, ","), "DISABLED,OPENING,ACTIVE,RESOLVED,dropped"; got != want {
+		t.Fatalf("states = %s, want %s", got, want)
 	}
 }
