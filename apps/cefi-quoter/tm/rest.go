@@ -250,7 +250,27 @@ type Instrument struct {
 		BaseAssetID  Str    `json:"base_asset_id"`
 		QuoteAssetID Str    `json:"quote_asset_id"`
 	} `json:"info"`
+	// The rest is set on outcome markets only, and only by an exchange that lists them.
+	Listing struct {
+		Type           string `json:"type"`            // SPOT or OUTCOME
+		ResolutionMode string `json:"resolution_mode"` // UPDOWN or TOUCH
+	} `json:"listing"`
+	Predicate struct {
+		Strike   string `json:"strike"`    // UPDOWN: 0 until the market opens
+		OpenTime Str    `json:"open_time"` // Unix ns
+	} `json:"predicate"`
+	Terms struct {
+		ExpiryTime Str `json:"expiry_time"` // Unix ns
+		NoAssetID  Str `json:"no_asset_id"`
+		ResolverID Str `json:"resolver_id"` // the index's observable id
+	} `json:"terms"`
+	Resolution struct {
+		Outcome string `json:"outcome"` // YES, NO or VOID once decided
+	} `json:"resolution"`
 }
+
+// Outcome reports whether the instrument is an outcome market (a market in YES shares).
+func (i Instrument) Outcome() bool { return i.Listing.Type == "OUTCOME" }
 
 func (c *REST) Instruments(ctx context.Context) ([]Instrument, error) {
 	return all[Instrument](ctx, c, "/instruments", nil)

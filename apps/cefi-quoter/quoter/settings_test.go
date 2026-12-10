@@ -10,7 +10,7 @@ func TestUpdateSettingsChangesTheRateLimitsAndSaves(t *testing.T) {
 	var saved Settings
 	d := NewDesk(DeskConfig{
 		OrderRate: 90, OrderRatePerMin: 1800, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Save: func(_ map[string]BookConfig, s Settings) error { saved = s; return nil },
+		Save: func(_ map[string]BookConfig, _ map[string]ChainConfig, s Settings) error { saved = s; return nil },
 	})
 	got, err := d.UpdateSettings([]byte(`{"orderRateLimit": 20}`))
 	if err != nil || got.OrderRate != 20 || got.OrderRatePerMin != 1800 {

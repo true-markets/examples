@@ -34,6 +34,8 @@ beforeAll(async () => {
     if (req.url === "/api/references/BTC-USDC/suggest") return res.end(JSON.stringify({ sources: [{ ref: "BTC-USD", weight: 1 }] }));
     if (req.url === "/api/references/BTC-USDC/preview" && req.method === "POST") return res.end(JSON.stringify({ symbol: "BTC-USDC", blend: JSON.parse(body) }));
     if (req.url === "/api/books/BTC-USDC/reference" && req.method === "PUT") return res.end(JSON.stringify({ market: { blend: JSON.parse(body) } }));
+    if (req.url === "/api/chains" && req.method === "POST") return res.end(JSON.stringify({ chain: JSON.parse(body).chain }));
+    if (req.url === "/api/chains/BTC-UD5M" && req.method === "DELETE") return res.end(JSON.stringify({ removed: true }));
     res.writeHead(404).end("{}");
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -84,6 +86,17 @@ describe("quoter passthrough", () => {
     expect((await req<{ reset: boolean }>("POST", "/api/quoter/books/BTC-USDC/reset")).body.reset).toBe(true);
     expect((await req<{ reset: boolean }>("POST", "/api/quoter/books/BTC-USDC/reset-rejects")).body.reset).toBe(true);
     expect((await req<{ reset: boolean }>("POST", "/api/quoter/reset-rejects")).body.reset).toBe(true);
+  });
+
+  it("follows and drops an outcome chain, refusing a name that isn't one before calling the quoter", async () => {
+    const req = app(new QuoterClient(url, "tok"));
+    expect((await req<{ chain: string }>("POST", "/api/quoter/chains", { chain: " btc-ud5m " })).body.chain).toBe("BTC-UD5M");
+    expect((await req<{ removed: boolean }>("DELETE", "/api/quoter/chains/BTC-UD5M")).body.removed).toBe(true);
+    const asked = seen.length;
+    expect((await req("POST", "/api/quoter/chains", { chain: "<b>BTC</b>" })).status).toBe(400);
+    expect((await req("POST", "/api/quoter/chains", {})).status).toBe(400);
+    expect((await req("DELETE", "/api/quoter/chains/..%2Fstatus")).status).toBe(400);
+    expect(seen.length).toBe(asked);
   });
 
   it("refuses a path that isn't a book symbol before calling the quoter", async () => {

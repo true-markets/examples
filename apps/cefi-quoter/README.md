@@ -274,6 +274,20 @@ To start everything from zero, stop the quoter and delete the state file.
 
 The state on the Quoter screen always says why. A book pulls its quotes when you stop it, when the drop copy or market data disconnects (it would be quoting blind), when the reference feed has said nothing about its product for `REF_STALE_MS`, or when its price hasn't changed for a minute. Coinbase's ticker only publishes on trades and Hyperliquid's bbo only when the touch moves, so a quiet market's price can be seconds old while its feed is healthy; each source's per-product heartbeat is what counts as alive. It holds its quotes, without adding to them, while it waits for balances, reads its orders back after a reconnect, or waits out a [rate-limit pause](#staying-under-the-rate-limit).
 
+### Outcome chains
+
+On an exchange that lists outcome markets, the quoter can follow an up/down **chain**: a series of markets, one per period, each asking whether an index ends its period above where it started. `BTC-UD5M` lists a 5-minute market on BTC every 5 minutes, named for its start in UTC (`BTC-UD5M-2612102100` opens at 21:00 on 10 Dec 2026). A chain is followed, not added market by market:
+
+```bash
+curl -X POST http://127.0.0.1:4860/api/chains -d '{"chain": "BTC-UD5M"}'
+```
+
+It's refused unless the exchange lists at least one of the chain's periods right now, so a typo isn't followed forever. Once one chain is followed, the market WebSocket subscribes to `INSTRUMENT` for `ALL` instruments: each new period arrives as it's listed, and each change of state as it happens. The instruments are also read over REST at start, after the market feed reconnects (the updates sent while it was down are gone), and every 5 minutes, so a period whose last update was missed doesn't linger.
+
+For each period the quoter keeps its state, its strike (the index level it's judged against, `0` until the market opens), its open and expiry times, and its verdict. A period goes from listed, through its opening auction (`OPENING`) and `LOCKED`, to `ACTIVE`, then `RESOLVED` or `VOID`, and drops off at `SETTLED`, once it has paid out. The Quoter screen's **Outcome chains** panel shows every live period with a countdown to its open or expiry.
+
+Nothing is quoted on a chain yet: this is the part that finds the markets. The chains followed are saved in `books.json` under `"chains"` and come back on the next start, even if the chain is paused at the time. Paper mode has no outcome markets, so it follows no chain. Outcome markets are left out of the books on offer: a spot book's ladder means nothing on a market priced between 0 and 1.
+
 ## Settings
 
 Everything goes in `.env`; [.env.example](.env.example) lists all of it with comments. The strategy settings below are what a newly added book starts with. Each book then has its own copy, changed live on the Quoter screen or with `PATCH /api/books/{symbol}/params`, and saved in `books.json`:
@@ -344,6 +358,8 @@ curl -X POST http://127.0.0.1:4860/api/books/ETH-USDC/stop   # stop one book and
 curl -X DELETE http://127.0.0.1:4860/api/books/ETH-USDC  # remove a stopped book with nothing resting
 curl -X POST http://127.0.0.1:4860/api/start             # start every book
 curl -X POST http://127.0.0.1:4860/api/stop              # stop every book and pull every quote
+curl -X POST http://127.0.0.1:4860/api/chains -d '{"chain": "BTC-UD5M"}'   # follow an outcome chain
+curl -X DELETE http://127.0.0.1:4860/api/chains/BTC-UD5M  # stop following it
 ```
 
 With `ADMIN_TOKEN` set, add `-H "Authorization: Bearer $ADMIN_TOKEN"`, and give the console the same value as `QUOTER_TOKEN`. The schema comes from the `param` tags on the `Params` struct ([quoter/params.go](quoter/params.go)). Add a field there and it shows up on the Quoter screen with no console change.
@@ -360,6 +376,7 @@ reference/         reference prices: Coinbase, Hyperliquid and Kraken feeds, and
   blend.go         weighted average, outliers, multipliers, corporate-action detection
 quoter/
   desk.go          every book in the process: adds and removes them, routes feeds, reads balances
+  chain.go         outcome chains: each period from its listing to its payout
   ledger.go        the balances every book shares, and Reserve
   ladder.go        reference price -> target bids and asks
   taker.go         when to cross the spread: the profit taker and takeout

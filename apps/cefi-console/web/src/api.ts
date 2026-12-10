@@ -364,6 +364,18 @@ export const useResetQuoterRejects = () =>
     invalidate: ["quoter-book", "quoter-status", "quoter-rejects"],
   });
 
+export const useAddQuoterChain = () =>
+  useAction((chain: string) => call<{ chain: string }>("POST", "/api/quoter/chains", { chain }), {
+    success: (r) => `Following ${r.chain}`,
+    invalidate: ["quoter-status"],
+  });
+
+export const useRemoveQuoterChain = () =>
+  useAction((chain: string) => call("DELETE", `/api/quoter/chains/${encodeURIComponent(chain)}`), {
+    success: (_r, chain) => `Stopped following ${chain}`,
+    invalidate: ["quoter-status"],
+  });
+
 export const useAddQuoterBook = () =>
   useAction((input: { symbol: string; reference?: string; blend?: QuoterBlend }) => call<{ market: { symbol: string } }>("POST", "/api/quoter/books", input), {
     success: (r) => `${r.market.symbol} added, stopped`,
