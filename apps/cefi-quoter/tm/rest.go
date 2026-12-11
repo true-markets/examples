@@ -242,6 +242,19 @@ func pages[T any](ctx context.Context, c *REST, path string, query url.Values, m
 	return out, nil
 }
 
+// Index is one message on the INDEX channel: a bar of the exchange's own price index for an
+// observable, about once a second, or a feed-state change (State STALE, no bar).
+type Index struct {
+	ObservableID  Str    `json:"observable_id"`
+	IntervalStart Str    `json:"interval_start"` // ns, exclusive
+	IntervalEnd   Str    `json:"interval_end"`   // ns, inclusive
+	Last          string `json:"last"`
+	Twap          string `json:"twap"` // duration-weighted mean over the bar
+	// SettlementValue is the window's mean on the bar that closes a settlement window, else "0".
+	SettlementValue string `json:"settlement_value"`
+	State           string `json:"state"` // ACTIVE or STALE
+}
+
 type Instrument struct {
 	ID     Str    `json:"id"`
 	Status string `json:"status"`

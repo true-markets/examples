@@ -63,9 +63,9 @@ var retired = map[string]string{
 }
 
 // loadBooks reads the books file. A missing file means no books yet. chains is the outcome
-// chains followed, by name. warnings name any retired settings it dropped. settings is the
+// chains followed, by name, with their settings. warnings name any retired settings it dropped. settings is the
 // quoter-wide settings: the file's over these defaults.
-func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (books []savedBook, chains, warnings []string, err error) {
+func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (books []savedBook, chains map[string]quoter.ChainConfig, warnings []string, err error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil, nil
@@ -82,10 +82,7 @@ func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (
 			return nil, nil, nil, fmt.Errorf("%s: settings: %w", path, err)
 		}
 	}
-	for name := range f.Chains {
-		chains = append(chains, name)
-	}
-	sort.Strings(chains)
+	chains = f.Chains
 	var out []savedBook
 	for sym, b := range f.Books {
 		p := defaults

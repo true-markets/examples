@@ -284,9 +284,30 @@ curl -X POST http://127.0.0.1:4860/api/chains -d '{"chain": "BTC-UD5M"}'
 
 It's refused unless the exchange lists at least one of the chain's periods right now, so a typo isn't followed forever. Once one chain is followed, the market WebSocket subscribes to `INSTRUMENT` for `ALL` instruments: each new period arrives as it's listed, and each change of state as it happens. The instruments are also read over REST at start, after the market feed reconnects (the updates sent while it was down are gone), and every 5 minutes, so a period whose last update was missed doesn't linger.
 
-For each period the quoter keeps its state, its strike (the index level it's judged against, `0` until the market opens), its open and expiry times, and its verdict. A period goes from listed, through its opening auction (`OPENING`) and `LOCKED`, to `ACTIVE`, then `RESOLVED` or `VOID`, and drops off at `SETTLED`, once it has paid out. The Quoter screen's **Outcome chains** panel shows every live period with a countdown to its open or expiry.
+For each period the quoter keeps its state, its strike (the index level it's judged against, `0` until the market opens), its open and expiry times, and its verdict. A period goes from listed, through its opening auction (`OPENING`) and `LOCKED`, to `ACTIVE`, then `RESOLVED` or `VOID`, and drops off at `SETTLED`, once it has paid out. The Quoter screen's **Outcome chains** panel shows every live period with a countdown to its open or expiry, its fair value and the best shadow bid and ask (hover for S, K, σ and the whole ladder), and each chain's Brier score.
 
-Nothing is quoted on a chain yet: this is the part that finds the markets. The chains followed are saved in `books.json` under `"chains"` and come back on the next start, even if the chain is paused at the time. Paper mode has no outcome markets, so it follows no chain. Outcome markets are left out of the books on offer: a spot book's ladder means nothing on a market priced between 0 and 1.
+#### Pricing
+
+Each period is priced: its **fair value** is the chance it resolves YES, which is what one YES share is worth. The verdict compares two means of the exchange's own index, each over the observable's settlement window W (60 s on UAT): the strike is the mean over the W seconds before the open, the settlement value the mean over the W seconds before expiry. The quoter takes the settlement value as normal around the index's level now, S:
+
+- more than W before expiry, the whole window is still ahead, and the variance is σ²(τ − 2W/3), τ being the time left;
+- inside the window, part of the mean is already printed: the mean is (elapsed·A + τ·S) / W, where A is what the index has shown so far, and only the last τ seconds move, with variance (τ/W)²·σ²τ/3;
+- before the open the strike isn't known, so it's taken as S: about 0.5.
+
+S is the chain's reference blend (the sources found for the underlying: Coinbase, Hyperliquid and Kraken for BTC) plus a **basis**: the gap between the exchange's index and the reference, smoothed over its bars. The index arrives on the market WebSocket's `INDEX` channel, about once a second, for the observable each period names; the reference moves between bars. σ is the index's realized volatility, an EWMA of its returns bar to bar, with a floor and an override. It's measured on the index, not the reference: the blend's mid, sampled each second, jitters as its sources' quotes move, and read about twice the index's volatility.
+
+A period isn't priced, and says why, when the index is `STALE` or has sent no bar for 5 s, when the reference is stale or its sources disagree, or when the index and the reference sit further apart than the index guard.
+
+Around fair value the quoter shows a **shadow ladder**, the prices it would quote: `levels` bids and asks, the first `spread` from fair and each next one `step` further, on the 0.0001 tick. A level that would fall under `pMin` or over 1 − `pMin` is left out.
+
+To see how good the prices are, fair value is noted at the open and at each whole minute after, and scored against the verdict when the period resolves: one line per period in `state.<env>.calibration.jsonl`, next to the state file, and a running **Brier score** (the mean squared error: 0 is perfect, 0.25 is a coin flip) on the panel. The log is read back at start, so the score carries across restarts.
+
+```bash
+curl http://127.0.0.1:4860/api/chains/BTC-UD5M                                     # periods priced, the Brier score
+curl -X PATCH http://127.0.0.1:4860/api/chains/BTC-UD5M/params -d '{"spread": "0.03"}'  # change a chain's pricing parameters
+```
+
+Nothing is quoted on a chain yet. The chains followed are saved in `books.json` under `"chains"`, with their parameters, and come back on the next start, even if the chain is paused at the time. Paper mode has no outcome markets, so it follows no chain. Outcome markets are left out of the books on offer: a spot book's ladder means nothing on a market priced between 0 and 1.
 
 ## Settings
 
@@ -359,6 +380,9 @@ curl -X DELETE http://127.0.0.1:4860/api/books/ETH-USDC  # remove a stopped book
 curl -X POST http://127.0.0.1:4860/api/start             # start every book
 curl -X POST http://127.0.0.1:4860/api/stop              # stop every book and pull every quote
 curl -X POST http://127.0.0.1:4860/api/chains -d '{"chain": "BTC-UD5M"}'   # follow an outcome chain
+curl http://127.0.0.1:4860/api/chains/BTC-UD5M             # its periods priced, and the Brier score
+curl http://127.0.0.1:4860/api/chains/BTC-UD5M/params      # its pricing parameters, with the schema
+curl -X PATCH http://127.0.0.1:4860/api/chains/BTC-UD5M/params -d '{"spread": "0.03"}'
 curl -X DELETE http://127.0.0.1:4860/api/chains/BTC-UD5M  # stop following it
 ```
 
@@ -376,7 +400,8 @@ reference/         reference prices: Coinbase, Hyperliquid and Kraken feeds, and
   blend.go         weighted average, outliers, multipliers, corporate-action detection
 quoter/
   desk.go          every book in the process: adds and removes them, routes feeds, reads balances
-  chain.go         outcome chains: each period from its listing to its payout
+  chain.go         outcome chains: each period from its listing to its payout, priced and scored
+  updown.go        up/down fair value, volatility, the shadow ladder and the Brier score
   ledger.go        the balances every book shares, and Reserve
   ladder.go        reference price -> target bids and asks
   taker.go         when to cross the spread: the profit taker and takeout

@@ -81,6 +81,12 @@ type DeskConfig struct {
 	// OnChain is called when the first chain is followed, to subscribe the INSTRUMENT channel
 	// that brings each period's changes. Optional.
 	OnChain func()
+	// OnObservable is called with each observable a followed period is judged by, the first time
+	// it's seen, to subscribe its INDEX stream. Optional.
+	OnObservable func(id string)
+	// CalibrationFile is where each resolved period's fair values and verdict are logged, one JSON
+	// line each. Its scores so far are read at start. Empty logs nothing.
+	CalibrationFile string
 	// Save stores the books, the chains and the quoter-wide settings after any change, so they
 	// come back on the next start. Optional.
 	Save func(map[string]BookConfig, map[string]ChainConfig, Settings) error
@@ -130,8 +136,12 @@ type Desk struct {
 	lastState    []byte                    // the state last written, to skip unchanged writes
 	// chains is each followed chain's live periods, by instrument id; periodsDue is when the
 	// instruments are next read for them (see chain.go).
-	chains     map[string]map[string]Period
+	chains     map[string]*chainState
 	periodsDue time.Time
+	// indexes is the exchange's index for each observable a chain is judged by; calScores is the
+	// calibration log's scores by chain, read at start.
+	indexes   map[string]*indexState
+	calScores map[string]brierSum
 }
 
 type deskBook struct {
@@ -166,7 +176,12 @@ func NewDesk(cfg DeskConfig) *Desk {
 		conns:        map[string]*ConnState{},
 		latest:       map[string]reference.Tick{},
 		checked:      map[string]time.Time{},
-		chains:       map[string]map[string]Period{},
+		chains:       map[string]*chainState{},
+		indexes:      map[string]*indexState{},
+		calScores:    map[string]brierSum{},
+	}
+	if cfg.CalibrationFile != "" {
+		d.calScores = loadCalibration(cfg.CalibrationFile)
 	}
 	d.setCatalog(cfg.Catalog)
 	d.catalogDue = time.Now().Add(catalogEvery)
@@ -577,6 +592,7 @@ func (d *Desk) Run(ctx context.Context) {
 		d.maybeReadFeeRates(ctx)
 		d.maybeRefreshCatalog(ctx)
 		d.maybeReadPeriods(ctx)
+		d.sampleCalibration(time.Now())
 		if time.Since(lastSave) >= stateEvery {
 			d.SaveState(false)
 			lastSave = time.Now()
@@ -714,7 +730,7 @@ func (d *Desk) OnDropCopy(m tm.Message) {
 	}
 }
 
-// OnMarket routes an EBBO or DEPTH update to its book, and an INSTRUMENT update to the chains.
+// OnMarket routes an EBBO or DEPTH update to its book, and an INSTRUMENT or INDEX update to the chains.
 func (d *Desk) OnMarket(m tm.Message) {
 	if m.Channel == "INSTRUMENT" && len(m.Data) > 0 {
 		var insts []tm.Instrument
@@ -728,6 +744,13 @@ func (d *Desk) OnMarket(m tm.Message) {
 		}
 		for _, inst := range insts {
 			d.OnInstrument(inst)
+		}
+		return
+	}
+	if m.Channel == "INDEX" && len(m.Data) > 0 {
+		var ix tm.Index
+		if json.Unmarshal(m.Data, &ix) == nil {
+			d.OnIndex(ix)
 		}
 		return
 	}

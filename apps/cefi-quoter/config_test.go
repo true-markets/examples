@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -40,7 +41,9 @@ func TestEnvExampleLoads(t *testing.T) {
 	p := cfg.Params
 	p.SpreadBps = 25
 	saved["BTC-USDC"] = quoter.BookConfig{Params: p}
-	chains := map[string]quoter.ChainConfig{"BTC-UD5M": {}, "ETH-UD15M": {}}
+	wide := quoter.DefaultChainParams()
+	wide.Spread = decimal.RequireFromString("0.05")
+	chains := map[string]quoter.ChainConfig{"BTC-UD5M": {Params: &wide}, "ETH-UD15M": {}}
 	if err := saveBooks(cfg.BooksFile, saved, chains, quoter.Settings{OrderRate: 40, OrderRatePerMin: 900}); err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +53,9 @@ func TestEnvExampleLoads(t *testing.T) {
 	if err != nil || len(books) != 2 || books[0].Symbol != "BTC-USDC" || books[0].Params.SpreadBps != 25 || books[0].Blend != nil || books[1].Blend.Sources[0].Ref != "ETH-USD" {
 		t.Fatalf("%+v %v", books, err)
 	}
-	if !slices.Equal(gotChains, []string{"BTC-UD5M", "ETH-UD15M"}) {
-		t.Fatalf("chains %v", gotChains)
+	if !slices.Equal(slices.Sorted(maps.Keys(gotChains)), []string{"BTC-UD5M", "ETH-UD15M"}) ||
+		gotChains["BTC-UD5M"].Params == nil || !gotChains["BTC-UD5M"].Params.Spread.Equal(wide.Spread) || gotChains["ETH-UD15M"].Params != nil {
+		t.Fatalf("chains %+v", gotChains)
 	}
 	if settings.OrderRate != 40 || settings.OrderRatePerMin != 900 {
 		t.Fatalf("settings %+v", settings)

@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/shopspring/decimal"
+	"github.com/true-markets/examples/apps/cefi-quoter/reference"
 	"github.com/true-markets/examples/apps/cefi-quoter/tm"
 )
 
@@ -46,6 +50,12 @@ type chainDesk struct {
 
 func newChainDesk(t *testing.T, listed ...string) *chainDesk {
 	t.Helper()
+	return newChainDeskLogging(t, "", listed...)
+}
+
+// newChainDeskLogging is newChainDesk with a calibration log.
+func newChainDeskLogging(t *testing.T, calibration string, listed ...string) *chainDesk {
+	t.Helper()
 	cd := &chainDesk{}
 	for _, raw := range listed {
 		cd.listed = append(cd.listed, instrument(t, raw))
@@ -58,7 +68,8 @@ func newChainDesk(t *testing.T, listed ...string) *chainDesk {
 			cd.reads++
 			return append([]tm.Instrument(nil), cd.listed...), nil
 		},
-		OnChain: func() { cd.onChain++ },
+		OnChain:         func() { cd.onChain++ },
+		CalibrationFile: calibration,
 		Save: func(_ map[string]BookConfig, c map[string]ChainConfig, _ Settings) error {
 			cd.saved = c
 			return nil
@@ -191,7 +202,7 @@ func TestChainStaysFlatAsPeriodsRoll(t *testing.T) {
 // fills in from the next read of the instruments, as after the market feed reconnects.
 func TestRestoredChainFillsInFromTheNextRead(t *testing.T) {
 	cd := newChainDesk(t)
-	if err := cd.RestoreChain("BTC-UD5M"); err != nil {
+	if err := cd.RestoreChain("BTC-UD5M", ChainConfig{}); err != nil {
 		t.Fatal(err)
 	}
 	cd.maybeReadPeriods(context.Background())
@@ -212,7 +223,7 @@ func TestRestoredChainFillsInFromTheNextRead(t *testing.T) {
 	}
 
 	paper := NewDesk(DeskConfig{Mode: "paper", Environment: "paper", Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
-	if err := paper.RestoreChain("BTC-UD5M"); err == nil {
+	if err := paper.RestoreChain("BTC-UD5M", ChainConfig{}); err == nil {
 		t.Fatal("paper mode followed a chain")
 	}
 }
@@ -254,5 +265,176 @@ func TestChainFollowsRecordedFrames(t *testing.T) {
 	}
 	if got, want := strings.Join(states, ","), "DISABLED,OPENING,ACTIVE,RESOLVED,dropped"; got != want {
 		t.Fatalf("states = %s, want %s", got, want)
+	}
+}
+
+// pricedDesk follows BTC-UD5M with one active period, opened two minutes ago at a strike of
+// 100,000, with the reference and the exchange's index both at 100,100.
+func pricedDesk(t *testing.T, calibration string) (*chainDesk, time.Time) {
+	t.Helper()
+	open := time.Now().Add(-2 * time.Minute)
+	cd := newChainDeskLogging(t, calibration, periodJSON("BTC-UD5M-2612102200", "1", "ACTIVE", "100000", "INVALID", open))
+	if err := cd.AddChain(context.Background(), "BTC-UD5M"); err != nil {
+		t.Fatal(err)
+	}
+	cd.tick(100_100)
+	cd.index("ACTIVE", 100_100)
+	return cd, open
+}
+
+func (cd *chainDesk) tick(mid float64) {
+	now := time.Now()
+	m := decimal.NewFromFloat(mid)
+	cd.OnTick(reference.Tick{Reference: "BTC-USD", Mid: m, Bid: m, Ask: m, Time: now, Seen: now})
+}
+
+func (cd *chainDesk) index(state string, last float64) { cd.indexAt(state, last, time.Now()) }
+
+// indexAt sends the one-second bar ending at end.
+func (cd *chainDesk) indexAt(state string, last float64, now time.Time) {
+	l := strconv.FormatFloat(last, 'f', -1, 64)
+	cd.OnMarket(tm.Message{Channel: "INDEX", Update: "UPDATE", Data: json.RawMessage(fmt.Sprintf(
+		`{"observable_id": "77", "interval_start": "%d", "interval_end": "%d", "last": %q, "twap": %q, "settlement_value": "0", "state": %q}`,
+		now.Add(-time.Second).UnixNano(), now.UnixNano(), l, l, state))})
+}
+
+func (cd *chainDesk) price(t *testing.T) PeriodPrice {
+	t.Helper()
+	c, ok := cd.Chain("BTC-UD5M")
+	if !ok || len(c.Periods) != 1 || c.Periods[0].Price == nil {
+		t.Fatalf("no priced period: %+v", c)
+	}
+	return *c.Periods[0].Price
+}
+
+func TestChainPricesAnActivePeriod(t *testing.T) {
+	cd, _ := pricedDesk(t, "")
+	pr := cd.price(t)
+	if pr.Problem != "" || pr.Fair == nil {
+		t.Fatalf("not priced: %+v", pr)
+	}
+	// 100 points above the strike with three minutes to go at the 20% floor (≈1.1 points per √s):
+	// sd ≈ 1.1·√(180−40) ≈ 13, so YES is all but certain, and the ladder runs out at the top.
+	if *pr.Fair < 0.99 || *pr.S != 100_100 || *pr.K != 100_000 || math.Abs(pr.TauSecs-180) > 2 || math.Abs(pr.VolPct-20) > 1e-9 {
+		t.Fatalf("%+v fair %v", pr, *pr.Fair)
+	}
+	if len(pr.Asks) != 0 || len(pr.Bids) == 0 {
+		t.Fatalf("ladder bids %v asks %v", pr.Bids, pr.Asks)
+	}
+	// Level with the strike it's a coin flip, with a full ladder each side.
+	cd.tick(100_000)
+	cd.index("ACTIVE", 100_000)
+	pr = cd.price(t)
+	if math.Abs(*pr.Fair-0.5) > 0.05 || len(pr.Bids) != 3 || len(pr.Asks) != 3 {
+		t.Fatalf("at the strike: fair %v, %+v", *pr.Fair, pr)
+	}
+}
+
+func TestChainWontPriceOnABadFeed(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		spoil      func(cd *chainDesk)
+	}{
+		{"index stale", "index feed is stale", func(cd *chainDesk) { cd.index("STALE", 0) }},
+		{"index silent", "no index bar for", func(cd *chainDesk) {
+			cd.mu.Lock()
+			cd.indexes["77"].seen = time.Now().Add(-10 * time.Second)
+			cd.mu.Unlock()
+		}},
+		{"index and reference apart", "bps apart", func(cd *chainDesk) { cd.index("ACTIVE", 101_000) }},
+		{"reference stale", "reference:", func(cd *chainDesk) {
+			cd.mu.Lock()
+			old := cd.latest["BTC-USD"]
+			old.Seen = time.Now().Add(-time.Minute)
+			cd.latest["BTC-USD"] = old
+			cd.mu.Unlock()
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cd, _ := pricedDesk(t, "")
+			tc.spoil(cd)
+			if pr := cd.price(t); pr.Fair != nil || !strings.Contains(pr.Problem, tc.want) || len(pr.Bids)+len(pr.Asks) != 0 {
+				t.Fatalf("want %q, got %+v", tc.want, pr)
+			}
+		})
+	}
+	// Before any index arrives.
+	cd := newChainDesk(t, periodJSON("BTC-UD5M-2612102200", "1", "ACTIVE", "100000", "INVALID", time.Now()))
+	if err := cd.AddChain(context.Background(), "BTC-UD5M"); err != nil {
+		t.Fatal(err)
+	}
+	cd.tick(100_000)
+	if pr := cd.price(t); pr.Fair != nil || pr.Problem != "no index from the exchange yet" {
+		t.Fatalf("%+v", pr)
+	}
+}
+
+func TestChainBasisLinesTheReferenceUpWithTheIndex(t *testing.T) {
+	cd, _ := pricedDesk(t, "")
+	// The index sits 30 points over the reference, bar after bar: S follows the index.
+	for range 40 {
+		cd.index("ACTIVE", 100_130)
+	}
+	if s := *cd.price(t).S; math.Abs(s-100_130) > 0.1 {
+		t.Fatalf("S = %v, want the index's 100130", s)
+	}
+}
+
+// Fair value noted during a period is scored when it resolves, logged, and read back by the next
+// run, which picks the score up where this one left off.
+func TestChainCalibrationSurvivesARestart(t *testing.T) {
+	file := t.TempDir() + "/calibration.jsonl"
+	cd, open := pricedDesk(t, file)
+	cd.sampleCalibration(open.Add(2 * time.Minute))
+	cd.sampleCalibration(open.Add(2*time.Minute + time.Second)) // same mark: noted once
+	cd.sampleCalibration(open.Add(90 * time.Second))            // half way between marks: nothing
+	fair := *cd.price(t).Fair
+	cd.push(periodJSON("BTC-UD5M-2612102200", "1", "RESOLVED", "100000", "YES", open))
+	cd.push(periodJSON("BTC-UD5M-2612102200", "1", "SETTLED", "100000", "YES", open)) // scored once
+	c, _ := cd.Chain("BTC-UD5M")
+	if c.Scored != 1 || c.Brier == nil || math.Abs(*c.Brier-(fair-1)*(fair-1)) > 1e-6 {
+		t.Fatalf("scored %d brier %v, fair %v", c.Scored, c.Brier, fair)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil || strings.Count(string(raw), "\n") != 1 || !strings.Contains(string(raw), `"atSecs":120`) {
+		t.Fatalf("log %q %v", raw, err)
+	}
+	again, _ := pricedDesk(t, file)
+	if c2, _ := again.Chain("BTC-UD5M"); c2.Scored != 1 || *c2.Brier != *c.Brier {
+		t.Fatalf("after a restart: scored %d brier %v", c2.Scored, c2.Brier)
+	}
+}
+
+// A period that goes without a verdict (delisted before it opened) leaves nothing to score.
+func TestChainDropsNotesWithoutAVerdict(t *testing.T) {
+	cd, open := pricedDesk(t, "")
+	cd.sampleCalibration(open.Add(2 * time.Minute))
+	cd.push(periodJSON("BTC-UD5M-2612102200", "1", "DELISTED", "100000", "INVALID", open))
+	cd.mu.Lock()
+	notes := len(cd.chains["BTC-UD5M"].samples)
+	cd.mu.Unlock()
+	if notes != 0 {
+		t.Fatalf("%d periods' notes kept", notes)
+	}
+}
+
+// σ is measured on the exchange's index, bar to bar; the reference's jitter doesn't move it.
+func TestChainVolatilityFollowsTheIndex(t *testing.T) {
+	cd, _ := pricedDesk(t, "")
+	t0 := time.Now().Add(time.Second) // after the bar pricedDesk sent: older bars are out of order
+	px := 100_100.0                   // where pricedDesk left the index
+	for i := 0; i <= 600; i++ {
+		cd.indexAt("ACTIVE", px, t0.Add(time.Duration(i)*time.Second))
+		cd.tick(100_000 * (1 + 0.01*float64(i%2))) // the reference jumps 1% every tick
+		if i%2 == 0 {
+			px *= 1.0001
+		} else {
+			px /= 1.0001
+		}
+	}
+	// 0.01% a second is 0.0001 per √s, about 56%/yr; the reference's jumps would read far higher.
+	want := 0.0001 * math.Sqrt(secondsPerYear) * 100
+	if got := cd.price(t).VolPct; math.Abs(got-want) > 1 {
+		t.Fatalf("σ = %.1f%%/yr, want the index's %.1f%%/yr", got, want)
 	}
 }

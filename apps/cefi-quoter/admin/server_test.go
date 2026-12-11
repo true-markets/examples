@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/true-markets/examples/apps/cefi-quoter/paper"
 	"github.com/true-markets/examples/apps/cefi-quoter/quoter"
+	"github.com/true-markets/examples/apps/cefi-quoter/tm"
 )
 
 func TestAdminAPI(t *testing.T) {
@@ -62,6 +64,11 @@ func TestAdminAPI(t *testing.T) {
 	if code, _ := do("DELETE", "/api/chains/BTC-UD5M", tok, ""); code != 404 {
 		t.Fatalf("removed a chain not followed: %d", code)
 	}
+	for _, r := range [][2]string{{"GET", "/api/chains/BTC-UD5M"}, {"GET", "/api/chains/BTC-UD5M/params"}, {"PATCH", "/api/chains/BTC-UD5M/params"}} {
+		if code, _ := do(r[0], r[1], tok, `{"spread": "0.03"}`); code != 404 {
+			t.Fatalf("%s %s on a chain not followed: %d", r[0], r[1], code)
+		}
+	}
 	if code, body := do("POST", "/api/books", tok, `{"symbol": "DOGE-USDC"}`); code != 400 || !strings.Contains(body, "not a book") {
 		t.Fatalf("unknown book: %d %s", code, body)
 	}
@@ -97,5 +104,50 @@ func TestAdminAPI(t *testing.T) {
 	}
 	if code, _ := do("DELETE", "/api/books/BTC-USDC", tok, ""); code != 200 || desk.Engine("BTC-USDC") != nil {
 		t.Fatalf("remove: %d", code)
+	}
+}
+
+// A followed chain: read it priced, read and change its parameters.
+func TestAdminChainAPI(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	var inst tm.Instrument
+	if err := json.Unmarshal([]byte(`{"id": "1", "status": "DISABLED", "info": {"symbol": "BTC-UD5M-2612102200"},
+		"listing": {"type": "OUTCOME"}, "terms": {"resolver_id": "77"}}`), &inst); err != nil {
+		t.Fatal(err)
+	}
+	desk := quoter.NewDesk(quoter.DeskConfig{
+		Mode: "live", Environment: "uat", Log: log,
+		Instruments: func(context.Context) ([]tm.Instrument, error) { return []tm.Instrument{inst}, nil },
+	})
+	srv := httptest.NewServer(Handler(desk, "", log))
+	defer srv.Close()
+	do := func(method, path, body string) (int, string) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	if code, body := do("POST", "/api/chains", `{"chain": "BTC-UD5M"}`); code != 200 {
+		t.Fatalf("add: %d %s", code, body)
+	}
+	// No index yet: the period shows, unpriced, with the reason.
+	if code, body := do("GET", "/api/chains/BTC-UD5M", ""); code != 200 || !strings.Contains(body, `"fair":null`) || !strings.Contains(body, "no index from the exchange yet") || !strings.Contains(body, `"brier":null`) {
+		t.Fatalf("chain: %d %s", code, body)
+	}
+	if code, body := do("GET", "/api/chains/BTC-UD5M/params", ""); code != 200 || !strings.Contains(body, `"schema"`) || !strings.Contains(body, `"spread":"0.02"`) {
+		t.Fatalf("params: %d %s", code, body)
+	}
+	if code, body := do("PATCH", "/api/chains/BTC-UD5M/params", `{"levels": 0}`); code != 400 || !strings.Contains(body, "levels") {
+		t.Fatalf("bad params: %d %s", code, body)
+	}
+	if code, body := do("PATCH", "/api/chains/BTC-UD5M/params", `{"spread": "0.03"}`); code != 200 || !strings.Contains(body, `"spread":"0.03"`) {
+		t.Fatalf("patch: %d %s", code, body)
+	}
+	if c, _ := desk.Chain("BTC-UD5M"); !c.Params.Spread.Equal(decimal.RequireFromString("0.03")) {
+		t.Fatalf("params not kept: %+v", c.Params)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -169,6 +170,7 @@ func run() error {
 		return saveState(cfg.StateFile, f)
 	}
 	dc.OnAdd = v.onAdd
+	dc.CalibrationFile = strings.TrimSuffix(cfg.StateFile, ".json") + ".calibration.jsonl"
 	desk = quoter.NewDesk(dc)
 	if state != nil {
 		if err := desk.Restore(&state.State); err != nil {
@@ -189,8 +191,8 @@ func run() error {
 			log.Error("couldn't add a saved book; fix or remove it in "+cfg.BooksFile, "book", b.Symbol, "err", err)
 		}
 	}
-	for _, c := range chains {
-		if err := desk.RestoreChain(c); err != nil {
+	for _, c := range slices.Sorted(maps.Keys(chains)) {
+		if err := desk.RestoreChain(c, chains[c]); err != nil {
 			log.Error("couldn't follow a saved chain; fix or remove it in "+cfg.BooksFile, "chain", c, "err", err)
 		}
 	}
@@ -353,6 +355,12 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 	v.desk.OnChain = func() {
 		if marketFeed != nil {
 			marketFeed.Add("INSTRUMENT", "ALL")
+		}
+	}
+	// Each observable's index, once a period judged by it is followed: that's what it's priced by.
+	v.desk.OnObservable = func(id string) {
+		if marketFeed != nil {
+			marketFeed.Add("INDEX", id)
 		}
 	}
 	v.desk.ResyncDepth = func(symbol string) {
