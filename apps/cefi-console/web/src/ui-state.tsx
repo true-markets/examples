@@ -4,6 +4,8 @@ import type { Side } from "../../shared/wire.ts";
 export interface TicketPrefill {
   price?: string;
   side?: Side;
+  // A quantity of the asset: what it takes to clear the book down to the price.
+  qty?: string;
   // Bumped on every prefill so the ticket applies it even when the values repeat.
   nonce: number;
 }

@@ -38,6 +38,9 @@ import type {
   QuoterEvent,
   QuoterFees,
   QuoterFeeRates,
+  QuoterArbView,
+  QuoterTopUp,
+  QuoterTopUpView,
   QuoterTrade,
   QuoterTradeSummary,
   QuoterOrder,
@@ -57,7 +60,7 @@ import {
   useQuoterStatus,
   useRemoveQuoterBook,
   useSession,
-  useResetQuoterPosition,
+  useCheckDefiNow,
   useResetQuoterRejects,
   useSetQuoterReference,
   useUpdateQuoterParams,
@@ -69,9 +72,10 @@ import { useUi } from "../ui-state.tsx";
 import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
-import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, usd as fmtUsd } from "../format.ts";
+import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
 import { kindFacets, matchesKind } from "../trade-kinds.ts";
-import { Button, cx, Empty, inputClass, Modal, Panel, StatusBadge, SymbolLink } from "./ui.tsx";
+import { PositionMenu } from "./PositionActions.tsx";
+import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
 
 // The management screen for a running cefi-quoter (apps/cefi-quoter). One quoter runs every book,
 // all drawing on one shared view of the account's balances. Everything here comes from the
@@ -190,7 +194,7 @@ export function QuoterScreen() {
               },
               { key: "balances", label: "Balances", icon: Wallet, group: desk_, node: <SharedBalancesPanel d={desk} onOpen={select} /> },
               { key: "trades", label: "Trades", icon: Receipt, group: desk_, note: desk.trades.trades || undefined, node: <TradesView onOpen={select} /> },
-              { key: "open-pnl", label: "Open PnL", icon: Scale, group: desk_, node: <OpenPnlView d={desk} onOpen={select} /> },
+              { key: "open-pnl", label: "PnL", icon: Scale, group: desk_, node: <OpenPnlView d={desk} onOpen={select} /> },
               { key: "quoting", label: "Quoting", icon: Radar, group: desk_, node: <QuotingView d={desk} onOpen={select} /> },
               {
                 key: "all-params",
@@ -376,13 +380,6 @@ type Units = "bps" | "usd";
 const ShowUnits = createContext<Units>("bps");
 const useUnits = () => useContext(ShowUnits);
 
-// Dollars with enough decimals for a few bps of a small order: $0.0032, $0.512, $12.40.
-function smallUsd(v: number): string {
-  const a = Math.abs(v);
-  if (a === 0 || a >= 1) return fmtUsd(a);
-  return "$" + a.toFixed(a >= 0.01 ? 3 : 4);
-}
-
 // A fee as what it cost: −$0.004 in red, a rebate +$0.004 in green, or — while it isn't known.
 function feeUsd(v: string | number | null | undefined, title?: string) {
   if (v === null || v === undefined) return <span className="text-faint">—</span>;
@@ -521,8 +518,10 @@ function DeskBar({
       <div className="ml-auto flex items-center gap-3 max-md:ml-0 max-md:basis-full max-md:flex-wrap max-md:border-t max-md:border-line max-md:pt-2">
         {/* On a phone the label shares the first line with the buttons, and the figures wrap below. */}
         {showsRateLimit(d) ? <span className={cx(barLabel, "mr-auto md:hidden")}>Rate limit</span> : <span className="mr-auto md:hidden" />}
-        <span className="num text-xs max-md:order-last max-md:basis-full">
+        {/* Side by side on one line, before the buttons; stacked on a phone. */}
+        <span className="num flex items-baseline gap-x-4 text-xs max-md:order-last max-md:basis-full max-md:flex-col max-md:gap-y-1">
           <RateLimitItem d={d} />
+          <DefiQuotesItem d={d} />
         </span>
         {d.books.some((b) => !b.enabled) && (
           <Button disabled={control.isPending} onClick={() => (live ? setConfirm(true) : control.mutate({ action: "start" }))}>
@@ -576,27 +575,70 @@ function ConfirmStart({ title, body, onClose, onConfirm }: { title: string; body
   );
 }
 
+// How the Books list can be ordered.
+export const BOOK_SORTS = {
+  symbol: "Symbol",
+  "pnl-desc": "PnL, best first",
+  "pnl-asc": "PnL, worst first",
+  exposure: "Largest position",
+  state: "Not quoting first",
+} as const;
+export type BookSort = keyof typeof BOOK_SORTS;
+
+const stateOrder: Record<QuoterBookSummary["state"], number> = { stopped: 0, waiting: 1, quoting: 2 };
+// The position's value at the reference, either way.
+const exposure = (b: QuoterBookSummary) => Math.abs(Number(b.position) * Number(b.reference ?? 0));
+
+export function sortBooks(books: QuoterBookSummary[], by: BookSort): QuoterBookSummary[] {
+  const sym = (a: QuoterBookSummary, b: QuoterBookSummary) => a.market.symbol.localeCompare(b.market.symbol);
+  const cmp: Record<BookSort, (a: QuoterBookSummary, b: QuoterBookSummary) => number> = {
+    symbol: sym,
+    "pnl-desc": (a, b) => netPnl(b) - netPnl(a) || sym(a, b),
+    "pnl-asc": (a, b) => netPnl(a) - netPnl(b) || sym(a, b),
+    exposure: (a, b) => exposure(b) - exposure(a) || sym(a, b),
+    state: (a, b) => stateOrder[a.state] - stateOrder[b.state] || sym(a, b),
+  };
+  return [...books].sort(cmp[by]);
+}
+
 function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?: string; onSelect: (s: string) => void }) {
   const quoting = d.books.filter((b) => b.state === "quoting").length;
   const orders = d.books.reduce((n, b) => n + b.orders, 0);
+  const [sort, setSort] = useStoredChoice<BookSort>("cefi-console:books-sort", "symbol", Object.keys(BOOK_SORTS) as BookSort[]);
+  const books = sortBooks(d.books, sort);
   return (
     <Panel
       title="Books"
       className="h-full"
       actions={
         d.books.length > 0 && (
-          <span className="num text-[11px] text-muted" title="Books quoting now, and the orders they have resting">
-            <span className={quoting === d.books.length ? "text-ink" : "text-accent"}>
-              {quoting}/{d.books.length}
-            </span>{" "}
-            quoting · <span className="text-ink">{orders}</span> orders
+          <span className="flex items-center gap-2">
+            <select
+              className={cx(selectClass, "h-6 text-[11px]")}
+              value={sort}
+              onChange={(e) => setSort(e.target.value as BookSort)}
+              aria-label="Sort the books"
+              title="Sort the books"
+            >
+              {Object.entries(BOOK_SORTS).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <span className="num text-[11px] whitespace-nowrap text-muted" title="Books quoting now, and the orders they have resting">
+              <span className={quoting === d.books.length ? "text-ink" : "text-accent"}>
+                {quoting}/{d.books.length}
+              </span>{" "}
+              quoting · <span className="text-ink">{orders}</span> orders
+            </span>
           </span>
         )
       }
     >
       <div className="flex h-full flex-col">
         <div className="min-h-0 flex-1 divide-y divide-line/60 overflow-y-auto">
-          {d.books.map((b) => (
+          {books.map((b) => (
             <BookRow key={b.market.symbol} b={b} active={b.market.symbol === selected} onSelect={() => onSelect(b.market.symbol)} />
           ))}
           {d.books.length === 0 && <Empty>None yet</Empty>}
@@ -637,10 +679,17 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
           <BudgetUse held={b.heldBase} budget={b.budgetBase} />
         </span>
         {b.stats.rejects > 0 && (
-          <span className="ml-auto text-sell" title="Rejects since the book started or its counts were last reset. Trades › Rejects shows each one">
+          <span className="text-sell" title="Rejects since the book started or its counts were last reset. Trades › Rejects shows each one">
             {b.stats.rejects} rejects
           </span>
         )}
+        <span
+          className="ml-auto whitespace-nowrap"
+          title={`Realized: on what's been bought and sold back, before fees. Open: the rest marked to the reference.${b.fees === undefined ? "" : ` Fees: ${signedUsd(-Number(b.fees))}.`}`}
+        >
+          <span className="text-faint">real</span> {signedUsd(Number(b.realizedPnl))} <span className="text-faint">· open</span>{" "}
+          {signedUsd(Number(b.unrealizedPnl))}
+        </span>
       </div>
       {b.reason && b.state === "waiting" && <div className="mt-0.5 truncate text-[11px] text-accent">{b.reason}</div>}
     </button>
@@ -817,7 +866,7 @@ function SharedBalancesPanel({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symb
     <Panel
       title={
         <span className="flex items-center gap-2">
-          Shared balances
+          Balances
           {rows.some((r) => r.price !== null) && (
             <span className="num rounded bg-raised px-1.5 py-0.5 text-[11px] font-medium tracking-normal text-ink normal-case" title="Balance, in USD">
               {fmtUsd(total("balance"))}
@@ -946,6 +995,15 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
           { key: "activity", label: "Activity", node: <ActivityCard s={s} /> },
         ]}
       />
+      {(s.topUp || s.arb) && (
+        <CardPair
+          id="defi"
+          cards={[
+            ...(s.topUp ? [{ key: "topup", label: "DeFi top-up", node: <TopUpCard s={s} v={s.topUp} /> }] : []),
+            ...(s.arb ? [{ key: "arb", label: "DeFi arb", node: <ArbCard s={s} v={s.arb} /> }] : []),
+          ]}
+        />
+      )}
     </>
   );
 }
@@ -997,6 +1055,7 @@ function ControlBar({ s, live }: { s: QuoterStatus; live: boolean }) {
       <span className="text-sm font-semibold">{symbol}</span>
       <span className="text-[11px] text-muted">reference {describeBlend(s.market.blend, s.market.reference)}</span>
       <div className="ml-auto flex items-center gap-2">
+        <PositionMenu s={s} />
         {!s.enabled && s.orders.length === 0 && (
           <Button tone="ghost" size="xs" disabled={remove.isPending} onClick={() => remove.mutate(symbol)} title="Stop managing this book">
             <Trash2 size={12} /> Remove
@@ -1121,14 +1180,18 @@ function PricesCard({ s, paper }: { s: QuoterStatus; paper: boolean }) {
       <Row label="Reference" title={`${describeBlend(s.market.blend, s.market.reference)}; the age is since its price last changed`}>
         {ref ? fmtPrice(ref.mid) : "—"} <span className="text-faint">{ref ? `${(ref.ageMs / 1000).toFixed(1)}s` : ""}</span>
       </Row>
+      <Row
+        label="Book bid / mid / ask"
+        title={`${paper ? "The exchange's best bid and ask; in paper mode, the reference's" : "The exchange's best bid and ask"}, and the BBO mid between them`}
+      >
+        <span className="text-buy">{s.bestBid ? fmtPrice(s.bestBid) : "—"}</span> / <span className="text-muted">{bboMid(s.bestBid, s.bestAsk)}</span> /{" "}
+        <span className="text-sell">{s.bestAsk ? fmtPrice(s.bestAsk) : "—"}</span>
+      </Row>
       <Row label="Quoting mid" title="The reference after inventory skew">
         {s.mid ? fmtPrice(s.mid) : "—"}
       </Row>
       <Row label="Skew" title="How far inventory skew moves the mid toward getting flat">
         {s.skewBps && ref && s.mid ? <FromMid price={s.mid} mid={ref.mid} digits={2} /> : "none"}
-      </Row>
-      <Row label="Book bid / ask" title={paper ? "The exchange's best bid and ask; in paper mode, the reference's" : "The exchange's best bid and ask"}>
-        <span className="text-buy">{s.bestBid ? fmtPrice(s.bestBid) : "—"}</span> / <span className="text-sell">{s.bestAsk ? fmtPrice(s.bestAsk) : "—"}</span>
       </Row>
       <Row label="Bid from mid" title="The book's best bid against the reference mid">
         <FromMid price={s.bestBid} mid={ref?.mid} />
@@ -1138,6 +1201,16 @@ function PricesCard({ s, paper }: { s: QuoterStatus; paper: boolean }) {
       </Row>
     </Card>
   );
+}
+
+// The BBO mid, to one decimal past the book's prices, so a half tick shows: 448.976 between
+// 448.601 and 449.351.
+function bboMid(bid: string | null | undefined, ask: string | null | undefined) {
+  const b = Number(bid);
+  const a = Number(ask);
+  if (!(b > 0) || !(a > 0)) return "—";
+  const decimals = Math.max(...[bid!, ask!].map((p) => (p.includes(".") ? p.length - p.indexOf(".") - 1 : 0)));
+  return fmtPrice(((a + b) / 2).toFixed(decimals + 1).replace(/\.?0+$/, ""));
 }
 
 // How far a price sits from the mid, negative below it and positive above, both ways.
@@ -1178,8 +1251,6 @@ function PositionCard({ s }: { s: QuoterStatus }) {
   const p = s.position;
   const base = s.market.baseSymbol;
   const quote = quoteUnit(s.market.quoteSymbol);
-  const reset = useResetQuoterPosition();
-  const [confirm, setConfirm] = useState(false);
   const sinceText = new Date(p.since).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const sinceDay = new Date(p.since).toLocaleDateString([], { month: "short", day: "numeric" });
   return (
@@ -1193,37 +1264,9 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           >
             since {sinceDay}
           </span>
-          <Button size="xs" tone="ghost" onClick={() => setConfirm(true)} title="Start this book's position, PnL, volume and counts from zero">
-            <RotateCcw size={12} /> Reset
-          </Button>
         </span>
       }
     >
-      {confirm && (
-        <Modal
-          title={`Reset ${s.market.symbol}'s position?`}
-          onClose={() => setConfirm(false)}
-          footer={
-            <>
-              <Button onClick={() => setConfirm(false)}>Cancel</Button>
-              <Button
-                tone="danger"
-                onClick={() => {
-                  reset.mutate(s.market.symbol);
-                  setConfirm(false);
-                }}
-              >
-                Reset to zero
-              </Button>
-            </>
-          }
-        >
-          <p className="text-xs leading-relaxed text-muted">
-            The position ({p.qty} {base}), its average cost, realized PnL, fees, volume and activity counts start again from zero, and the max position change
-            is measured from now. Nothing is traded and your balances don't change; the trade journal keeps its history.
-          </p>
-        </Modal>
-      )}
       {/* Six rows at most, like the cards beside it, so it fits their height without scrolling. */}
       <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost`}>
         {signed(p.qty, 6)} {base}
@@ -2047,7 +2090,7 @@ function AllBooksBar({ d, open, onToggle, onUnits }: { d: QuoterDeskStatus; open
             onToggle={onToggle}
             icon={<Radar size={12} />}
             label="Monitor"
-            title={open ? "Close the monitor" : "Every book at once: its open PnL, and what it's quoting against the exchange"}
+            title={open ? "Close the monitor" : "Every book at once: its PnL, and what it's quoting against the exchange"}
           />
         </>
       }
@@ -2218,6 +2261,30 @@ function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
   );
 }
 
+// DeFi quotes the top-ups asked for in the last minute, against their own limit (DeFi quotes share
+// one rate limit with every user of the gateway), and the 429s the gateway sent back anyway.
+function DefiQuotesItem({ d }: { d: QuoterDeskStatus }) {
+  const q = d.defiQuotes;
+  const asked = d.totals.reduce((n, x) => n + (x.stats.topUpQuotes ?? 0), 0);
+  const bought = d.totals.reduce((n, x) => n + (x.stats.topUps ?? 0), 0);
+  // Nothing to say until a book has asked for a DeFi quote.
+  if (!q?.available || (!asked && !q.usedMin && !q.limited)) return null;
+  return (
+    <span
+      className={barItem}
+      title="DeFi quotes the books' top-ups asked the gateway for in the last minute, against the quoter's own limit (DeFi quotes per minute, in Quoter settings). The gateway's DeFi quotes share one rate limit with every True Markets user. Then how many quotes were asked for in all, and how many were bought."
+    >
+      <span className={cx(barLabel, "max-md:basis-full")}>DeFi quotes</span>
+      <Usage used={q.usedMin} limit={q.perMin} unit="min" />
+      {q.pausedMs ? <span className="text-accent">· paused {Math.ceil(q.pausedMs / 1000)}s</span> : null}
+      <span className="text-faint">
+        · {asked} asked · {bought} bought
+      </span>
+      {q.limited ? <span className="text-sell">· {q.limited} rate limited</span> : null}
+    </span>
+  );
+}
+
 // Amber from 70% of a limit, red from 90%.
 const load = (n: number, limit: number) => (!limit ? "" : n >= 0.9 * limit ? "text-sell" : n >= 0.7 * limit ? "text-accent" : "");
 
@@ -2262,10 +2329,18 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
     >
       <div className="num space-y-0.5">
         {v?.sources.map((x) => (
-          <div key={x.ref} className="flex items-baseline gap-2" title={x.note}>
-            <span className={cx("truncate", x.state === "in" ? "" : x.state === "out" ? "text-danger" : "text-faint")}>{describeSource(x.ref)}</span>
-            <span className="ml-auto">{x.adjusted ? fmtPrice(x.adjusted) : "—"}</span>
-            <span className="w-12 text-right text-faint">{x.state === "in" ? `${(x.share * 100).toFixed(0)}%` : x.state}</span>
+          <div key={x.ref} title={x.note}>
+            <div className="flex items-baseline gap-2">
+              <span className={cx("truncate", x.state === "in" ? "" : x.state === "out" ? "text-danger" : "text-faint")}>{describeSource(x.ref)}</span>
+              <span className="ml-auto">{x.adjusted ? cardPrice(x.adjusted) : "—"}</span>
+              <span className="w-12 text-right text-faint">{x.state === "in" ? `${(x.share * 100).toFixed(0)}%` : x.state}</span>
+            </div>
+            {Number(x.multiplier) !== 1 && (
+              <div className="text-[11px] text-faint" title={x.autoMultiplier ? "Multiplier auto-adjusting: it follows the other sources, slowly" : undefined}>
+                × {Number(x.multiplier).toPrecision(4)}
+                {x.autoMultiplier && " auto"}
+              </div>
+            )}
           </div>
         ))}
         {v && Number(v.tokenMultiplier) !== 1 && <div className="text-[11px] text-faint">× token multiplier {v.tokenMultiplier}</div>}
@@ -2293,6 +2368,10 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
   );
 }
 
+// A price on the Reference sources card: cents from a dollar up, enough places below one that a
+// small price still shows. The blend's own figures carry far more places than anyone reads.
+const cardPrice = (v: string | number) => fmtPrice(v, Math.abs(Number(v)) >= 1 ? 2 : 6);
+
 // The exchange's own reference price for the book and its price band around it, from /instruments.
 // Orders outside the band are rejected ("Order outside book price bands"), so a reference of ours
 // far from the exchange's means one side of the ladder can't be placed.
@@ -2313,7 +2392,7 @@ function ExchangeReference({ symbol, mid }: { symbol: string; mid: string | null
         title="The exchange's reference price for this book, from its instrument list (refreshed about once a minute). It rejects orders outside its price band around this price"
       >
         <span className="text-muted">Exchange reference</span>
-        <span className="ml-auto">{fmtPrice(ref)}</span>
+        <span className="ml-auto">{cardPrice(ref)}</span>
         <span className={cx("w-12 text-right", tone)} title="Our reference against the exchange's">
           {gap === null ? "—" : `${gap >= 0 ? "+" : ""}${(gap * 100).toFixed(1)}%`}
         </span>
@@ -2322,7 +2401,7 @@ function ExchangeReference({ symbol, mid }: { symbol: string; mid: string | null
         <div className="flex items-baseline gap-2 text-[11px] text-faint" title="Orders priced outside this range are rejected">
           <span>Band ±{(band * 100).toFixed(band * 100 < 1 ? 2 : 0)}%</span>
           <span className="ml-auto">
-            {fmtPrice(ref * (1 - band))} – {fmtPrice(ref * (1 + band))}
+            {cardPrice(ref * (1 - band))} – {cardPrice(ref * (1 + band))}
           </span>
           <span className="w-12" />
         </div>
@@ -2343,7 +2422,7 @@ function TakingCard({ s }: { s: QuoterStatus }) {
       {!v ? (
         <div className="text-faint">waiting for a price</div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <TakeSideRow t={v.sell} base={s.market.baseSymbol} />
           <TakeSideRow t={v.buy} base={s.market.baseSymbol} />
         </div>
@@ -2389,14 +2468,317 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
           {bps(edge)} <span className="text-faint">/ {need.toFixed(1)} bps</span>
         </span>
       </div>
-      {!!t.feeBps && edge !== null && (
-        <div className="text-[10px] text-faint">
-          {(edge + t.feeBps).toFixed(1)} past fair − {t.feeBps} bps taker fee
+      {/* One line: where it stands, then how the edge breaks down (its fee). */}
+      <div className="mt-0.5 flex items-baseline gap-2 text-[11px] whitespace-nowrap">
+        <span className={ready ? "text-buy" : "text-faint"}>
+          {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
+        </span>
+        {!!t.feeBps && edge !== null && (
+          <span className="ml-auto min-w-0 truncate text-[10px] text-faint" title={`${(edge + t.feeBps).toFixed(1)} bps past fair, less the ${t.feeBps} bps taker fee`}>
+            {(edge + t.feeBps).toFixed(1)} past fair − {t.feeBps} fee
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ---------- DeFi top-up ----------
+
+// Decimals for a computed DeFi price: the book's own tick, read off its best ask (or the reference),
+// so 663.766955989 shows as 663.767 next to an ask of 671.983.
+function priceDigits(s: QuoterStatus): number {
+  const p = s.bestAsk ?? s.bestBid ?? s.reference?.mid;
+  const dot = p?.indexOf(".") ?? -1;
+  return p && dot >= 0 ? Math.min(6, Math.max(2, p.length - dot - 1)) : 2;
+}
+
+// Where the book stands against the top-up, laid out like a Taking side: how short it is against
+// the trigger (the bar), the free pre-check, what a quote now would ask for, the last DeFi quote's
+// edge against what it needs, and one status line.
+function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
+  const base = s.market.baseSymbol;
+  const short = v.shortPct;
+  const fill = short === null || v.triggerPct <= 0 ? 0 : Math.max(0, Math.min(1, short / v.triggerPct));
+  const ready = v.enabled && !v.blocker;
+  const minEdge = Number(s.params.topUpMinEdgeBps ?? 0);
+  const refCheck = Number(s.params.topUpRefCheckBps ?? 0);
+  const digits = priceDigits(s);
+  const current = v.current?.kind ? undefined : v.current; // an arb's buy-back shows on the arb's card
+  return (
+    <Card
+      title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>}
+      plain
+      action={
+        <span className="flex items-center gap-2">
+          {v.available && <CheckNow symbol={s.market.symbol} what="topup" enabled={v.enabled} />}
+          <Counts done={s.stats.topUps} asked={s.stats.topUpQuotes} what="Top-ups" />
+        </span>
+      }
+    >
+      {!v.available ? (
+        <div className="text-faint">needs an API key (or paper mode): top-ups go through the gateway</div>
+      ) : (
+        <div className="num text-xs">
+          <div className="flex items-baseline gap-2 whitespace-nowrap">
+            <span className="text-muted">Short</span>
+            <span
+              className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")}
+              title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}
+            >
+              {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
+            </span>
+            <span className="ml-auto">
+              {short === null ? "—" : `${Math.max(0, short).toFixed(0)}%`}{" "}
+              <span className="text-faint">
+                / {v.triggerPct}% → {v.targetPct}%
+              </span>
+            </span>
+          </div>
+          <span
+            className="mt-1 mb-1.5 block h-1.5 overflow-hidden rounded-full bg-raised"
+            title={`top-up starts at ${v.triggerPct}% of the max position change short and buys back to ${v.targetPct}%`}
+          >
+            <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
+          </span>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
+            <Row label="Ask over ref" title="The free pre-check: how far the CeFi best ask sits over the reference price. DeFi usually trades near the reference, so a quote is only asked for when this clears the pre-check">
+              {bps(v.askOverRefBps)} <span className="text-faint">/ {refCheck ? `${refCheck} bps` : "off"}</span>
+            </Row>
+            <Row label="Would buy" title="What a DeFi quote now would ask for: enough to bring the position back to the target, at the reference price">
+              {v.plan ? (
+                <>
+                  {fmtQty(v.plan.qty, 6)} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </Row>
+            <Row
+              label="Last quote"
+              title={v.last ? `${ago(Date.parse(v.last.time))}, at ${new Date(v.last.time).toLocaleTimeString()}: ${v.last.decision}` : "No DeFi quote asked for yet"}
+            >
+              {v.last ? (
+                <>
+                  {Number(v.last.price) > 0 ? fmtPrice(Number(v.last.price), digits) : <span className="text-faint">failed</span>}{" "}
+                  {v.last.edgeBps !== null && (
+                    <>
+                      {bps(v.last.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </Row>
+          </dl>
+          {current ? (
+            <div className="mt-0.5">
+              <TopUpLine t={current} base={base} digits={digits} compact />
+            </div>
+          ) : (
+            <div className={cx("mt-0.5 truncate text-[11px]", ready ? "text-buy" : "text-faint")} title={v.last?.decision}>
+              {ready ? "asking for a DeFi quote" : v.blocker}
+            </div>
+          )}
         </div>
       )}
-      <div className={cx("mt-0.5 text-[11px]", ready ? "text-buy" : "text-faint")}>
-        {ready ? `would take ${fmtQty(t.size)} ${base}` : t.blocker === "no edge" && away !== null ? `${away.toFixed(1)} bps away` : t.blocker}
+    </Card>
+  );
+}
+
+// The arb, both ways: how far the CeFi bid sits over the reference or the ask under it, whichever
+// is nearer, against what it needs (the arb edge plus both fees); then, for that side, how long
+// it has stood against the linger and what an arb now would trade; the last quote; and what holds
+// it back.
+function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
+  const base = s.market.baseSymbol;
+  const ready = v.enabled && !v.blocker;
+  const minEdge = Number(s.params.arbMinEdgeBps ?? 0);
+  const need = `${minEdge} bps edge + ${v.takerFeeBps} bps CeFi taker fee + ${v.defiFeeBps === null ? "the DeFi fee (not known until a quote shows it)" : `${v.defiFeeBps.toFixed(1)} bps DeFi fee`}`;
+  const digits = priceDigits(s);
+  const l = v.last;
+  const near = v.near === "BUY" ? v.buy : v.sell;
+  const word = v.near === "BUY" ? "ask" : "bid";
+  return (
+    <Card
+      title={
+        <span title="Trades the CeFi book against DeFi when they're far enough apart: sells into a CeFi bid over the DeFi price and buys it back on DeFi, or buys a CeFi ask under it and sells it on DeFi">
+          DeFi arb
+        </span>
+      }
+      plain
+      action={
+        <span className="flex items-center gap-2">
+          {v.available && <CheckNow symbol={s.market.symbol} what="arb" enabled={v.enabled} />}
+          <Counts done={s.stats.arbs} asked={s.stats.arbQuotes} what="Arbs" />
+        </span>
+      }
+    >
+      {!v.available ? (
+        <div className="text-faint">needs an API key (or paper mode): the DeFi leg goes through the gateway</div>
+      ) : (
+        <div className="num text-xs">
+          <ArbGap v={v} ready={ready} need={need} digits={digits} />
+          <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
+            <Row label={`${word === "bid" ? "Bid" : "Ask"} stood`} title={`How long the CeFi ${word} has stayed at one price past the threshold. A DeFi quote waits for the linger: one that sits there is usually someone's stuck order`}>
+              {near.stoodSecs === null ? <span className="text-faint">—</span> : `${Math.floor(near.stoodSecs)}s`} <span className="text-faint">/ {v.lingerSecs}s</span>
+            </Row>
+            <Row
+              label={v.near === "BUY" ? "Would buy" : "Would sell"}
+              title={
+                v.near === "BUY"
+                  ? "What an arb now would buy at the CeFi ask and sell on DeFi: the least of the ask's size, the max arb size, the USDC free on CeFi and the base the DeFi sale draws on. Then what it costs"
+                  : "What an arb now would sell into the CeFi bid and buy back on DeFi: the least of the bid's size, the max arb size, the base free on CeFi and the USDC free to buy back with. Then the DeFi quote it asks for"
+              }
+            >
+              {Number(near.qty) > 0 ? (
+                <>
+                  {fmtQty(near.qty, 6)} {base} <span className="text-faint">{fmtUsd(Number(near.usd))}</span>
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </Row>
+            <Row
+              label="Last quote"
+              title={
+                l
+                  ? `${ago(Date.parse(l.time))}, at ${new Date(l.time).toLocaleTimeString()}: a DeFi ${l.side === "BUY" ? "sale" : "buy"}, its price all in against the CeFi ${l.side === "BUY" ? "ask" : "bid"} ${fmtPrice(Number(l.cefiPrice), digits)}, and the edge after both fees. ${l.decision}`
+                  : "No DeFi quote asked for yet"
+              }
+            >
+              {l ? (
+                <>
+                  <span className="text-faint">{l.side === "BUY" ? "sell" : "buy"}</span>{" "}
+                  {Number(l.defiPrice) > 0 ? fmtPrice(Number(l.defiPrice), digits) : <span className="text-faint">failed</span>}{" "}
+                  {l.edgeBps !== null && (
+                    <>
+                      {bps(l.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
+                    </>
+                  )}
+                </>
+              ) : (
+                <span className="text-faint">—</span>
+              )}
+            </Row>
+          </dl>
+          {v.current ? (
+            <div className="mt-0.5">
+              <TopUpLine t={v.current} base={base} digits={digits} compact />
+            </div>
+          ) : (
+            <div className={cx("mt-0.5 truncate text-[11px]", v.stage ? "text-accent" : ready ? "text-buy" : "text-faint")} title={l?.decision}>
+              {v.stage ?? (ready ? "asking for a DeFi quote" : v.blocker)}
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+// The arb's nearer side: the CeFi bid over the reference or the ask under it, against the
+// threshold. One side going past the reference means the other is inside the spread, so only the
+// nearer one shows; the bar runs both ways from zero in the middle, the ask to the left and the bid
+// to the right, each end that side's threshold. Hover for both.
+function ArbGap({ v, ready, need, digits }: { v: QuoterArbView; ready: boolean; need: string; digits: number }) {
+  const sell = v.near !== "BUY";
+  const side = sell ? v.sell : v.buy;
+  const gap = side.gapBps;
+  const fill = gap === null || v.thresholdBps <= 0 ? 0 : Math.max(0, Math.min(1, gap / v.thresholdBps));
+  const bar = cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info");
+  const line = (w: string, x: QuoterArbView["sell"]) => `${w} ${x.gapBps === null ? "—" : `${x.gapBps.toFixed(1)} bps`}: ${x.blocker}`;
+  return (
+    <div title={`The free pre-check, needing ${v.thresholdBps.toFixed(0)} bps: ${need}.\n${line("Bid over ref", v.sell)}\n${line("Ask under ref", v.buy)}`}>
+      <div className="flex items-baseline gap-2 whitespace-nowrap">
+        <span className="text-muted">{sell ? "Bid over ref" : "Ask under ref"}</span>
+        <span className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")} title={v.enabled ? undefined : "off: turn on DeFi arb in the parameters"}>
+          {side.price ? `${sell ? "bid" : "ask"} ${fmtPrice(Number(side.price), digits)}` : sell ? "no bid" : "no ask"}
+        </span>
+        <span className="ml-auto">
+          {bps(gap)} <span className="text-faint">/ {v.thresholdBps.toFixed(0)} bps</span>
+        </span>
       </div>
+      <span className="mt-0.5 mb-1 grid h-1 grid-cols-2 gap-px overflow-hidden rounded-full bg-raised">
+        <span className="flex justify-end">{!sell && <span className={bar} style={{ width: `${fill * 100}%` }} />}</span>
+        <span className="flex">{sell && <span className={bar} style={{ width: `${fill * 100}%` }} />}</span>
+      </span>
+    </div>
+  );
+}
+
+// A DeFi card's count in its header: bought out of quoted.
+// Check now: a DeFi quote on the book's next step, without the free pre-check, the linger or the
+// check interval. The quote's edge still decides whether it trades; the card's Last quote shows it.
+// If it can't ask now (off, something in progress, nothing to size), the toast says why.
+function CheckNow({ symbol, what, enabled }: { symbol: string; what: "arb" | "topup"; enabled: boolean }) {
+  const check = useCheckDefiNow();
+  const name = what === "arb" ? "arb" : "top-up";
+  return (
+    <Button
+      size="xs"
+      tone="ghost"
+      disabled={check.isPending || !enabled}
+      onClick={() => check.mutate({ symbol, what })}
+      title={
+        enabled
+          ? `Ask for a DeFi ${name} quote now, without waiting for the pre-check${what === "arb" ? ", the linger" : ""} or the check interval. It still trades only if the quote clears the edge after fees`
+          : `DeFi ${name} is off: turn it on in the parameters first`
+      }
+    >
+      Check now
+    </Button>
+  );
+}
+
+function Counts({ done, asked, what }: { done?: number; asked?: number; what: string }) {
+  return (
+    <span className="num text-[10px] normal-case tracking-normal text-faint" title={`${what}: ${done ?? 0} bought out of ${asked ?? 0} DeFi quotes asked for`}>
+      {done ?? 0}/{asked ?? 0}
+    </span>
+  );
+}
+
+// One top-up in two short lines that fit the card: what it bought and when, then its edge, fee and
+// transaction (or, for a failed one, why). The full sentence is in the tooltip. compact: the first
+// line only, for the top-up card's status line.
+function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string; digits: number; compact?: boolean }) {
+  const tone = t.stage === "done" ? "text-buy" : t.stage === "failed" ? "text-sell" : "text-accent";
+  const fee = t.fee !== undefined && Number(t.fee) > 0 ? Number(t.fee) : null;
+  return (
+    <div className="num min-w-0 text-xs" title={t.result}>
+      <div className="flex items-baseline gap-2 whitespace-nowrap">
+        <span className={tone}>{t.stage}</span>
+        {t.kind && <span className="rounded bg-info-soft px-1 text-[10px] text-info">arb</span>}
+        <span className="min-w-0 truncate">
+          {fmtQty(t.qty, 6)} {base} <span className="text-faint">@</span> {fmtPrice(Number(t.price), digits)}
+        </span>
+        <span className="ml-auto text-faint">{ago(Date.parse(t.doneAt ?? t.startedAt))}</span>
+      </div>
+      {!compact && (
+        <div className="flex items-baseline gap-2 truncate text-[11px] text-faint">
+          {t.stage === "failed" && t.result ? (
+            <span className="truncate text-sell">{t.result}</span>
+          ) : (
+            <>
+              {t.kind === "arb defi buy" ? (
+                <span title="Under the CeFi bid the arb sold at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps under the bid sold</span>
+              ) : t.kind === "arb defi sell" ? (
+                <span title="Over the CeFi ask the arb bought at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps over the ask bought</span>
+              ) : (
+                <span title="Under the CeFi best ask, the fee included">{t.edgeBps.toFixed(0)} bps under ask</span>
+              )}
+              {fee !== null && <span title="The DeFi venue's fee, in the quote currency: on the trade and in the book's fees">· fee {fmtUsd(fee)}</span>}
+            </>
+          )}
+          {t.explorerUrl && (
+            <a href={t.explorerUrl} target="_blank" rel="noreferrer" className="ml-auto shrink-0 text-info hover:underline">
+              transaction
+            </a>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -2415,11 +2797,15 @@ interface TradeRow {
   price: number;
   notional: number;
   fair: number | null; // null: no reference price at the fill (just after a start, or filled while down)
+  // Set for a DeFi top-up: fair is the CeFi best ask it was bought under, and it has no mark-outs.
+  benchmark?: string;
   // Edge and mark-outs in the unit the switch shows: bps, or dollars of this trade's notional.
   edge: number | null;
   // The fee in the same unit, as a cost (positive); null while it isn't known yet. pending: the
   // quoter is still waiting to read it.
   fee: number | null;
+  // The fee in dollars whatever the unit switch shows, as a cost (positive): what was paid.
+  feeUsd: number | null;
   feePending: boolean;
   liquidity: string | undefined;
   // Edge at fill less the fee; null without both.
@@ -2660,6 +3046,22 @@ function SummaryTable({
           return v === null ? <span className="text-faint">—</span> : signedUsd(v);
         },
       }),
+      summaryHelper.accessor((b) => b.topUpSavings ?? null, {
+        id: "topUpSaved",
+        header: "Top-up saved",
+        size: 108,
+        sortingFn: nullsLast("topUpSaved"),
+        meta: {
+          label: "Top-up saved",
+          align: "right",
+          title: "What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in dollars. Top-ups are left out of every edge and mark-out figure here",
+          filter: { kind: "range", unit: "$" },
+        } satisfies ColMeta,
+        cell: (c) => {
+          const v = c.getValue();
+          return v === null ? <span className="text-faint">—</span> : signedUsd(v);
+        },
+      }),
     ],
     [hz, lastH, onOpen, units, usd],
   );
@@ -2734,7 +3136,9 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
     () =>
       trades.map((t) => {
         const last = t.markouts[t.markouts.length - 1];
-        const priced = !t.recovered && !t.unpriced;
+        // Added by hand, recovered after a restart, or with no reference: no fair value to measure against.
+        const priced = !t.recovered && !t.unpriced && !t.manual;
+        const vsAsk = !!t.benchmark;
         const notional = Number(t.notional);
         const shown = (v: number | null | undefined) => (v === null || v === undefined ? null : usd ? (v / 10_000) * notional : v);
         const fee = t.fee === null || t.fee === undefined ? null : usd ? Number(t.fee) : (t.feeBps ?? null);
@@ -2750,17 +3154,19 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           price: Number(t.price),
           notional,
           fair: priced ? Number(t.refMid) : null,
+          benchmark: t.benchmark,
           edge,
           fee,
+          feeUsd: t.fee === null || t.fee === undefined ? null : Number(t.fee),
           // The quoter reads fees for an hour after each fill; an older quoter never does.
           feePending: fee === null && !!t.orderId && Date.now() - Date.parse(t.time) < 3_600_000,
           liquidity: t.liquidity,
           net: edge !== null && fee !== null ? edge - fee : null,
-          markouts: t.markouts.map(shown),
+          markouts: vsAsk ? t.markouts.map(() => null) : t.markouts.map(shown),
           // Not over an edge under 1 bps: -8 over +0.2 reads as -4000%, which says nothing.
-          kept: priced && last !== null && last !== undefined && t.edgeBps >= 1 ? last / t.edgeBps : null,
+          kept: priced && !vsAsk && last !== null && last !== undefined && t.edgeBps >= 1 ? last / t.edgeBps : null,
           netKept:
-            priced && last !== null && last !== undefined && t.edgeBps >= 1 && t.feeBps !== null && t.feeBps !== undefined
+            priced && !vsAsk && last !== null && last !== undefined && t.edgeBps >= 1 && t.feeBps !== null && t.feeBps !== undefined
               ? (last - t.feeBps) / t.edgeBps
               : null,
         };
@@ -2835,9 +3241,21 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         header: "Fair",
         size: 96,
         sortingFn: nullsLast("fair"),
-        meta: { label: "Fair", align: "right", title: "The reference mid at the fill", filter: { kind: "range" } } satisfies ColMeta,
+        meta: {
+          label: "Fair",
+          align: "right",
+          title: "The reference mid at the fill; for a DeFi top-up, the CeFi best ask it was bought under",
+          filter: { kind: "range" },
+        } satisfies ColMeta,
         cell: (c) => {
           const v = c.getValue();
+          if (v !== null && c.row.original.benchmark)
+            return (
+              <span className="text-faint" title="The CeFi best ask this DeFi top-up was bought under: its edge is what it saved over buying there">
+                <span className="mr-1 text-[10px] tracking-wider uppercase">ask</span>
+                {fmtPrice(v)}
+              </span>
+            );
           return <span className="text-faint">{v === null ? "—" : fmtPrice(v)}</span>;
         },
       }),
@@ -2849,10 +3267,17 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         meta: {
           label: "Edge",
           align: "right",
-          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages`,
+          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages. A DeFi top-up's is under the CeFi ask instead, and it's left out too`,
           filter: { kind: "range", unit: usd ? "$" : undefined },
         } satisfies ColMeta,
-        cell: (c) => money(c.getValue(), units),
+        cell: (c) =>
+          c.row.original.benchmark ? (
+            <span title="Under the CeFi best ask, before the DeFi fee: what this top-up saved over buying on the CeFi book. Left out of the edge averages">
+              {money(c.getValue(), units)}
+            </span>
+          ) : (
+            money(c.getValue(), units)
+          ),
       }),
       tradeHelper.accessor((t) => feeAsPnl(t.fee), {
         id: "fee",
@@ -2879,6 +3304,31 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           return <span title={t.liquidity?.toLowerCase()}>{money(-t.fee, units)}</span>;
         },
       }),
+      // What the fee came to in dollars, whichever unit the switch shows the rest in.
+      tradeHelper.accessor((t) => feeAsPnl(t.feeUsd), {
+        id: "feeUsd",
+        header: "Fee paid",
+        size: 84,
+        sortingFn: nullsLast("feeUsd"),
+        meta: {
+          label: "Fee paid",
+          align: "right",
+          title: "The fee in dollars: what this fill actually cost (or a rebate paid you)",
+          filter: { kind: "range", unit: "$" },
+        } satisfies ColMeta,
+        cell: (c) => {
+          const t = c.row.original;
+          if (t.feeUsd === null)
+            return t.feePending ? (
+              <span className="text-faint" title="Read from the account's fills a few seconds after the fill">
+                …
+              </span>
+            ) : (
+              <span className="text-faint">—</span>
+            );
+          return feeUsd(t.feeUsd);
+        },
+      }),
       tradeHelper.accessor("net", {
         id: "net",
         header: `Net ${usd ? "$" : "bps"}`,
@@ -2901,6 +3351,12 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           } satisfies ColMeta,
           cell: (c) => {
             const v = c.getValue();
+            if (c.row.original.benchmark)
+              return (
+                <span className="text-faint" title="A DeFi top-up refills inventory rather than taking a view, so it isn't marked out">
+                  —
+                </span>
+              );
             return v === null ? (
               <span className="text-faint" title={`due ${h}s after the fill`}>
                 …

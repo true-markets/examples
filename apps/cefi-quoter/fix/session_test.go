@@ -84,6 +84,8 @@ func TestSessionLogonOrdersAndResend(t *testing.T) {
 		Addr: ln.Addr().String(), SenderCompID: "ME", TargetCompID: "TRUEX", KeyID: "kid",
 		Signer: signer, ClientID: "42", HeartBtInt: 30, CancelOnDisconnect: true,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	gapFilled := make(chan [2]int, 1)
+	s.OnGapFill = func(begin, next int) { gapFilled <- [2]int{begin, next} }
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.Run(ctx)
@@ -121,6 +123,9 @@ func TestSessionLogonOrdersAndResend(t *testing.T) {
 	gf := <-got
 	if gf.Type != "4" || gf.Get(123) != "Y" || gf.Get(36) != "4" || gf.Get(34) != "1" || gf.Get(43) != "Y" {
 		t.Fatalf("gap fill: %s", gf)
+	}
+	if r := <-gapFilled; r != [2]int{1, 4} {
+		t.Fatalf("gap-fill callback got %v", r)
 	}
 
 	// TestRequest gets a Heartbeat carrying its id.

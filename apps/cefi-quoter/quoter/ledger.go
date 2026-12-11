@@ -38,13 +38,27 @@ type Ledger struct {
 	feeAsset string // the asset fee holds are charged in (USDC), if any book quotes in it
 	readAt   time.Time
 	dirty    bool
+	// set aside: funds kept from every book that no exchange order holds. A DeFi top-up sets its
+	// USDC aside while it's in flight, since the gateway may take it from CeFi to pay.
+	aside map[string]decimal.Decimal
 }
 
 type ledgerAsset struct {
 	spendable decimal.Decimal
 	foreign   decimal.Decimal
 	fetched   bool
+	// settled is what the last read showed the account owning, order holds aside: balance, less
+	// transfer holds and anything leaving at settlement. A read that changes it is news.
+	settled decimal.Decimal
+	// heldBack is free balance the exchange just refused, kept out of reach until a read shows
+	// settled has moved, or heldBackFor passes. See HoldBack.
+	heldBack      decimal.Decimal
+	heldBackBasis decimal.Decimal
+	heldBackUntil time.Time
 }
+
+// heldBackFor is the longest HoldBack keeps funds out of reach without a read that's moved.
+const heldBackFor = time.Minute
 
 type ledgerBook struct {
 	book        *Book
@@ -58,14 +72,42 @@ type AssetBalance struct {
 	Spendable   decimal.Decimal `json:"spendable"`
 	ForeignHold decimal.Decimal `json:"foreignHold"`
 	OurHold     decimal.Decimal `json:"ourHold"`
-	Free        decimal.Decimal `json:"free"`
+	// Aside is kept from every book without an exchange order holding it: a DeFi top-up's USDC.
+	Aside decimal.Decimal `json:"aside"`
+	// HeldBack is free balance kept out of reach after the exchange refused an order for it.
+	HeldBack decimal.Decimal `json:"heldBack"`
+	Free     decimal.Decimal `json:"free"`
 	// Price is one unit in the quote currency (USDC): 1 for the quote itself, a book's reference
 	// mid for a base asset, nil when no book prices it yet.
 	Price *decimal.Decimal `json:"price"`
 }
 
 func NewLedger() *Ledger {
-	return &Ledger{assets: map[string]*ledgerAsset{}}
+	return &Ledger{assets: map[string]*ledgerAsset{}, aside: map[string]decimal.Decimal{}}
+}
+
+// SetAside keeps up to want of the asset from every book, out of what's free now, and returns how
+// much it kept. Give it back with Release.
+func (l *Ledger) SetAside(assetID string, want decimal.Decimal) decimal.Decimal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	got := decimal.Min(want, decimal.Max(l.freeLocked(assetID), decimal.Zero))
+	if got.IsPositive() {
+		l.aside[assetID] = l.aside[assetID].Add(got)
+	}
+	return got
+}
+
+// Release gives back what SetAside kept.
+func (l *Ledger) Release(assetID string, amount decimal.Decimal) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	left := decimal.Max(l.aside[assetID].Sub(amount), decimal.Zero)
+	if left.IsZero() {
+		delete(l.aside, assetID)
+	} else {
+		l.aside[assetID] = left
+	}
 }
 
 // SetFeeAsset names the asset the exchange holds fees in (USDC).
@@ -116,6 +158,10 @@ func (l *Ledger) OnBalances(b *tm.Balances) {
 		la.spendable = spendable
 		la.foreign = decimal.Max(dec(a.OrderHold).Sub(l.oursLocked(id)), decimal.Zero)
 		la.fetched = true
+		la.settled = dec(a.Balance).Sub(dec(a.TransferHold)).Add(decimal.Min(dec(a.Unsettled), decimal.Zero))
+		if la.heldBack.IsPositive() && !la.settled.Equal(la.heldBackBasis) {
+			la.heldBack = decimal.Zero // the exchange's figures moved: trust them again
+		}
 	}
 	l.readAt = time.Now()
 	l.dirty = false
@@ -143,6 +189,45 @@ func (l *Ledger) Atomically(fn func(debit func(assetID string, amount decimal.De
 			la.spendable = decimal.Max(la.spendable.Sub(amount), decimal.Zero)
 		}
 	})
+}
+
+// HoldBack follows a rejection for insufficient balance on the asset. The exchange's order check
+// knew something its last balance read didn't: a fill not yet in the read is the usual cause. The
+// read is unchanged, so the next read would hand out the same funds and the same order would be
+// refused again, every couple of seconds until the read caught up. Instead, whatever the ledger
+// counts as free right now (after the refused order's hold is let go) is held back, until a read
+// shows the account's settled balance has moved, or for heldBackFor. Funds that orders release
+// after this are free as usual, and Trust lifts it at once.
+func (l *Ledger) HoldBack(assetID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	la := l.assets[assetID]
+	if la == nil || !la.fetched {
+		return
+	}
+	free := l.freeLocked(assetID).Add(l.heldBackLocked(la))
+	la.heldBack = decimal.Max(free, decimal.Zero)
+	la.heldBackBasis = la.settled
+	la.heldBackUntil = time.Now().Add(heldBackFor)
+	l.dirty = true
+}
+
+// Trust lifts a HoldBack on the asset: something we know was added to it, like an allocation from
+// the wallet that's completed, so its funds are real however the last read looked.
+func (l *Ledger) Trust(assetID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if la := l.assets[assetID]; la != nil {
+		la.heldBack = decimal.Zero
+	}
+	l.dirty = true
+}
+
+func (l *Ledger) heldBackLocked(la *ledgerAsset) decimal.Decimal {
+	if la.heldBack.IsPositive() && time.Now().After(la.heldBackUntil) {
+		la.heldBack = decimal.Zero
+	}
+	return la.heldBack
 }
 
 // MarkDirty asks for a balance read as soon as possible (after a balance rejection).
@@ -246,8 +331,8 @@ func (l *Ledger) Snapshot(names map[string]string) []AssetBalance {
 			continue // an asset no book trades
 		}
 		out = append(out, AssetBalance{
-			AssetID: id, Symbol: names[id], Spendable: la.spendable, ForeignHold: la.foreign, OurHold: ours,
-			Free: decimal.Max(la.spendable.Sub(la.foreign).Sub(ours), decimal.Zero),
+			AssetID: id, Symbol: names[id], Spendable: la.spendable, ForeignHold: la.foreign, OurHold: ours, Aside: l.aside[id], HeldBack: l.heldBackLocked(la),
+			Free: decimal.Max(l.freeLocked(id), decimal.Zero),
 		})
 	}
 	return out
@@ -258,7 +343,7 @@ func (l *Ledger) freeLocked(assetID string) decimal.Decimal {
 	if la == nil {
 		return decimal.Zero
 	}
-	return la.spendable.Sub(la.foreign).Sub(l.oursLocked(assetID))
+	return la.spendable.Sub(la.foreign).Sub(l.oursLocked(assetID)).Sub(l.aside[assetID]).Sub(l.heldBackLocked(la))
 }
 
 func (l *Ledger) oursLocked(assetID string) decimal.Decimal {

@@ -20,6 +20,24 @@ type Step struct {
 	outward bool
 }
 
+// resizeTolerance is how far an order's size may drift from its target before a modify goes out
+// for the size alone: 10% of what rests. Sizes move all the time without anything worth sending.
+// A size set in the quote currency is a different base size at every tick of the reference, and
+// the deepest level of a ladder that uses its whole budget is sized by whatever budget is left,
+// which moves with every fill, fee hold and other book's order on the same asset. Resizing on
+// each of those sent a modify per tick per order, one size increment at a time. A price move past
+// the threshold still takes the new size with it, and an order over the position limit still
+// shrinks at once.
+var resizeTolerance = decimal.NewFromFloat(0.1)
+
+// sizeDrifted reports whether resting is far enough from want to resize for that alone.
+func sizeDrifted(want, resting decimal.Decimal) bool {
+	if !resting.IsPositive() {
+		return want.IsPositive()
+	}
+	return want.Sub(resting).Abs().GreaterThan(resting.Mul(resizeTolerance))
+}
+
 // PlanInput is what reconciling needs: the targets, our orders, and the exchange's best bid and
 // ask (nil when that side of the book is empty).
 type PlanInput struct {
@@ -117,7 +135,8 @@ func Plan(in PlanInput) []Step {
 			// The exchange takes a modify's quantity as the order's new total, filled part
 			// included, so to rest `qty` we ask for qty + executed.
 			newTotal := qty.Add(o.Executed)
-			resize := !newTotal.Equal(o.Qty)
+			leaves := o.Qty.Sub(o.Executed)
+			resize := !newTotal.Equal(o.Qty) && (sizeDrifted(qty, leaves) || (t.Capped && qty.LessThan(leaves)))
 			if !move && !resize {
 				continue
 			}

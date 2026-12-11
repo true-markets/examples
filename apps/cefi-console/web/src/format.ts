@@ -59,6 +59,13 @@ export function usd(v: number): string {
   return fmt(v, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
 }
 
+// Dollars, unsigned, with enough decimals for a few bps of a small order: $0.0032, $0.512, $12.40.
+export function smallUsd(v: number): string {
+  const a = Math.abs(v);
+  if (a === 0 || a >= 1) return usd(a);
+  return "$" + a.toFixed(a >= 0.01 ? 3 : 4);
+}
+
 export function compact(v: string | number | undefined): string {
   const n = Number(v ?? 0);
   return fmt(n, { notation: "compact", maximumFractionDigits: 2 });

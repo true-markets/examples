@@ -3,13 +3,14 @@
 // redraw at most once per animation frame however fast messages arrive.
 
 import { useMemo, useSyncExternalStore } from "react";
-import type { FillRow, OrderRow } from "../../shared/api.ts";
+import type { DefiHistory, FillRow, OrderRow } from "../../shared/api.ts";
 import { OrderBook } from "../../shared/book.ts";
 import { fromDropcopy, isOpen, mergeOrder } from "../../shared/orders.ts";
 import { fills, orders, toFillRecord, toOrderRecord } from "./db.ts";
+import type { QuoterPending } from "./quoter-pending.ts";
 import type { DropcopyOrder, EbboData, InstrumentData, ServerMessage, TradeData } from "../../shared/wire.ts";
 
-export type Slice = "orders" | "fills" | "market" | "conn";
+export type Slice = "orders" | "fills" | "defi" | "market" | "conn";
 
 export interface ConnState {
   socket: "connecting" | "open" | "closed";
@@ -39,13 +40,19 @@ class Store {
   // When this browser last saw each order change, to flash rows that just moved.
   readonly touchedAt = new Map<string, number>();
   fills: FillRow[] = [];
+  // DeFi orders and their fills, read from the gateway every so often (see useDefiHistory). They go
+  // into the tables' collections alongside the CeFi rows, but stay out of orders and fills above,
+  // which the books, open-order counts and cancels work from.
+  defi: DefiHistory = { orders: [], fills: [] };
+  // The quoter's in-flight modifies and cancels, by exchange order id (see setQuoterPending).
+  quoterPending = new Map<string, QuoterPending>();
   readonly books = new Map<string, OrderBook>();
   readonly ebbo = new Map<string, EbboData>();
   readonly instruments = new Map<string, InstrumentData>();
   readonly tape = new Map<string, TapeTrade[]>();
   conn: ConnState = { socket: "connecting", lastMessageAt: 0, reconnects: 0 };
 
-  private versions: Record<Slice, number> = { orders: 0, fills: 0, market: 0, conn: 0 };
+  private versions: Record<Slice, number> = { orders: 0, fills: 0, defi: 0, market: 0, conn: 0 };
   private dirty = new Set<Slice>();
   private dirtyOrders = new Set<string>();
   // Orders the drop copy has mentioned since it (re)subscribed, until its snapshot completes.
@@ -57,6 +64,10 @@ class Store {
   depthWanted = new Set<string>();
   // Called when a fill streams in, so its liquidity and fee can be fetched from REST.
   onLiveFill: () => void = () => {};
+  // An open order came in on the stream with its exec inst flags unknown (DROPCOPY doesn't carry them).
+  onUnknownExecInst: () => void = () => {};
+  // Flags for orders this console placed, kept until the order shows up.
+  private placedExecInst = new Map<string, string[]>();
   // Set by the feed client: asks for a fresh DEPTH snapshot after a skipped sequence number.
   onBookGap: (symbol: string) => void = () => {};
 
@@ -79,11 +90,12 @@ class Store {
       if (this.dirtyOrders.size) {
         orders.mirror.upsert([...this.dirtyOrders].flatMap((id) => {
           const o = this.orders.get(id);
-          return o ? [toOrderRecord(o)] : [];
+          return o ? [toOrderRecord(o, this.quoterPending.get(id)?.status)] : [];
         }));
         this.dirtyOrders.clear();
       }
-      if (this.dirty.has("fills")) fills.mirror.replaceAll(this.fills.map(toFillRecord));
+      if (this.dirty.has("defi")) orders.mirror.upsert(this.defi.orders.map((o) => toOrderRecord(o)));
+      if (this.dirty.has("fills") || this.dirty.has("defi")) fills.mirror.replaceAll([...this.fills, ...this.defi.fills].map(toFillRecord));
       for (const s of this.dirty) this.versions[s]++;
       this.dirty.clear();
       for (const l of this.listeners) l();
@@ -100,6 +112,25 @@ class Store {
       this.dirtyOrders.add(row.orderId);
     }
     this.changed("orders");
+  }
+
+  // Re-mirrors only the orders whose quoter status changed, so the Status column's filter and
+  // choices follow it; the wait itself ticks every second and is read live by the cell.
+  setQuoterPending(next: Map<string, QuoterPending>): void {
+    const prev = this.quoterPending;
+    this.quoterPending = next;
+    let any = false;
+    for (const id of new Set([...prev.keys(), ...next.keys()])) {
+      if (prev.get(id)?.status === next.get(id)?.status || !this.orders.has(id)) continue;
+      this.dirtyOrders.add(id);
+      any = true;
+    }
+    if (any) this.changed("orders");
+  }
+
+  setDefi(h: DefiHistory): void {
+    this.defi = h;
+    this.changed("defi");
   }
 
   // The full REST history: it replaces what REST said before. Streamed fills it already has are
@@ -213,9 +244,29 @@ class Store {
     if (closed) this.changed("orders");
   }
 
+  // The flags this console sent with an order, so it shows them before REST is read again.
+  noteExecInst(orderId: string, flags: string[]): void {
+    const o = this.orders.get(orderId);
+    if (!o) {
+      this.placedExecInst.set(orderId, flags);
+      return;
+    }
+    if (o.execInst) return;
+    this.orders.set(orderId, { ...o, execInst: flags });
+    this.dirtyOrders.add(orderId);
+    this.changed("orders");
+  }
+
   private applyOrder(o: DropcopyOrder): void {
-    const row = fromDropcopy(o);
-    this.orders.set(row.orderId, mergeOrder(this.orders.get(row.orderId), row));
+    let row = mergeOrder(this.orders.get(o.order_id), fromDropcopy(o));
+    if (!row.execInst) {
+      const placed = this.placedExecInst.get(row.orderId);
+      if (placed) {
+        row = { ...row, execInst: placed };
+        this.placedExecInst.delete(row.orderId);
+      } else if (isOpen(row.status)) this.onUnknownExecInst();
+    }
+    this.orders.set(row.orderId, row);
     this.dirtyOrders.add(row.orderId);
     this.touchedAt.set(row.orderId, Date.now());
     this.changed("orders");
@@ -305,6 +356,12 @@ export function useOrders(): OrderRow[] {
 export function useFills(): FillRow[] {
   const v = useVersion("fills");
   return useMemo(() => [...store.fills], [v]);
+}
+
+// DeFi orders and fills, as the gateway last listed them.
+export function useDefi(): DefiHistory {
+  useVersion("defi");
+  return store.defi;
 }
 
 export function useConn(): ConnState {

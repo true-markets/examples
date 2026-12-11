@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterParamSpec } from "../../shared/api.ts";
-import { applyOp, opAllowed } from "./bulk-params.ts";
+import { applyOp, opAllowed, paramSections } from "./bulk-params.ts";
 
 const spread: QuoterParamSpec = { key: "spreadBps", label: "Spread", type: "number", unit: "bps", help: "" };
 const levels: QuoterParamSpec = { key: "levels", label: "Levels", type: "integer", help: "", min: 1, max: 10 };
@@ -27,5 +27,19 @@ describe("all-books parameter arithmetic", () => {
     expect(opAllowed("set", ["USD", "USD"])).toBe(true);
     expect(opAllowed("add", ["BTC", "USD"])).toBe(false);
     expect(opAllowed("scale", ["BTC", "USD"])).toBe(true);
+  });
+});
+
+describe("paramSections", () => {
+  const p = (key: string, group?: string): QuoterParamSpec => ({ key, label: key, type: "number", help: "", group });
+  it("keeps schema order within and across sections", () => {
+    const out = paramSections([p("spreadBps", "Ladder"), p("levels", "Ladder"), p("makerFeeBps", "Fees"), p("modifyThresholdBps", "Ladder")]);
+    expect(out.map((s) => [s.group, s.specs.map((x) => x.key)])).toEqual([
+      ["Ladder", ["spreadBps", "levels", "modifyThresholdBps"]],
+      ["Fees", ["makerFeeBps"]],
+    ]);
+  });
+  it("puts an older quoter's ungrouped schema in one section", () => {
+    expect(paramSections([p("a"), p("b")]).map((s) => s.group)).toEqual(["Parameters"]);
   });
 });

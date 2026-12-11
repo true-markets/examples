@@ -4,6 +4,7 @@ import type {
   CancelResult,
   CefiBalance,
   CustodyMove,
+  DefiHistory,
   DefiOrderInput,
   DefiOrderState,
   DefiQuote,
@@ -16,7 +17,7 @@ import type {
   WalletBalance,
 } from "../shared/api.ts";
 import { isCustodyPending } from "../shared/api.ts";
-import { fromRest, mergeOrder, type RestOrder } from "../shared/orders.ts";
+import { fromGateway, fromRest, mergeOrder, type GatewayOrder, type RestOrder } from "../shared/orders.ts";
 import type { SignedSubscription, SubscribeRequest } from "../shared/wire.ts";
 import type { Backend, Feed, FeedHandlers } from "./backend.ts";
 import { HOSTS, type Config } from "./env.ts";
@@ -30,6 +31,8 @@ const PAGE = 100;
 const DEFI_QUOTE_TTL_MS = 60_000;
 // GET /orders and /orders/trade page with skip; stop after this many pages so one load stays bounded.
 const MAX_PAGES = 10;
+// How far back the first read of DeFi orders goes, in pages of PAGE.
+const DEFI_PAGES = 3;
 
 export class LiveBackend implements Backend {
   private readonly key: ApiKey;
@@ -43,6 +46,9 @@ export class LiveBackend implements Backend {
   private moves: { at: number; list: CustodyMove[] } | undefined;
   private moveCheckedAt = new Map<string, number>();
   private transfersCheckedAt = 0;
+  // DeFi orders read from the gateway so far, by id (see defiHistory).
+  private defiSeen = new Map<string, GatewayOrder>();
+  private defiLoaded = false;
   // Payloads of DeFi quotes waiting to be executed. They never leave the server.
   private pendingDefi = new Map<string, { payloads: { payload: string }[]; quote: DefiQuote }>();
 
@@ -617,7 +623,10 @@ export class LiveBackend implements Backend {
       explorer_url?: string;
       failure_reason?: string;
     }>("gateway", "GET", `/orders/${encodeURIComponent(orderId)}`);
-    if (o.status === "complete" || o.status === "failed") this.cache.delete("balances");
+    if (o.status === "complete" || o.status === "failed") {
+      this.cache.delete("balances");
+      this.cache.delete("defi-history");
+    }
     return {
       orderId: o.order_id ?? orderId,
       status: o.status,
@@ -631,6 +640,39 @@ export class LiveBackend implements Backend {
       explorerUrl: o.explorer_url,
       failureReason: o.failure_reason,
     };
+  }
+
+  // Every DeFi order on the account, from the gateway's order list (newest first), wherever it was
+  // placed: this console, the trading UI or the quoter's top-ups. The first read goes back up to
+  // DEFI_PAGES pages; after that only the newest page is read, and orders already seen are updated
+  // in place. Shared by every tab for 20 s, since gateway calls count against its 100-a-minute limit.
+  async defiHistory(): Promise<DefiHistory> {
+    return this.cached("defi-history", 20_000, async () => {
+      let cursor: string | undefined;
+      const pages = this.defiLoaded ? 1 : DEFI_PAGES;
+      for (let page = 0; page < pages; page++) {
+        const body = await this.request<{ data?: GatewayOrder[]; pagination?: { next_cursor?: string | null } }>("gateway", "GET", "/orders", {
+          query: { venue: "defi", limit: PAGE, cursor },
+        });
+        for (const o of body?.data ?? []) if (o.order_id) this.defiSeen.set(o.order_id, o);
+        const next = body?.pagination?.next_cursor ?? undefined;
+        if (!next || next === cursor) break;
+        cursor = next;
+      }
+      this.defiLoaded = true;
+      const listings = await this.defiListings().catch(() => new Map<string, NonNullable<Instrument["defi"]>>());
+      // A DeFi asset → the CeFi book of the same asset, so its rows sit with that book's.
+      const bookOf = new Map<string, string>();
+      for (const [key, d] of listings) bookOf.set(d.assetId, key.startsWith("base:") ? `${key.slice(5)}-USDC` : key);
+      const out: DefiHistory = { orders: [], fills: [] };
+      for (const raw of this.defiSeen.values()) {
+        const rows = fromGateway(raw, (id) => bookOf.get(id));
+        if (!rows) continue;
+        out.orders.push(rows.order);
+        if (rows.fill) out.fills.push(rows.fill);
+      }
+      return out;
+    });
   }
 
   openFeed(handlers: FeedHandlers): Feed {

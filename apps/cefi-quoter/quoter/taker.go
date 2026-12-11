@@ -225,13 +225,16 @@ func sizeTake(p Params, side Side, price, extQty decimal.Decimal, in takeInput) 
 	if side == Buy {
 		funds = in.FreeQuote.Mul(feeHeadroom).Div(price)
 	}
-	inc := IncrementsFor(price)
-	want := formatSize(price, decimal.Min(extQty, limit, room), inc)
+	// Under the exchange's $1 minimum it goes out at $1 all the same: an IOC fills only what's
+	// there, so a sub-$1 order at a price worth taking doesn't sit in the way for good.
+	want := SizeUpToMin(price, decimal.Min(extQty, limit, room))
 	if !want.IsPositive() {
 		return decimal.Zero, "too small"
 	}
-	qty = formatSize(price, decimal.Min(want, funds), inc)
-	if qty.IsPositive() {
+	if funds.GreaterThanOrEqual(want) {
+		return want, ""
+	}
+	if qty = formatSize(price, funds, IncrementsFor(price)); qty.IsPositive() {
 		return qty, ""
 	}
 	if flatten {

@@ -117,6 +117,9 @@ type Fill struct {
 	Price      decimal.Decimal
 	Qty        decimal.Decimal
 	Time       time.Time
+	// Fee is set for a fill whose fee is known when it's counted (a DeFi top-up's), in the quote
+	// currency. An exchange fill's fee comes later, from the account's fills.
+	Fee *decimal.Decimal
 }
 
 // DropCopyResult is what one drop copy changed, for the engine to act on.
@@ -143,6 +146,15 @@ type Book struct {
 	chain        map[string]string // FIX: any ClOrdID in a replace chain -> ExternalID
 	chainPrev    map[string]string // FIX: replace ClOrdID -> the ClOrdID it replaced
 	deadLinks    map[string]bool   // FIX: replace ClOrdIDs the exchange rejected
+	// lost are orders we gave up on (see Abandon): out of the ladder, waiting for a cancel by
+	// exchange order id. Their fills still count until the exchange says they're gone.
+	lost map[string]*Order // by ExternalID
+}
+
+// LostOrder is an order the book gave up on, to be canceled by its exchange order id.
+type LostOrder struct {
+	ExternalID string
+	OrderID    string // empty if the exchange never told us it
 }
 
 func NewBook(prefix, instrumentID string) *Book {
@@ -153,6 +165,7 @@ func NewBook(prefix, instrumentID string) *Book {
 		chain:        map[string]string{},
 		chainPrev:    map[string]string{},
 		deadLinks:    map[string]bool{},
+		lost:         map[string]*Order{},
 	}
 }
 
@@ -376,6 +389,9 @@ func (b *Book) ApplyDropCopy(d tm.DropCopy) DropCopyResult {
 	}
 	o := b.findLocked(d.ExternalID, string(d.OrderID))
 	if o == nil {
+		if l := b.findLostLocked(d.ExternalID, string(d.OrderID)); l != nil {
+			return b.applyLostLocked(l, d)
+		}
 		if b.IsOurs(d.ExternalID) && d.Status != "CANCELED" && d.Status != "FILLED" && d.Status != "REJECTED" {
 			return DropCopyResult{Orphan: d.ExternalID}
 		}
@@ -524,6 +540,94 @@ func (b *Book) removeLocked(o *Order) {
 	}
 }
 
+// --- giving up on an order ------------------------------------------------------------------
+//
+// Over FIX an order is named by the head of its ClOrdID chain. If the exchange never applied a
+// replace we sent (it asked for a resend and we gap-filled, say), our head names a ClOrdID it has
+// never seen, and every replace or cancel after that is refused as "Unknown order". Such an
+// order can't be steered any more. It leaves the ladder (so the level is quoted afresh) and is
+// canceled by its exchange order id over REST, which doesn't depend on the chain.
+
+// Abandon gives up on the order a FIX ClOrdID belongs to (any link of its chain).
+func (b *Book) Abandon(clOrdID string) (LostOrder, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	o := b.orders[b.chain[clOrdID]]
+	if o == nil {
+		return LostOrder{}, false
+	}
+	return b.abandonLocked(o), true
+}
+
+// AbandonAll gives up on every order: after a gap-fill we can't tell which replaces the exchange
+// skipped. Takes are left alone; an IOC is over by the time anyone could cancel it.
+func (b *Book) AbandonAll() []LostOrder {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []LostOrder
+	for _, o := range b.orders {
+		if o.Take {
+			continue
+		}
+		out = append(out, b.abandonLocked(o))
+	}
+	return out
+}
+
+func (b *Book) abandonLocked(o *Order) LostOrder {
+	delete(b.orders, o.ExternalID)
+	b.lost[o.ExternalID] = o
+	return LostOrder{ExternalID: o.ExternalID, OrderID: o.OrderID}
+}
+
+// LostCount is how many abandoned orders are still waiting to be confirmed gone.
+func (b *Book) LostCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.lost)
+}
+
+func (b *Book) findLostLocked(externalID, orderID string) *Order {
+	if externalID != "" {
+		if o := b.lost[b.chain[externalID]]; o != nil {
+			return o
+		}
+	}
+	if orderID != "" {
+		for _, o := range b.lost {
+			if o.OrderID == orderID {
+				return o
+			}
+		}
+	}
+	return nil
+}
+
+// applyLostLocked counts a fill on an abandoned order and forgets it once it's done.
+func (b *Book) applyLostLocked(o *Order, d tm.DropCopy) DropCopyResult {
+	res := DropCopyResult{Side: o.Side, Level: o.Level}
+	if exec, err := decimal.NewFromString(d.ExecutedQty); err == nil && exec.GreaterThan(o.Executed) {
+		price := firstDecimal(d.TradePrice, d.ExecutedVwap, d.Price)
+		res.Fill = &Fill{ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Level: o.Level, TakeKind: o.TakeKind, Price: price, Qty: exec.Sub(o.Executed), Time: time.Now()}
+		o.Executed = exec
+	}
+	if d.Status == "CANCELED" || d.Status == "FILLED" || d.Status == "REJECTED" || d.EventType == "CANCELED" {
+		b.forgetLostLocked(o)
+	}
+	return res
+}
+
+func (b *Book) forgetLostLocked(o *Order) {
+	delete(b.lost, o.ExternalID)
+	for id, root := range b.chain {
+		if root == o.ExternalID {
+			delete(b.chain, id)
+			delete(b.chainPrev, id)
+			delete(b.deadLinks, id)
+		}
+	}
+}
+
 // --- resync -------------------------------------------------------------------------------
 
 // Stuck lists orders whose request has gone unanswered for longer than d.
@@ -546,9 +650,18 @@ func (b *Book) Stuck(d time.Duration) []string {
 func (b *Book) Resync(active []tm.RestOrder, graceFor time.Duration) (fills []Fill, orphans []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	seen := map[string]bool{}
+	seen, seenLost := map[string]bool{}, map[string]bool{}
 	for _, r := range active {
 		if string(r.OrderInfo.InstrumentID) != b.instrumentID || !b.IsOurs(r.ExternalID) {
+			continue
+		}
+		if l := b.findLostLocked(r.ExternalID, string(r.ID)); l != nil {
+			// Still resting: its cancel is on the way. Count what filled meanwhile.
+			seenLost[l.ExternalID] = true
+			if exec, err := decimal.NewFromString(r.ExecutedQty); err == nil && exec.GreaterThan(l.Executed) {
+				fills = append(fills, Fill{ExternalID: l.ExternalID, Side: l.Side, Level: l.Level, TakeKind: l.TakeKind, Price: l.Price, Qty: exec.Sub(l.Executed), Time: time.Now()})
+				l.Executed = exec
+			}
 			continue
 		}
 		o := b.findLocked(r.ExternalID, string(r.ID))
@@ -590,6 +703,11 @@ func (b *Book) Resync(active []tm.RestOrder, graceFor time.Duration) (fills []Fi
 			continue
 		}
 		b.removeLocked(o)
+	}
+	for _, l := range b.lost {
+		if !seenLost[l.ExternalID] {
+			b.forgetLostLocked(l)
+		}
 	}
 	return fills, orphans
 }

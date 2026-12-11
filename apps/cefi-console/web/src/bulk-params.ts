@@ -29,3 +29,16 @@ export function formatParam(spec: QuoterParamSpec, n: number): string {
 export function opAllowed(op: BulkOp, units: string[]): boolean {
   return op === "scale" || new Set(units).size <= 1;
 }
+
+// The schema's parameters in their sections, in schema order. A quoter that predates sections
+// puts everything in one.
+export function paramSections(specs: QuoterParamSpec[]): { group: string; specs: QuoterParamSpec[] }[] {
+  const out: { group: string; specs: QuoterParamSpec[] }[] = [];
+  for (const spec of specs) {
+    const group = spec.group || "Parameters";
+    const last = out.find((s) => s.group === group);
+    if (last) last.specs.push(spec);
+    else out.push({ group, specs: [spec] });
+  }
+  return out;
+}

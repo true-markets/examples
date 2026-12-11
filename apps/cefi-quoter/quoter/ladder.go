@@ -16,6 +16,9 @@ type Target struct {
 	// Setter: at this price the order would set the best bid or ask (strictly better than every
 	// other order on its side), so a fill is charged the setter fee. Only the first level is checked.
 	Setter bool `json:"setter,omitempty"`
+	// Capped: the position limit cut this level's size. An order over it shrinks at once, however
+	// little; other size changes wait until they're worth a request (see resizeTolerance).
+	Capped bool `json:"capped,omitempty"`
 }
 
 // OtherBest is the best price other people show on one side of the exchange's book, our own
@@ -103,10 +106,12 @@ func buildSide(side Side, mid decimal.Decimal, p Params, fees FeeRates, other Ot
 		}
 		price, qty := format(raw, size)
 
+		capped := false
 		if room != nil {
 			left := room.Sub(usedSize)
 			if qty.GreaterThan(left) {
 				_, qty = format(raw, left)
+				capped = true
 			}
 		}
 		// A bid ties up quote (price × qty); an ask ties up base (qty).
@@ -128,7 +133,7 @@ func buildSide(side Side, mid decimal.Decimal, p Params, fees FeeRates, other Ot
 		if !qty.IsPositive() {
 			break
 		}
-		out = append(out, Target{Side: side, Level: level, Price: price, Qty: qty, Setter: setter})
+		out = append(out, Target{Side: side, Level: level, Price: price, Qty: qty, Setter: setter, Capped: capped})
 		usedSize = usedSize.Add(qty)
 		usedFunds = usedFunds.Add(cost)
 		spread *= p.LevelSpreadMult

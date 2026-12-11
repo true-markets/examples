@@ -42,7 +42,10 @@ type Session struct {
 	OnCancelReject func(clOrdID, origClOrdID, responseTo, text string)
 	// OnExecutionReport is called for each ExecutionReport (35=8).
 	OnExecutionReport func(Message)
-	OnState           func(up bool, reason string)
+	// OnGapFill is called after a ResendRequest was answered with a gap-fill from begin up to
+	// (not including) next: the exchange will never act on what we sent in that range.
+	OnGapFill func(begin, next int)
+	OnState   func(up bool, reason string)
 
 	mu       sync.Mutex
 	conn     net.Conn
@@ -382,5 +385,12 @@ func (s *Session) gapFill(begin int) error {
 	if begin <= 0 || begin >= next {
 		return nil
 	}
-	return s.sendAt("4", begin, SendingTime(time.Now()), []Field{{123, "Y"}, {36, strconv.Itoa(next)}})
+	if err := s.sendAt("4", begin, SendingTime(time.Now()), []Field{{123, "Y"}, {36, strconv.Itoa(next)}}); err != nil {
+		return err
+	}
+	s.log.Warn("FIX: gap-filled a resend request; the exchange skips what we sent in that range", "from", begin, "to", next-1)
+	if s.OnGapFill != nil {
+		s.OnGapFill(begin, next)
+	}
+	return nil
 }

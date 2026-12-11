@@ -21,6 +21,7 @@ type Hosts struct {
 	CeFi    string // CeFi REST
 	WS      string // CeFi WebSocket
 	Catalog string // the public asset catalog: which listings are tokenized stocks
+	Gateway string // the gateway: DeFi orders and moving funds between the wallet and CeFi
 }
 
 var Environments = map[string]Hosts{
@@ -29,12 +30,14 @@ var Environments = map[string]Hosts{
 		CeFi:    "https://api.truex.co/v1/cefi",
 		WS:      "wss://api.truemarkets.co/v1/cefi/market",
 		Catalog: "https://api.truemarkets.co",
+		Gateway: "https://api.truemarkets.co/v1/gateway",
 	},
 	"uat": {
 		Auth:    "https://api.uat.truemarkets.co/v1/auth",
 		CeFi:    "https://api.uat.truex.co/v1/cefi",
 		WS:      "wss://api.uat.truemarkets.co/v1/cefi/market",
 		Catalog: "https://api.uat.truemarkets.co",
+		Gateway: "https://api.uat.truemarkets.co/v1/gateway",
 	},
 }
 
@@ -135,6 +138,8 @@ type REST struct {
 	base   string
 	tokens *TokenSource
 	http   *http.Client
+	// gateway: the gateway API, which doesn't take CeFi's timestamp header.
+	gateway bool
 
 	mu          sync.Mutex
 	pausedUntil time.Time
@@ -174,7 +179,9 @@ func (c *REST) do(ctx context.Context, method, path string, query url.Values, bo
 	}
 	req.Header.Set("authorization", "Bearer "+token)
 	// CeFi REST rejects a request without a fresh timestamp, as a replay guard.
-	req.Header.Set("x-truex-auth-timestamp", UnixSeconds())
+	if !c.gateway {
+		req.Header.Set("x-truex-auth-timestamp", UnixSeconds())
+	}
 	if body != nil {
 		req.Header.Set("content-type", "application/json")
 	}
@@ -466,6 +473,12 @@ func (c *REST) ModifyOrder(ctx context.Context, clientID, externalID, price, qty
 // CancelOrder cancels by our external_id (DELETE /orders/{id}?id_type=client).
 func (c *REST) CancelOrder(ctx context.Context, externalID string) error {
 	return c.do(ctx, http.MethodDelete, "/orders/"+url.PathEscape(externalID), url.Values{"id_type": {"client"}}, nil, nil)
+}
+
+// CancelOrderByID cancels by the exchange's order id (DELETE /orders/{id}?id_type=exchange). It
+// works whatever ClOrdID chain a FIX order went through.
+func (c *REST) CancelOrderByID(ctx context.Context, orderID string) error {
+	return c.do(ctx, http.MethodDelete, "/orders/"+url.PathEscape(orderID), url.Values{"id_type": {"exchange"}}, nil, nil)
 }
 
 func tif(ioc bool) string {
