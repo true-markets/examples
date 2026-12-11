@@ -39,6 +39,12 @@ func TestPlanTopUp(t *testing.T) {
 		t.Fatalf("short %v over %v plan %+v", *short, *over, plan)
 	}
 
+	// Short by less than $1's worth past the target: it buys the $1 minimum.
+	tiny := in
+	tiny.Params.MaxPosition, tiny.Position = d("0.00002"), d("-0.00002") // $1 short in all; target 30%
+	if plan, _, _, blocker := planTopUp(tiny); plan == nil || !plan.Spend.Equal(d("1")) || !plan.Qty.Equal(d("0.00002")) {
+		t.Fatalf("under $1: %+v %q", plan, blocker)
+	}
 	// Under the trigger: nothing, and no quote.
 	in.Position = d("-0.007")
 	if plan, _, _, blocker = planTopUp(in); plan != nil || !strings.Contains(blocker, "under the 80% trigger") {
@@ -51,6 +57,12 @@ func TestPlanTopUp(t *testing.T) {
 	if plan, _, _, blocker = planTopUp(in); plan != nil || !strings.Contains(blocker, "pre-check") {
 		t.Fatalf("pre-check: %+v %q", plan, blocker)
 	}
+	// Check now skips the pre-check.
+	in.Force = true
+	if plan, _, _, _ = planTopUp(in); plan == nil {
+		t.Fatal("check now should plan past the pre-check")
+	}
+	in.Force = false
 	// With the pre-check off it asks.
 	in.Params.TopUpRefCheckBps = 0
 	if plan, _, _, _ = planTopUp(in); plan == nil {
@@ -135,6 +147,10 @@ type fakeDefi struct {
 	n     int
 	// allocErr fails every allocation, as one whose signing the gateway refused would.
 	allocErr error
+	// stable, when set, is the chain's USD stablecoin a sale pays out in (USDG on Robinhood
+	// Chain): allocating it bridges to USDC, credited to the fake exchange's "usdc".
+	stable    *DefiListing
+	allocated []string // the symbol of every allocation
 }
 
 func (f *fakeDefi) Listing(_ context.Context, m Market) (DefiListing, error) {
@@ -158,6 +174,9 @@ func (f *fakeDefi) QuoteSell(_ context.Context, _ DefiListing, qty decimal.Decim
 }
 
 func (f *fakeDefi) QuoteListing(_ context.Context, m Market, _ DefiListing) (DefiListing, error) {
+	if f.stable != nil {
+		return *f.stable, nil
+	}
 	return DefiListing{AssetID: m.QuoteAssetID, Symbol: m.QuoteSymbol, Chain: "solana", Decimals: 6}, nil
 }
 
@@ -183,8 +202,13 @@ func (f *fakeDefi) Allocate(_ context.Context, l DefiListing, amount decimal.Dec
 	id := fmt.Sprint("a", f.n)
 	f.moves[id] = amount
 	f.log = append(f.log, "allocate")
+	f.allocated = append(f.allocated, l.Symbol)
+	credit := l.AssetID
+	if f.stable != nil && l.AssetID == f.stable.AssetID {
+		credit = "usdc"
+	}
 	f.fx.mu.Lock()
-	f.fx.balances[l.AssetID] = f.fx.balances[l.AssetID].Add(amount)
+	f.fx.balances[credit] = f.fx.balances[credit].Add(amount)
 	f.fx.mu.Unlock()
 	return Allocation{ID: id, Status: "allocating"}, nil
 }
@@ -322,6 +346,25 @@ func TestTopUpDeclinesAThinEdgeAndWaits(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if defi.count("quote") != 1 || v.NextCheckAt == nil {
 		t.Fatalf("asked again within the check interval: %v", defi.log)
+	}
+	// Check now asks again at once, and the edge still decides: it declines again.
+	if err := e.CheckDefiNow("topup"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "check now's quote", func() bool { return defi.count("quote") == 2 })
+	waitFor(t, "check now's decision", func() bool {
+		l := e.Status().TopUp.Last
+		return l != nil && strings.Contains(l.Decision, "needs 100")
+	})
+	if defi.count("execute") != 0 {
+		t.Fatal("check now executed a quote with too little edge")
+	}
+	// It says why not when it can't: the arb is off on this book.
+	if err := e.CheckDefiNow("arb"); err == nil || !strings.Contains(err.Error(), "off") {
+		t.Fatalf("check now with the arb off: %v", err)
+	}
+	if err := e.CheckDefiNow("nope"); err == nil {
+		t.Fatal("check now took an unknown kind")
 	}
 }
 

@@ -141,6 +141,9 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
   });
   app.post("/api/quoter/books/:symbol/reset-rejects", async (c) => c.json(await needQuoter().resetRejects(bookSymbol(c.req.param("symbol")))));
   app.post("/api/quoter/reset-rejects", async (c) => c.json(await needQuoter().resetRejects()));
+  app.post("/api/quoter/books/:symbol/check-now/:what{arb|topup}", async (c) =>
+    c.json(await needQuoter().checkDefiNow(bookSymbol(c.req.param("symbol")), c.req.param("what") as "arb" | "topup")),
+  );
   app.post("/api/quoter/books/:symbol/:action{start|stop}", async (c) =>
     c.json(await needQuoter().control(c.req.param("action") as "start" | "stop", bookSymbol(c.req.param("symbol")))),
   );

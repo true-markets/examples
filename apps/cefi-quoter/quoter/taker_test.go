@@ -63,6 +63,21 @@ func TestTakesSkipOurOwnQuotes(t *testing.T) {
 	}
 }
 
+// A bid under the exchange's $1 minimum doesn't jam the book: the take goes out at the minimum
+// (0.0001 at 50,035, $5 on that price's lot) and fills what's there. Without the funds for the
+// minimum it doesn't go.
+func TestTakeSizesUpToTheMinimum(t *testing.T) {
+	in := longBook("50035")
+	in.BidQty = d("0.00001") // $0.50
+	if got := decideTake(in); got == nil || !got.Qty.Equal(d("0.0001")) {
+		t.Fatalf("want the 0.0001 minimum, got %+v", got)
+	}
+	in.FreeBase = d("0.00005")
+	if got := decideTake(in); got != nil && !got.Unfunded {
+		t.Fatalf("took without the funds for the minimum: %+v", got)
+	}
+}
+
 func TestTakeoutIsOffByDefaultAndTapers(t *testing.T) {
 	flat := takeInput{
 		Params: takeParams(), Mid: d("50000"), BestBid: dp("49900"), BestAsk: dp("49850"), // ask 30 bps under fair

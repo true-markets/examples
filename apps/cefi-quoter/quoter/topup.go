@@ -2,6 +2,7 @@ package quoter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -135,6 +136,7 @@ type topUpState struct {
 	listingErr string
 	listingAt  time.Time
 	lastQuote  time.Time
+	force      bool // check now: the next step asks for a quote without the pre-check or the interval
 	current    *TopUp
 	last       *TopUpCheck
 	history    []TopUp
@@ -142,6 +144,9 @@ type topUpState struct {
 	asideAsset string          // what: USDC, or the base an arb's DeFi sale draws on ("" is USDC)
 	releaseAt  time.Time       // give it back once balances are read after this
 }
+
+// minSpend is the least a DeFi leg trades, in dollars: smaller amounts are sized up to it.
+var minSpend = decimal.NewFromInt(minTopUpSpend)
 
 // --- the decision ----------------------------------------------------------------------------------
 
@@ -151,6 +156,7 @@ type topUpInput struct {
 	RefMid    decimal.Decimal
 	BestAsk   *decimal.Decimal
 	FreeQuote decimal.Decimal
+	Force     bool // check now: no pre-check against the reference
 }
 
 type topUpPlan struct {
@@ -179,7 +185,7 @@ func planTopUp(in topUpInput) (plan *topUpPlan, shortPct, askOverRef *float64, b
 		return nil, shortPct, askOverRef, "no CeFi ask to compare DeFi with"
 	case !in.RefMid.IsPositive():
 		return nil, shortPct, askOverRef, "no reference price"
-	case p.TopUpRefCheckBps > 0 && *askOverRef < p.TopUpRefCheckBps:
+	case !in.Force && p.TopUpRefCheckBps > 0 && *askOverRef < p.TopUpRefCheckBps:
 		return nil, shortPct, askOverRef, fmt.Sprintf("CeFi ask only %.0f bps over the reference (pre-check needs %.0f)", *askOverRef, p.TopUpRefCheckBps)
 	}
 	// Buy back from where the position is to the target.
@@ -193,11 +199,12 @@ func planTopUp(in topUpInput) (plan *topUpPlan, shortPct, askOverRef *float64, b
 		spend = in.FreeQuote
 		qty = spend.Div(in.RefMid)
 	}
-	if spend.LessThan(decimal.NewFromInt(minTopUpSpend)) {
-		if in.FreeQuote.LessThan(decimal.NewFromInt(minTopUpSpend)) {
+	if spend.LessThan(minSpend) {
+		if in.FreeQuote.LessThan(minSpend) {
 			return nil, shortPct, askOverRef, "no free USDC to pay for a top-up"
 		}
-		return nil, shortPct, askOverRef, "top-up would be under $1"
+		// Short by less than $1's worth: buy the $1 minimum, a hair past the target.
+		spend, qty = minSpend, minSpend.Div(in.RefMid)
 	}
 	return &topUpPlan{Qty: qty, Spend: spend.Round(2)}, shortPct, askOverRef, ""
 }
@@ -287,6 +294,8 @@ func (e *Engine) topUpBlockerLocked() string {
 		return "a DeFi " + st.current.label() + " is in progress"
 	case e.arb.run != nil:
 		return "an arb is " + arbStage(e.arb.run.side)
+	case e.arb.freeing != nil:
+		return "an arb is " + StageFreeingBase
 	case st.listing == nil && st.listingErr != "":
 		return st.listingErr
 	}
@@ -300,6 +309,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	e.mu.Lock()
 	st := &e.topUp
 	if e.defi == nil || !e.params.TopUp {
+		st.force = false
 		e.mu.Unlock()
 		return
 	}
@@ -320,12 +330,21 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 		return
 	}
 	in := e.topUpInputLocked()
+	force := st.force
+	st.force = false
+	in.Force = force
 	plan, _, _, blocker := planTopUp(in)
-	if blocker != "" || time.Since(st.lastQuote) < time.Duration(e.params.TopUpCheckSecs)*time.Second {
+	if blocker != "" || (!force && time.Since(st.lastQuote) < time.Duration(e.params.TopUpCheckSecs)*time.Second) {
+		if force {
+			e.eventLocked("info", "DeFi top-up: check now didn't ask for a quote: "+blocker)
+		}
 		e.mu.Unlock()
 		return
 	}
 	if ok, _ := e.defiBudget.Take(); !ok {
+		if force {
+			e.eventLocked("info", "DeFi top-up: check now didn't ask for a quote: no DeFi quote left in the budget")
+		}
 		e.mu.Unlock()
 		return
 	}
@@ -439,7 +458,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 	cur.Stage = StageAllocating
 	listing := *e.topUp.listing
 	// What it allocates: the asset it bought, or the USDC a sale brought.
-	amount, asset := cur.Qty, e.market.BaseSymbol
+	amount, asset, qty := cur.Qty, e.market.BaseSymbol, cur.Qty
 	did := fmt.Sprintf("bought %s %s", cur.Qty, e.market.BaseSymbol)
 	if sale {
 		amount, asset = cur.Spend.Truncate(2), e.market.QuoteSymbol
@@ -449,8 +468,14 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 
 	var a Allocation
 	if sale {
+		// The proceeds are in the chain's USD stablecoin, USDC or not (USDG on Robinhood Chain):
+		// allocating that bridges it back to USDC on CeFi's side.
 		var l DefiListing
 		if l, err = e.defi.QuoteListing(ctx, e.market, listing); err == nil {
+			if !strings.EqualFold(l.Symbol, asset) {
+				asset = l.Symbol
+				did = fmt.Sprintf("sold %s %s for %s %s", qty, e.market.BaseSymbol, amount, asset)
+			}
 			a, err = e.defi.Allocate(ctx, l, amount)
 		}
 	} else {
@@ -650,4 +675,46 @@ func chainName(l DefiListing) string {
 		return "DeFi"
 	}
 	return l.Chain
+}
+
+// CheckDefiNow asks for a DeFi quote on the book's next step, for the arb ("arb") or the top-up
+// ("topup"), without waiting for the free pre-check against the reference, the arb's linger or the
+// check interval. The quote still decides: it trades only if the DeFi price pays after fees, as any
+// check. It says why not when it can't ask now: the feature off, something in progress, nothing to
+// size (a top-up still needs the position short of its trigger), or no quote left in the budget.
+func (e *Engine) CheckDefiNow(what string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var blocker string
+	switch what {
+	case "arb":
+		if blocker = e.arbBlockerLocked(); blocker == "" {
+			in := e.arbInputLocked()
+			in.Force = true
+			if pl, why := pickArbPlan(in); pl == nil {
+				blocker = why
+			}
+		}
+	case "topup":
+		if blocker = e.topUpBlockerLocked(); blocker == "" {
+			in := e.topUpInputLocked()
+			in.Force = true
+			_, _, _, blocker = planTopUp(in)
+		}
+	default:
+		return fmt.Errorf("check now is for arb or topup, not %q", what)
+	}
+	if b := e.defiBudget.Status(); blocker == "" && (b.PausedMs > 0 || b.UsedMin >= b.PerMin) {
+		blocker = "no DeFi quote left in the budget"
+	}
+	if blocker != "" {
+		return errors.New(blocker)
+	}
+	if what == "arb" {
+		e.arb.force = true
+	} else {
+		e.topUp.force = true
+	}
+	e.eventLocked("info", "DeFi "+map[string]string{"arb": "arb", "topup": "top-up"}[what]+": check now asked for")
+	return nil
 }

@@ -259,6 +259,20 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
 	})
+	// Check now: a DeFi quote for the arb or the top-up on the book's next step, without waiting for
+	// the pre-check, the linger or the check interval. The quote still decides whether it trades.
+	mux.HandleFunc("POST /api/books/{symbol}/check-now/{what}", func(w http.ResponseWriter, r *http.Request) {
+		e := book(w, r)
+		if e == nil {
+			return
+		}
+		if err := e.CheckDefiNow(r.PathValue("what")); err != nil {
+			fail(w, http.StatusConflict, err)
+			return
+		}
+		log.Info("DeFi check now over the management API", "book", r.PathValue("symbol"), "what", r.PathValue("what"), "from", r.RemoteAddr)
+		writeJSON(w, http.StatusAccepted, map[string]bool{"checking": true})
+	})
 	for action, on := range map[string]bool{"start": true, "stop": false} {
 		mux.HandleFunc("POST /api/books/{symbol}/"+action, func(w http.ResponseWriter, r *http.Request) {
 			if e := book(w, r); e != nil {

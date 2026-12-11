@@ -60,6 +60,7 @@ import {
   useQuoterStatus,
   useRemoveQuoterBook,
   useSession,
+  useCheckDefiNow,
   useResetQuoterRejects,
   useSetQuoterReference,
   useUpdateQuoterParams,
@@ -2508,7 +2509,12 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
     <Card
       title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>}
       plain
-      action={<Counts done={s.stats.topUps} asked={s.stats.topUpQuotes} what="Top-ups" />}
+      action={
+        <span className="flex items-center gap-2">
+          {v.available && <CheckNow symbol={s.market.symbol} what="topup" enabled={v.enabled} />}
+          <Counts done={s.stats.topUps} asked={s.stats.topUpQuotes} what="Top-ups" />
+        </span>
+      }
     >
       {!v.available ? (
         <div className="text-faint">needs an API key (or paper mode): top-ups go through the gateway</div>
@@ -2602,7 +2608,12 @@ function ArbCard({ s, v }: { s: QuoterStatus; v: QuoterArbView }) {
         </span>
       }
       plain
-      action={<Counts done={s.stats.arbs} asked={s.stats.arbQuotes} what="Arbs" />}
+      action={
+        <span className="flex items-center gap-2">
+          {v.available && <CheckNow symbol={s.market.symbol} what="arb" enabled={v.enabled} />}
+          <Counts done={s.stats.arbs} asked={s.stats.arbQuotes} what="Arbs" />
+        </span>
+      }
     >
       {!v.available ? (
         <div className="text-faint">needs an API key (or paper mode): the DeFi leg goes through the gateway</div>
@@ -2698,6 +2709,29 @@ function ArbGap({ v, ready, need, digits }: { v: QuoterArbView; ready: boolean; 
 }
 
 // A DeFi card's count in its header: bought out of quoted.
+// Check now: a DeFi quote on the book's next step, without the free pre-check, the linger or the
+// check interval. The quote's edge still decides whether it trades; the card's Last quote shows it.
+// If it can't ask now (off, something in progress, nothing to size), the toast says why.
+function CheckNow({ symbol, what, enabled }: { symbol: string; what: "arb" | "topup"; enabled: boolean }) {
+  const check = useCheckDefiNow();
+  const name = what === "arb" ? "arb" : "top-up";
+  return (
+    <Button
+      size="xs"
+      tone="ghost"
+      disabled={check.isPending || !enabled}
+      onClick={() => check.mutate({ symbol, what })}
+      title={
+        enabled
+          ? `Ask for a DeFi ${name} quote now, without waiting for the pre-check${what === "arb" ? ", the linger" : ""} or the check interval. It still trades only if the quote clears the edge after fees`
+          : `DeFi ${name} is off: turn it on in the parameters first`
+      }
+    >
+      Check now
+    </Button>
+  );
+}
+
 function Counts({ done, asked, what }: { done?: number; asked?: number; what: string }) {
   return (
     <span className="num text-[10px] normal-case tracking-normal text-faint" title={`${what}: ${done ?? 0} bought out of ${asked ?? 0} DeFi quotes asked for`}>

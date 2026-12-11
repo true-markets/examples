@@ -87,6 +87,12 @@ export class QuoterClient {
     return this.call("POST", symbol ? `/api/books/${encodeURIComponent(symbol)}/reset-rejects` : "/api/reset-rejects");
   }
 
+  // Ask for a DeFi quote for a book's arb or top-up now, without the pre-check, the linger or the
+  // check interval. The quote still decides whether it trades.
+  checkDefiNow(symbol: string, what: "arb" | "topup"): Promise<unknown> {
+    return this.call("POST", `/api/books/${encodeURIComponent(symbol)}/check-now/${what}`);
+  }
+
   // Start or stop one book, or every book when symbol is left out.
   control(action: "start" | "stop", symbol?: string): Promise<unknown> {
     return this.call("POST", symbol ? `/api/books/${encodeURIComponent(symbol)}/${action}` : `/api/${action}`);

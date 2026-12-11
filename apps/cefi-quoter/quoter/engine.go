@@ -540,6 +540,9 @@ func (e *Engine) cycle(ctx context.Context) {
 		ThresholdBps: p.ModifyThresholdBps,
 		CoolingDown:  e.coolingDownLocked,
 	}
+	if e.arb.freeing != nil {
+		in.Asks = nil // a sell arb is freeing the base our asks hold: they stay down until it sells
+	}
 	steps := Plan(in)
 	e.mu.Unlock()
 
@@ -1178,6 +1181,8 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 		hold = "not quoting"
 	} else if e.arbHalfwayLocked() {
 		hold = "DeFi arb part way"
+	} else if e.arb.freeing != nil {
+		hold = "DeFi arb freeing base"
 	} else if left := time.Duration(set.TakeCoolDownMs)*time.Millisecond - time.Since(e.lastTake); left > 0 {
 		hold = "cool-down"
 	} else {

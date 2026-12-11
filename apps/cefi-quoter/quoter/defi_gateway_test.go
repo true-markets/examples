@@ -109,3 +109,42 @@ func TestGatewayDefiFundingExecuteFails(t *testing.T) {
 		t.Fatalf("want a signing error, got %v", err)
 	}
 }
+
+// A sale's proceeds land in the USD stablecoin on the base's chain: USDC where the chain has it
+// (even beside other USD stablecoins), or else the chain's own (USDG on Robinhood Chain). A chain
+// with several and no USDC doesn't guess.
+func TestGatewayDefiQuoteListingPicksTheChainsStablecoin(t *testing.T) {
+	catalog := `{"data":[
+		{"id":"nvda-c","venue":"cefi","symbol":"NVDA","economic_asset_id":"nvda","cefi_instrument":"NVDA-USDC","order_types":["market","limit"]},
+		{"id":"nvda-d","venue":"defi","symbol":"NVDA","chain":"robinhood","economic_asset_id":"nvda","order_types":["market"],"decimals":18},
+		{"id":"usdg","venue":"defi","symbol":"USDG","chain":"robinhood","stable":true,"order_types":["market"],"decimals":6},
+		{"id":"hood-c","venue":"cefi","symbol":"HOODC","economic_asset_id":"hood","cefi_instrument":"HOODC-USDC","order_types":["market","limit"]},
+		{"id":"hood-d","venue":"defi","symbol":"HOODC","chain":"solana","economic_asset_id":"hood","order_types":["market"],"decimals":8},
+		{"id":"usdc-sol","venue":"defi","symbol":"USDC","chain":"solana","stable":true,"order_types":["market"],"decimals":6},
+		{"id":"pyusd-sol","venue":"defi","symbol":"PYUSD","chain":"solana","stable":true,"order_types":["market"],"decimals":6},
+		{"id":"x-c","venue":"cefi","symbol":"X","economic_asset_id":"x","cefi_instrument":"X-USDC","order_types":["market","limit"]},
+		{"id":"x-d","venue":"defi","symbol":"X","chain":"other","economic_asset_id":"x","order_types":["market"],"decimals":8},
+		{"id":"usda","venue":"defi","symbol":"USDA","chain":"other","stable":true,"order_types":["market"],"decimals":6},
+		{"id":"usdb","venue":"defi","symbol":"USDB","chain":"other","stable":true,"order_types":["market"],"decimals":6},
+		{"id":"eurc","venue":"defi","symbol":"EURC","chain":"robinhood","stable":true,"order_types":["market"],"decimals":6}
+	]}`
+	g := gatewayDefi(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, catalog) })
+	ctx := context.Background()
+	pick := func(symbol, base string) (DefiListing, error) {
+		m := Market{Symbol: symbol, BaseSymbol: base, QuoteSymbol: "USDC"}
+		l, err := g.Listing(ctx, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.QuoteListing(ctx, m, l)
+	}
+	if l, err := pick("NVDA-USDC", "NVDA"); err != nil || l.AssetID != "usdg" || l.Decimals != 6 {
+		t.Fatalf("Robinhood Chain: %+v %v, want the USDG", l, err)
+	}
+	if l, err := pick("HOODC-USDC", "HOODC"); err != nil || l.AssetID != "usdc-sol" {
+		t.Fatalf("Solana: %+v %v, want the USDC", l, err)
+	}
+	if _, err := pick("X-USDC", "X"); err == nil || !strings.Contains(err.Error(), "USDA, USDB") {
+		t.Fatalf("several stablecoins: %v, want an error naming them", err)
+	}
+}

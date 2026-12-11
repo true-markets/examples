@@ -428,6 +428,14 @@ export const useResetQuoterRejects = () =>
     invalidate: ["quoter-book", "quoter-status", "quoter-rejects"],
   });
 
+// Ask for a DeFi quote for a book's arb or top-up now, skipping the pre-check, the linger and the
+// check interval. The quote still decides whether it trades; the card shows what came of it.
+export const useCheckDefiNow = () =>
+  useAction(({ symbol, what }: { symbol: string; what: "arb" | "topup" }) => call("POST", `${bookPath(symbol)}/check-now/${what}`), {
+    success: (_r, { symbol, what }) => `${symbol}: asking for a DeFi ${what === "arb" ? "arb" : "top-up"} quote`,
+    invalidate: ["quoter-book", "quoter-status"],
+  });
+
 export const useAddQuoterBook = () =>
   useAction((input: { symbol: string; reference?: string; blend?: QuoterBlend }) => call<{ market: { symbol: string } }>("POST", "/api/quoter/books", input), {
     success: (r) => `${r.market.symbol} added, stopped`,

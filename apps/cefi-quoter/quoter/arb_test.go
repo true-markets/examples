@@ -1,6 +1,7 @@
 package quoter
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -42,6 +43,8 @@ func TestPlanArb(t *testing.T) {
 		{"free base", func(x *arbInput) { x.FreeBase = d("1") }, "1"},
 		{"bid size", func(x *arbInput) { x.BidQty = d("0.5") }, "0.5"},
 		{"free usdc", func(x *arbInput) { x.FreeQuote = d("150.3") }, "1.5"},
+		// The base our own asks hold counts: the arb takes them down to sell it.
+		{"our asks", func(x *arbInput) { x.FreeBase, x.OurAskBase = d("0.2"), d("1") }, "1.2"},
 	} {
 		x := in
 		c.mod(&x)
@@ -55,15 +58,28 @@ func TestPlanArb(t *testing.T) {
 	}{
 		{func(x *arbInput) { x.BestBid = nil }, "no CeFi bid"},
 		{func(x *arbInput) { x.BidQty = decimal.Zero }, "no CeFi bid"},
-		{func(x *arbInput) { x.FreeBase = decimal.Zero }, "no base free"},
+		{func(x *arbInput) { x.FreeBase = decimal.Zero }, "no base on CeFi"},
 		{func(x *arbInput) { x.FreeQuote = d("0.5") }, "no free USDC"},
 		{func(x *arbInput) { x.Params.ArbMaxUsd = decimal.Zero }, "max arb size is 0"},
-		{func(x *arbInput) { x.Params.ArbMaxUsd = d("0.5") }, "under $1"},
+		// Too little base to meet the $1 minimum (0.01 at 100.5).
+		{func(x *arbInput) { x.FreeBase = d("0.005") }, "the $1 minimum is 0.01"},
 	} {
 		x := in
 		c.mod(&x)
 		if plan, _, why := planArb(x, Sell); plan != nil || !strings.Contains(why, c.want) {
 			t.Fatalf("want %q: plan %+v, why %q", c.want, plan, why)
+		}
+	}
+	// Under the $1 minimum (a $0.50 bid, or a max arb size under $1) it sizes up to $1: the IOC
+	// fills what's there, and the buy-back is $1.
+	for _, mod := range []func(*arbInput){
+		func(x *arbInput) { x.BidQty = d("0.005") },
+		func(x *arbInput) { x.Params.ArbMaxUsd = d("0.5") },
+	} {
+		x := in
+		mod(&x)
+		if plan, _, why := planArb(x, Sell); plan == nil || !plan.Qty.Equal(d("0.01")) || !plan.Usd.Equal(d("1")) {
+			t.Fatalf("sized up: plan %+v, why %q", plan, why)
 		}
 	}
 }
@@ -206,6 +222,135 @@ func TestArbSellsOnCefiAndBuysBackOnDefi(t *testing.T) {
 	}
 }
 
+// When the book's own asks hold the base a sell needs (the bid sits just under our ask), the arb
+// takes the asks down, sells once the cancels have freed the base, and the ladder puts them back.
+func TestArbSellTakesOurAsksDownForTheBase(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.0035", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50000"), moves: map[string]decimal.Decimal{}}
+	p := arbParams()
+	p.Arb = false
+	_, e := arbBook(t, fx, defi, 4, Buy, "51000", "0.01", p)
+
+	// The ladder's three asks take 0.003 of the 0.0035.
+	waitFor(t, "the asks to hold the base", func() bool {
+		return e.ledger.Free("btc").LessThan(d("0.001"))
+	})
+	if _, err := e.UpdateParams([]byte(`{"arb":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the arb to finish", func() bool {
+		v := e.Status().TopUp
+		return len(v.History) == 1 && v.Current == nil
+	})
+	s := e.Status()
+	if h := s.TopUp.History[0]; h.Kind != ArbDefiBuyKind || h.Stage != StageDone {
+		t.Fatalf("buy-back %+v", h)
+	}
+	// All 0.0035 sold, though only 0.0005 was free: the rest once the asks came down.
+	if s.Arb.Last == nil || !s.Arb.Last.Filled.Equal(d("0.0035")) {
+		t.Fatalf("last check %+v", s.Arb.Last)
+	}
+	pulled := false
+	for _, ev := range s.Events {
+		if strings.Contains(ev.Message, "taking our asks down to free") {
+			pulled = true
+		}
+	}
+	if !pulled {
+		t.Fatalf("no event for taking the asks down: %+v", s.Events)
+	}
+	// The ladder quotes its asks again with what's left.
+	waitFor(t, "the asks to come back", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, sell := e.book.Holds()
+		return e.arb.freeing == nil && sell.IsPositive()
+	})
+}
+
+// If the bid leaves while our asks come down, the arb doesn't trade and the asks come back.
+func TestArbSellFreeingStopsWhenTheBidLeaves(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.0062", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50000"), moves: map[string]decimal.Decimal{}}
+	p := arbParams()
+	p.Arb = false
+	_, e := arbBook(t, fx, defi, 4, Buy, "51000", "0.01", p)
+	waitFor(t, "the book to quote", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		halt, _ := e.haltReasonLocked()
+		return halt == ""
+	})
+	// Let the DeFi loop start before the test ends: it reads the tick startTopUpDesk set, which
+	// the cleanup puts back.
+	time.Sleep(5 * topUpTick)
+	e.mu.Lock()
+	e.params.Arb = true
+	check := &ArbCheck{Side: Sell}
+	e.arb.freeing = &arbFreeing{price: d("51000"), qty: d("0.0058"), check: check, since: time.Now()}
+	e.bestBid = ptr(d("50000")) // the bid moved
+	e.mu.Unlock()
+
+	e.continueArbFreeing(context.Background())
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.arb.freeing != nil || e.arb.run != nil || !strings.Contains(check.Decision, "the bid left") {
+		t.Fatalf("freeing %+v run %+v decision %q", e.arb.freeing, e.arb.run, check.Decision)
+	}
+	if defi.count("execute") != 0 {
+		t.Fatalf("defi calls %v", defi.log)
+	}
+}
+
+// Check now quotes a bid under the threshold at once, without the linger or the interval, and the
+// DeFi quote decides: here DeFi is cheap enough that selling into the bid pays.
+func TestArbCheckNowSkipsThePreCheck(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("49000"), moves: map[string]decimal.Decimal{}}
+	p := arbParams()
+	p.ArbLingerSecs, p.ArbCheckSecs = 600, 3600
+	_, e := arbBook(t, fx, defi, 4, Buy, "50100", "0.01", p) // 20 bps over the reference; needs 40
+
+	time.Sleep(5 * topUpTick)
+	if defi.count("quote") != 0 || !strings.Contains(e.Status().Arb.Blocker, "needs") {
+		t.Fatalf("quoted under the threshold: %v, blocker %q", defi.log, e.Status().Arb.Blocker)
+	}
+	if err := e.CheckDefiNow("arb"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the arb to finish", func() bool {
+		v := e.Status().TopUp
+		return len(v.History) == 1 && v.Current == nil
+	})
+	if l := e.Status().Arb.Last; l == nil || l.Side != Sell || !l.Filled.IsPositive() {
+		t.Fatalf("last check %+v", l)
+	}
+}
+
+// A mispriced bid under the $1 minimum doesn't jam the arb: the IOC goes out at $1, fills the
+// $0.51 there and cancels the rest, and the buy-back is the $1 minimum, leaving the book a hair long.
+func TestArbClearsABidUnderTheMinimum(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50000"), moves: map[string]decimal.Decimal{}}
+	_, e := arbBook(t, fx, defi, 4, Buy, "51000", "0.00001", arbParams()) // $0.51
+
+	waitFor(t, "the arb to finish", func() bool {
+		v := e.Status().TopUp
+		return len(v.History) == 1 && v.Current == nil
+	})
+	s := e.Status()
+	if h := s.TopUp.History[0]; h.Kind != ArbDefiBuyKind || h.Stage != StageDone || !h.Spend.Equal(d("1")) {
+		t.Fatalf("buy-back %+v", h)
+	}
+	if !s.Arb.Last.Filled.Equal(d("0.00001")) {
+		t.Fatalf("last check %+v", s.Arb.Last)
+	}
+	// Sold 0.00001, bought $1 back (0.00002 at 50,000): 0.00001 long.
+	if !s.Position.Qty.Equal(d("0.00001")) || defi.count("quote") != 1 {
+		t.Fatalf("position %s, defi calls %v", s.Position.Qty, defi.log)
+	}
+}
+
 func TestArbBuysOnCefiAndSellsOnDefi(t *testing.T) {
 	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
 	defi := &fakeDefi{fx: fx, price: d("50000"), fee: d("0.25"), moves: map[string]decimal.Decimal{}}
@@ -255,6 +400,39 @@ func TestArbBuysOnCefiAndSellsOnDefi(t *testing.T) {
 		defer e.mu.Unlock()
 		return !e.topUp.aside.IsPositive()
 	})
+}
+
+// On a chain with no USDC (Robinhood Chain), a DeFi sale pays out in the chain's own USD
+// stablecoin: the arb allocates that, and the gateway bridges it back to USDC.
+func TestArbSellAllocatesTheChainsStablecoin(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
+	defi := &fakeDefi{fx: fx, price: d("50000"), fee: d("0.25"), moves: map[string]decimal.Decimal{},
+		stable: &DefiListing{AssetID: "usdg", Symbol: "USDG", Chain: "robinhood", Decimals: 6}}
+	_, e := arbBook(t, fx, defi, 4, Sell, "49000", "0.01", arbParams())
+
+	waitFor(t, "the arb to finish", func() bool {
+		v := e.Status().TopUp
+		return len(v.History) == 1 && v.Current == nil
+	})
+	h := e.Status().TopUp.History[0]
+	if h.Kind != ArbDefiSellKind || h.Stage != StageDone {
+		t.Fatalf("sale %+v", h)
+	}
+	defi.mu.Lock()
+	allocated := append([]string(nil), defi.allocated...)
+	defi.mu.Unlock()
+	if len(allocated) != 1 || allocated[0] != "USDG" {
+		t.Fatalf("allocated %v, want the USDG", allocated)
+	}
+	found := false
+	for _, ev := range e.Status().Events {
+		if strings.Contains(ev.Message, "for 304.75 USDG") && strings.Contains(ev.Message, "allocating the USDG to CeFi") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no event names the USDG: %+v", e.Status().Events)
+	}
 }
 
 // The USDC from a DeFi sale can need signing to allocate. If that fails, the arb says the USDC is

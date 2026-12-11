@@ -45,6 +45,7 @@ type GatewayAsset struct {
 	CefiInstrument  string   `json:"cefi_instrument"`
 	OrderTypes      []string `json:"order_types"`
 	Decimals        *int     `json:"decimals"`
+	Stable          bool     `json:"stable"` // a stablecoin
 }
 
 // Assets lists the spot crypto and stock listings, on both venues.

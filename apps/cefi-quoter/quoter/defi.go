@@ -24,8 +24,9 @@ type DefiVenue interface {
 	QuoteBuy(ctx context.Context, l DefiListing, spend decimal.Decimal) (DefiQuote, error)
 	// QuoteSell asks what selling qty of the base asset on DeFi brings in the quote currency.
 	QuoteSell(ctx context.Context, l DefiListing, qty decimal.Decimal) (DefiQuote, error)
-	// QuoteListing is the wallet's quote currency (USDC) on the base listing's chain, where a DeFi
-	// sell's proceeds land, for allocating them to CeFi.
+	// QuoteListing is the USD stablecoin a DeFi sell's proceeds land in on the base listing's
+	// chain: the quote currency (USDC) where that chain has it, or else the chain's own (USDG on
+	// Robinhood Chain), which allocating to CeFi bridges back to USDC.
 	QuoteListing(ctx context.Context, m Market, base DefiListing) (DefiListing, error)
 	Execute(ctx context.Context, q DefiQuote) error
 	Order(ctx context.Context, orderID string) (DefiOrder, error)
@@ -211,10 +212,11 @@ func (b *DefiBudget) Status() DefiBudgetStatus {
 type GatewayDefi struct {
 	Gateway *tm.Gateway
 
-	mu       sync.Mutex
-	listings map[string]DefiListing // by CeFi instrument symbol, and by "base:" + base symbol
-	bySymbol map[string]DefiListing // every DeFi listing, by symbol + ":" + chain
-	readAt   time.Time
+	mu         sync.Mutex
+	listings   map[string]DefiListing   // by CeFi instrument symbol, and by "base:" + base symbol
+	bySymbol   map[string]DefiListing   // every DeFi listing, by symbol + ":" + chain
+	usdByChain map[string][]DefiListing // the USD stablecoins on each chain
+	readAt     time.Time
 }
 
 // Listing matches the CeFi listing to the DeFi listing of the same economic asset in the gateway's
@@ -236,11 +238,14 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 				}
 			}
 		}
-		out, bySymbol := map[string]DefiListing{}, map[string]DefiListing{}
+		out, bySymbol, usdByChain := map[string]DefiListing{}, map[string]DefiListing{}, map[string][]DefiListing{}
 		for _, a := range assets {
 			if a.Venue == "defi" {
 				l := listingOf(a)
 				bySymbol[strings.ToUpper(a.Symbol)+":"+l.Chain] = l
+				if a.Stable && strings.Contains(strings.ToUpper(a.Symbol), "USD") {
+					usdByChain[l.Chain] = append(usdByChain[l.Chain], l)
+				}
 			}
 		}
 		for _, a := range assets {
@@ -259,7 +264,7 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 			out["base:"+a.Symbol] = l
 		}
 		g.mu.Lock()
-		g.listings, g.bySymbol, g.readAt = out, bySymbol, time.Now()
+		g.listings, g.bySymbol, g.usdByChain, g.readAt = out, bySymbol, usdByChain, time.Now()
 		g.mu.Unlock()
 	}
 	g.mu.Lock()
@@ -273,15 +278,27 @@ func (g *GatewayDefi) Listing(ctx context.Context, m Market) (DefiListing, error
 	return DefiListing{}, fmt.Errorf("%s has no DeFi listing that takes market orders", m.BaseSymbol)
 }
 
-// QuoteListing finds the quote currency's DeFi listing on the base listing's chain, from the
-// catalog Listing read.
+// QuoteListing finds the USD stablecoin a sale on the base listing's chain pays out in, from the
+// catalog Listing read: the quote currency's listing there, or else the chain's one USD
+// stablecoin. Allocating it to CeFi bridges it back to the quote currency.
 func (g *GatewayDefi) QuoteListing(_ context.Context, m Market, base DefiListing) (DefiListing, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if l, ok := g.bySymbol[strings.ToUpper(m.QuoteSymbol)+":"+base.Chain]; ok {
 		return l, nil
 	}
-	return DefiListing{}, fmt.Errorf("no %s listing on %s in the gateway's catalog", m.QuoteSymbol, chainName(base))
+	switch usd := g.usdByChain[base.Chain]; len(usd) {
+	case 0:
+		return DefiListing{}, fmt.Errorf("no %s or other USD stablecoin on %s in the gateway's catalog", m.QuoteSymbol, chainName(base))
+	case 1:
+		return usd[0], nil
+	default:
+		names := make([]string, len(usd))
+		for i, l := range usd {
+			names[i] = l.Symbol
+		}
+		return DefiListing{}, fmt.Errorf("no %s on %s, and several USD stablecoins (%s): which a sale pays out in isn't known", m.QuoteSymbol, chainName(base), strings.Join(names, ", "))
+	}
 }
 
 func listingOf(a tm.GatewayAsset) DefiListing {

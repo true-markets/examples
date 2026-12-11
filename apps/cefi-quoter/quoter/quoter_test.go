@@ -21,6 +21,20 @@ func testParams() Params {
 	}
 }
 
+func TestSizeUpToMin(t *testing.T) {
+	for _, c := range []struct{ price, size, want string }{
+		{"50000", "0.0123", "0.0123"},  // over $1: on the lot
+		{"50000", "0.00001", "0.0001"}, // $0.50: up to the lot that meets $1
+		{"100.5", "0.004", "0.01"},     // $0.40: 0.01 is the least on the lot over $1
+		{"100.5", "0", "0"},            // nothing to size
+		{"0.5", "1", "2"},              // a $0.50 coin: 2 of them
+	} {
+		if got := SizeUpToMin(d(c.price), d(c.size)); !got.Equal(d(c.want)) {
+			t.Fatalf("SizeUpToMin(%s, %s) = %s, want %s", c.price, c.size, got, c.want)
+		}
+	}
+}
+
 func TestIncrements(t *testing.T) {
 	p, q := FormatBid(d("100000.74"), d("0.0012345"))
 	if !p.Equal(d("100000.5")) || !q.Equal(d("0.00123")) {
