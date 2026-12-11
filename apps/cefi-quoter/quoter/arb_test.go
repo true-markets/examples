@@ -351,6 +351,46 @@ func TestArbClearsABidUnderTheMinimum(t *testing.T) {
 	}
 }
 
+// The exchange can refuse a deposit while CeFi fills it hasn't settled leave the balance ahead of
+// custody. A rejected allocation is tried once more after allocRetryWait; a second rejection is
+// final, and says where the asset is.
+func TestRejectedAllocationIsRetriedOnce(t *testing.T) {
+	wait0 := allocRetryWait
+	allocRetryWait = 50 * time.Millisecond
+	t.Cleanup(func() { allocRetryWait = wait0 })
+
+	for _, c := range []struct {
+		rejects int
+		stage   string
+		result  string
+	}{
+		{1, StageDone, "allocated it to CeFi"},
+		{2, StageFailed, "the BTC is in the wallet"},
+	} {
+		fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
+		defi := &fakeDefi{fx: fx, price: d("50000"), moves: map[string]decimal.Decimal{}, rejectAllocs: c.rejects}
+		_, e := arbBook(t, fx, defi, 4, Buy, "51000", "0.01", arbParams())
+		waitFor(t, "the arb to finish", func() bool {
+			v := e.Status().TopUp
+			return len(v.History) == 1 && v.Current == nil
+		})
+		h := e.Status().TopUp.History[0]
+		if h.Stage != c.stage || !strings.Contains(h.Result, c.result) {
+			t.Fatalf("%d rejects: %+v", c.rejects, h)
+		}
+		if defi.count("allocate rejected")+defi.count("allocate") != 2 {
+			t.Fatalf("%d rejects: allocations %v", c.rejects, defi.log)
+		}
+		retried := false
+		for _, ev := range e.Status().Events {
+			retried = retried || strings.Contains(ev.Message, "trying the BTC again")
+		}
+		if !retried {
+			t.Fatalf("%d rejects: no retry event", c.rejects)
+		}
+	}
+}
+
 func TestArbBuysOnCefiAndSellsOnDefi(t *testing.T) {
 	fx := newFake(map[string]string{"btc": "0.1", "usdc": "100000"})
 	defi := &fakeDefi{fx: fx, price: d("50000"), fee: d("0.25"), moves: map[string]decimal.Decimal{}}

@@ -90,6 +90,11 @@ type TopUp struct {
 	AllocationID string           `json:"allocationId,omitempty"`
 	Allocated    *decimal.Decimal `json:"allocated,omitempty"`
 	Result       string           `json:"result,omitempty"` // what happened, in a sentence
+	// The allocation, kept to make it again: a rejected one is retried once, after allocRetryWait.
+	allocListing DefiListing
+	allocAmount  decimal.Decimal
+	allocRetried bool
+	retryAt      time.Time
 	checkedAt    time.Time
 }
 
@@ -144,6 +149,10 @@ type topUpState struct {
 	asideAsset string          // what: USDC, or the base an arb's DeFi sale draws on ("" is USDC)
 	releaseAt  time.Time       // give it back once balances are read after this
 }
+
+// allocRetryWait is how long a rejected allocation waits before its one retry: long enough for
+// the exchange to settle the CeFi fills that made it look short. A var so tests can shorten it.
+var allocRetryWait = time.Minute
 
 // minSpend is the least a DeFi leg trades, in dollars: smaller amounts are sized up to it.
 var minSpend = decimal.NewFromInt(minTopUpSpend)
@@ -267,6 +276,10 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 	case time.Since(cur.checkedAt) < topUpPollEvery:
 	case cur.Stage == StageBuying || cur.Stage == StageSellingOnDefi:
 		e.followTopUpOrder(ctx, cur)
+	case cur.Stage == StageAllocating && cur.AllocationID == "":
+		if !cur.retryAt.IsZero() && time.Now().After(cur.retryAt) {
+			e.reallocate(ctx, cur)
+		}
 	case cur.Stage == StageAllocating:
 		e.followAllocation(ctx, cur)
 	}
@@ -476,6 +489,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 				asset = l.Symbol
 				did = fmt.Sprintf("sold %s %s for %s %s", qty, e.market.BaseSymbol, amount, asset)
 			}
+			listing = l
 			a, err = e.defi.Allocate(ctx, l, amount)
 		}
 	} else {
@@ -489,6 +503,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 		return
 	}
 	cur.AllocationID, cur.checkedAt = a.ID, time.Now()
+	cur.allocListing, cur.allocAmount = listing, amount
 	e.eventLocked("info", fmt.Sprintf("DeFi %s: %s at %s; allocating the %s to CeFi", cur.label(), did, cur.Price.StringFixed(4), asset))
 	if a.Done() {
 		e.allocationDoneLocked(cur, a)
@@ -510,6 +525,28 @@ func (e *Engine) followAllocation(ctx context.Context, cur *TopUp) {
 	}
 }
 
+// reallocate makes a rejected allocation again, once (see allocationDoneLocked).
+func (e *Engine) reallocate(ctx context.Context, cur *TopUp) {
+	e.mu.Lock()
+	l, amount := cur.allocListing, cur.allocAmount
+	cur.retryAt = time.Time{}
+	e.mu.Unlock()
+
+	a, err := e.defi.Allocate(ctx, l, amount)
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	cur.checkedAt = time.Now()
+	if err != nil {
+		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocating the %s again failed (%v); it is in the wallet: allocate it from the console's Balances panel", l.Symbol, err))
+		return
+	}
+	cur.AllocationID = a.ID
+	if a.Done() {
+		e.allocationDoneLocked(cur, a)
+	}
+}
+
 func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 	if a.Failed() {
 		why := a.Failure
@@ -519,6 +556,18 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 		asset := e.market.BaseSymbol
 		if cur.Kind == ArbDefiSellKind {
 			asset = e.market.QuoteSymbol
+		}
+		if cur.allocListing.Symbol != "" {
+			asset = cur.allocListing.Symbol
+		}
+		// The exchange refuses a deposit that would leave CeFi's balance over what custody has
+		// allocated, and CeFi's balance moves with every fill while custody catches up only as trades
+		// settle. A deposit made in that gap is refused though nothing's wrong: try once more, after
+		// the fills have settled.
+		if a.Status == "rejected" && !cur.allocRetried && cur.allocListing.AssetID != "" {
+			cur.allocRetried, cur.AllocationID, cur.retryAt = true, "", time.Now().Add(allocRetryWait)
+			e.eventLocked("warn", fmt.Sprintf("DeFi %s: allocation %s; trying the %s again in %s, once recent CeFi fills have settled", cur.label(), why, asset, allocRetryWait))
+			return
 		}
 		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocation %s; the %s is in the wallet: allocate it from the console's Balances panel", why, asset))
 		return

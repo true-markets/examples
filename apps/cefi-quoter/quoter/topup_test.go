@@ -151,6 +151,8 @@ type fakeDefi struct {
 	// Chain): allocating it bridges to USDC, credited to the fake exchange's "usdc".
 	stable    *DefiListing
 	allocated []string // the symbol of every allocation
+	// rejectAllocs is how many allocations, from the first, the exchange rejects (crediting nothing).
+	rejectAllocs int
 }
 
 func (f *fakeDefi) Listing(_ context.Context, m Market) (DefiListing, error) {
@@ -200,6 +202,11 @@ func (f *fakeDefi) Allocate(_ context.Context, l DefiListing, amount decimal.Dec
 	}
 	f.n++
 	id := fmt.Sprint("a", f.n)
+	if f.rejectAllocs > 0 {
+		f.rejectAllocs--
+		f.log = append(f.log, "allocate rejected")
+		return Allocation{ID: id, Status: "rejected", Failure: "cefi REJECTED"}, nil
+	}
 	f.moves[id] = amount
 	f.log = append(f.log, "allocate")
 	f.allocated = append(f.allocated, l.Symbol)
