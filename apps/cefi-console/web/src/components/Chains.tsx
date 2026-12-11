@@ -1,14 +1,14 @@
 import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { QuoterDeskStatus, QuoterPeriod } from "../../../shared/api.ts";
+import type { QuoterDeskStatus, QuoterPeriod, QuoterPeriodPrice } from "../../../shared/api.ts";
 import { useAddQuoterChain, useRemoveQuoterChain } from "../api.ts";
 import { price as fmtPrice } from "../format.ts";
 import { Help } from "./help.tsx";
 import { Button, cx, Empty, inputClass, Panel } from "./ui.tsx";
 
 // The outcome chains the quoter follows. A chain (BTC-UD5M) lists one up/down market per period;
-// each is shown from its listing to its verdict, then drops off once it has paid out. Nothing is
-// quoted on them yet: this is what the quoter sees.
+// each is shown from its listing to its verdict, then drops off once it has paid out. Each is
+// priced, with the ladder the quoter would show; nothing is quoted on them yet.
 
 // What's next for a period, as of now: its open, then its expiry, then nothing.
 export function periodTiming(p: Pick<QuoterPeriod, "openTime" | "expiryTime">, now: number): string {
@@ -21,6 +21,19 @@ export function periodTiming(p: Pick<QuoterPeriod, "openTime" | "expiryTime">, n
   if (open > now) return `opens in ${left(open - now)}`;
   if (expiry > now) return `expires in ${left(expiry - now)}`;
   return "expired";
+}
+
+// One period's price as a line: fair value, then the best bid and ask the quoter would show.
+export function priceLine(pr: QuoterPeriodPrice): string {
+  if (pr.fair == null) return pr.problem ?? "not priced";
+  const side = (xs: string[]) => (xs.length ? xs[0] : "—");
+  return `fair ${pr.fair.toFixed(4)} · ${side(pr.bids)} / ${side(pr.asks)}`;
+}
+
+// The calibration score as shown: Brier over the notes scored, or nothing yet.
+export function brierLabel(brier: number | null | undefined, scored: number | undefined): string {
+  if (brier == null || !scored) return "Brier —";
+  return `Brier ${brier.toFixed(3)} (${scored})`;
 }
 
 const stateTone: Record<string, string> = {
@@ -48,6 +61,12 @@ export function ChainsPanel({ d }: { d: QuoterDeskStatus }) {
               <div className="flex items-center gap-2 px-3 pt-2 pb-1">
                 <span className="text-xs font-semibold">{c.name}</span>
                 <span className="num text-[11px] text-muted">{c.periods.length} live</span>
+                <span
+                  className="num text-[11px] text-muted"
+                  title="Mean squared error of fair value at open and each minute after, against the verdict, over every period scored: 0 is perfect, 0.25 is a coin flip"
+                >
+                  {brierLabel(c.brier, c.scored)}
+                </span>
                 <Button
                   className="ml-auto"
                   tone="ghost"
@@ -61,18 +80,34 @@ export function ChainsPanel({ d }: { d: QuoterDeskStatus }) {
               </div>
               {c.periods.length === 0 && <div className="px-3 pb-2 text-[11px] text-muted">No period listed (the chain may be paused)</div>}
               {c.periods.map((p) => (
-                <div key={p.instrumentId} className="num flex items-center gap-2 px-3 pb-1.5 text-[11px]">
-                  <span className="text-ink" title={`Instrument ${p.instrumentId}`}>
-                    {p.symbol.slice(c.name.length + 1)}
-                  </span>
-                  <span className={cx("font-semibold", stateTone[p.state] ?? "text-muted")}>{p.state}</span>
-                  {p.outcome && <span className="font-semibold">{p.outcome}</span>}
-                  <span className="text-muted" title="The index level the period is judged against, set when the market opens">
-                    {p.strike ? `K ${fmtPrice(p.strike)}` : "K —"}
-                  </span>
-                  <span className="ml-auto text-muted" title={`Opens ${new Date(p.openTime).toLocaleTimeString()}, expires ${new Date(p.expiryTime).toLocaleTimeString()}`}>
-                    {periodTiming(p, now)}
-                  </span>
+                <div key={p.instrumentId} className="px-3 pb-1.5">
+                  <div className="num flex items-center gap-2 text-[11px]">
+                    <span className="text-ink" title={`Instrument ${p.instrumentId}`}>
+                      {p.symbol.slice(c.name.length + 1)}
+                    </span>
+                    <span className={cx("font-semibold", stateTone[p.state] ?? "text-muted")}>{p.state}</span>
+                    {p.outcome && <span className="font-semibold">{p.outcome}</span>}
+                    <span className="text-muted" title="The index level the period is judged against, set when the market opens">
+                      {p.strike ? `K ${fmtPrice(p.strike)}` : "K —"}
+                    </span>
+                    <span className="ml-auto text-muted" title={`Opens ${new Date(p.openTime).toLocaleTimeString()}, expires ${new Date(p.expiryTime).toLocaleTimeString()}`}>
+                      {periodTiming(p, now)}
+                    </span>
+                  </div>
+                  {p.price && (
+                    <div
+                      className={cx("num text-[11px]", p.price.fair == null ? "text-sell" : "text-muted")}
+                      title={
+                        p.price.s != null
+                          ? `S ${fmtPrice(String(p.price.s))} (reference ${c.reference ?? ""} + basis), K ${p.price.k != null ? fmtPrice(String(p.price.k)) : "—"}, σ ${p.price.volPct.toFixed(0)}%/yr` +
+                            (p.price.windowMean != null ? `, window so far ${fmtPrice(String(p.price.windowMean))}` : "") +
+                            `\nShadow bids ${p.price.bids.join(" ") || "—"}\nShadow asks ${p.price.asks.join(" ") || "—"}`
+                          : undefined
+                      }
+                    >
+                      {priceLine(p.price)}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -111,7 +146,7 @@ function AddChain() {
         </Button>
       </div>
       <Help>
-        <p className="text-[11px] text-faint">Each period is picked up as the exchange lists it. Nothing is quoted on them yet.</p>
+        <p className="text-[11px] text-faint">Each period is picked up as the exchange lists it and priced against the exchange's index. Nothing is quoted on them yet.</p>
       </Help>
     </form>
   );

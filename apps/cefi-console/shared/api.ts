@@ -623,11 +623,33 @@ export interface QuoterPeriod {
   expiryTime: string;
   // YES, NO or VOID once decided.
   outcome?: string;
+  // The period priced, until it resolves. Older quoters don't send it.
+  price?: QuoterPeriodPrice;
+}
+
+// A period priced: the chance it resolves YES, what that's made of, and the ladder the quoter
+// would show around it (nothing is quoted yet).
+export interface QuoterPeriodPrice {
+  // Null when the period can't be priced; problem then says why.
+  fair: number | null;
+  problem?: string;
+  s: number | null; // the index level priced from: the reference plus its basis to the exchange's index
+  k: number | null; // the strike, or s before the period opens
+  tauSecs: number;
+  volPct: number; // σ, annualized
+  windowMean?: number; // the index's mean so far inside the settlement window
+  bids: string[]; // best first
+  asks: string[];
 }
 
 export interface QuoterChain {
   name: string;
   periods: QuoterPeriod[];
+  // Older quoters don't send these.
+  reference?: string;
+  // Mean squared error of every fair value noted against its verdict: 0 is perfect, 0.25 a coin flip.
+  brier?: number | null;
+  scored?: number;
 }
 
 export interface QuoterDeskStatus {

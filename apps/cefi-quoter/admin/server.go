@@ -29,6 +29,10 @@
 //	POST   /api/reset-rejects           reset every book's reject, error and rate-limit counts
 //	POST   /api/chains                  follow an outcome chain: {"chain": "BTC-UD5M"}; its periods
 //	                                    show in /api/status under "chains"
+//	GET    /api/chains/{chain}          one chain: each period priced (fair value, S, K, τ, σ, or why
+//	                                    it can't be priced), its shadow ladder, and the Brier score
+//	GET    /api/chains/{chain}/params   { params, schema }
+//	PATCH  /api/chains/{chain}/params   a partial update, e.g. {"spread": "0.03"}
 //	DELETE /api/chains/{chain}          stop following a chain
 //
 // When ADMIN_TOKEN is set every request needs "Authorization: Bearer <token>".
@@ -245,6 +249,40 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 		}
 		log.Info("chain added over the management API", "chain", name, "from", r.RemoteAddr)
 		writeJSON(w, http.StatusOK, map[string]string{"chain": name})
+	})
+	mux.HandleFunc("GET /api/chains/{chain}", func(w http.ResponseWriter, r *http.Request) {
+		c, ok := d.Chain(r.PathValue("chain"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": r.PathValue("chain") + " isn't followed"})
+			return
+		}
+		writeJSON(w, http.StatusOK, c)
+	})
+	mux.HandleFunc("GET /api/chains/{chain}/params", func(w http.ResponseWriter, r *http.Request) {
+		c, ok := d.Chain(r.PathValue("chain"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": r.PathValue("chain") + " isn't followed"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"params": c.Params, "schema": quoter.ChainSchema()})
+	})
+	mux.HandleFunc("PATCH /api/chains/{chain}/params", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		p, err := d.UpdateChainParams(r.PathValue("chain"), body)
+		if err != nil {
+			status := http.StatusBadRequest
+			if _, ok := d.Chain(r.PathValue("chain")); !ok {
+				status = http.StatusNotFound
+			}
+			fail(w, status, err)
+			return
+		}
+		log.Info("chain parameters changed over the management API", "chain", r.PathValue("chain"), "from", r.RemoteAddr)
+		writeJSON(w, http.StatusOK, map[string]any{"params": p})
 	})
 	mux.HandleFunc("DELETE /api/chains/{chain}", func(w http.ResponseWriter, r *http.Request) {
 		if err := d.RemoveChain(r.PathValue("chain")); err != nil {
