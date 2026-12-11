@@ -34,7 +34,7 @@ type chainState struct {
 	params  ChainParams
 	blend   reference.BlendConfig
 	periods map[string]Period // by instrument id
-	vol     volEstimate
+	vol     volEstimate       // of the exchange's index
 	// basis is the index minus the reference, smoothed: the reference moves the price between the
 	// index's once-a-second bars, and basis lines it up with the level the exchange judges by.
 	basis    float64
@@ -465,6 +465,10 @@ func (d *Desk) OnIndex(ix tm.Index) {
 		if !c.judgedBy(id) {
 			continue
 		}
+		// σ is measured on the index, the series that settles. The reference's blended mid,
+		// sampled each second, jitters as its sources' quotes move: on the local drill it read
+		// about twice the index's volatility, which pulled every price toward 0.5.
+		c.vol.add(end, last, float64(c.params.VolHalfLifeSecs))
 		if mid, ok := d.chainMidLocked(c, now); ok {
 			if b := last - mid; c.basisSet {
 				c.basis += basisWeight * (b - c.basis)
@@ -491,18 +495,6 @@ func (d *Desk) chainMidLocked(c *chainState, now time.Time) (float64, bool) {
 		return 0, false
 	}
 	return v.Mid.InexactFloat64(), true
-}
-
-// onChainTickLocked feeds a reference tick to the volatility of every chain priced from it.
-func (d *Desk) onChainTickLocked(t reference.Tick) {
-	for _, c := range d.chains {
-		if !c.blend.Has(t.Reference) {
-			continue
-		}
-		if mid, ok := d.chainMidLocked(c, t.Seen); ok {
-			c.vol.add(t.Seen, mid, float64(c.params.VolHalfLifeSecs))
-		}
-	}
 }
 
 // priceLocked prices one period of c at now.

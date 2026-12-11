@@ -294,7 +294,7 @@ Each period is priced: its **fair value** is the chance it resolves YES, which i
 - inside the window, part of the mean is already printed: the mean is (elapsed·A + τ·S) / W, where A is what the index has shown so far, and only the last τ seconds move, with variance (τ/W)²·σ²τ/3;
 - before the open the strike isn't known, so it's taken as S: about 0.5.
 
-S is the chain's reference blend (the sources found for the underlying: Coinbase, Hyperliquid and Kraken for BTC) plus a **basis**: the gap between the exchange's index and the reference, smoothed over its bars. The index arrives on the market WebSocket's `INDEX` channel, about once a second, for the observable each period names; the reference moves between bars. σ is the reference's realized volatility, an EWMA of its returns, with a floor and an override.
+S is the chain's reference blend (the sources found for the underlying: Coinbase, Hyperliquid and Kraken for BTC) plus a **basis**: the gap between the exchange's index and the reference, smoothed over its bars. The index arrives on the market WebSocket's `INDEX` channel, about once a second, for the observable each period names; the reference moves between bars. σ is the index's realized volatility, an EWMA of its returns bar to bar, with a floor and an override. It's measured on the index, not the reference: the blend's mid, sampled each second, jitters as its sources' quotes move, and read about twice the index's volatility.
 
 A period isn't priced, and says why, when the index is `STALE` or has sent no bar for 5 s, when the reference is stale or its sources disagree, or when the index and the reference sit further apart than the index guard.
 

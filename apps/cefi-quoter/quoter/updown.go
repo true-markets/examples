@@ -28,7 +28,7 @@ import (
 // ChainParams are one chain's pricing knobs. Like Params, each can be changed while the quoter runs.
 type ChainParams struct {
 	WindowSecs      int             `json:"windowSecs" param:"Settlement window|s|The stretch of index the strike and the verdict are each the mean of: the observable's W. 60 on UAT|1|3600"`
-	VolFloorPct     float64         `json:"volFloorPct" param:"Volatility floor|%/yr|The least volatility fair value is priced with, however quiet the reference has been|0|1000"`
+	VolFloorPct     float64         `json:"volFloorPct" param:"Volatility floor|%/yr|The least volatility fair value is priced with, however quiet the index has been|0|1000"`
 	VolOverridePct  float64         `json:"volOverridePct" param:"Volatility override|%/yr|Price with this volatility instead of the measured one. 0 measures it|0|1000"`
 	VolHalfLifeSecs int             `json:"volHalfLifeSecs" param:"Volatility half-life|s|How fast the measured volatility forgets: a move this long ago counts half as much as one now|10|86400"`
 	MaxIndexGapBps  float64         `json:"maxIndexGapBps" param:"Index guard|bps|Don't price while the exchange's index and the reference sit further apart than this: one of them is wrong|1|10000"`
@@ -97,11 +97,13 @@ func fairYes(s, k, sigma, tau, w, a, covered float64) float64 {
 }
 
 // volEstimate is realized volatility: an EWMA of squared log returns per second, sampled at most
-// once a second.
+// once a second. The EWMA is divided by the sum of its weights, so the first samples count
+// equally instead of the very first one standing in for a whole half-life of history.
 type volEstimate struct {
 	at        time.Time
 	last      float64
-	varPerSec float64
+	varPerSec float64 // the weighted sum; the estimate is varPerSec / weight
+	weight    float64
 	n         int
 }
 
@@ -118,12 +120,9 @@ func (v *volEstimate) add(t time.Time, px, halfLifeSecs float64) {
 		return
 	}
 	r := math.Log(px / v.last)
-	if inst := r * r / dt; v.n == 0 {
-		v.varPerSec = inst
-	} else {
-		lam := math.Exp(-dt * math.Ln2 / halfLifeSecs)
-		v.varPerSec = lam*v.varPerSec + (1-lam)*inst
-	}
+	lam := math.Exp(-dt * math.Ln2 / halfLifeSecs)
+	v.varPerSec = lam*v.varPerSec + (1-lam)*r*r/dt
+	v.weight = lam*v.weight + (1 - lam)
 	v.n++
 	v.at, v.last = t, px
 }
@@ -134,7 +133,11 @@ func (v *volEstimate) sigma(p ChainParams) float64 {
 	if p.VolOverridePct > 0 {
 		return p.VolOverridePct / 100 / math.Sqrt(secondsPerYear)
 	}
-	return math.Max(math.Sqrt(v.varPerSec), p.VolFloorPct/100/math.Sqrt(secondsPerYear))
+	measured := 0.0
+	if v.weight > 0 {
+		measured = math.Sqrt(v.varPerSec / v.weight)
+	}
+	return math.Max(measured, p.VolFloorPct/100/math.Sqrt(secondsPerYear))
 }
 
 // outcomeTick is the price increment of every outcome market.

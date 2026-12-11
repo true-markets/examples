@@ -288,8 +288,10 @@ func (cd *chainDesk) tick(mid float64) {
 	cd.OnTick(reference.Tick{Reference: "BTC-USD", Mid: m, Bid: m, Ask: m, Time: now, Seen: now})
 }
 
-func (cd *chainDesk) index(state string, last float64) {
-	now := time.Now()
+func (cd *chainDesk) index(state string, last float64) { cd.indexAt(state, last, time.Now()) }
+
+// indexAt sends the one-second bar ending at end.
+func (cd *chainDesk) indexAt(state string, last float64, now time.Time) {
 	l := strconv.FormatFloat(last, 'f', -1, 64)
 	cd.OnMarket(tm.Message{Channel: "INDEX", Update: "UPDATE", Data: json.RawMessage(fmt.Sprintf(
 		`{"observable_id": "77", "interval_start": "%d", "interval_end": "%d", "last": %q, "twap": %q, "settlement_value": "0", "state": %q}`,
@@ -413,5 +415,26 @@ func TestChainDropsNotesWithoutAVerdict(t *testing.T) {
 	cd.mu.Unlock()
 	if notes != 0 {
 		t.Fatalf("%d periods' notes kept", notes)
+	}
+}
+
+// σ is measured on the exchange's index, bar to bar; the reference's jitter doesn't move it.
+func TestChainVolatilityFollowsTheIndex(t *testing.T) {
+	cd, _ := pricedDesk(t, "")
+	t0 := time.Now().Add(time.Second) // after the bar pricedDesk sent: older bars are out of order
+	px := 100_100.0                   // where pricedDesk left the index
+	for i := 0; i <= 600; i++ {
+		cd.indexAt("ACTIVE", px, t0.Add(time.Duration(i)*time.Second))
+		cd.tick(100_000 * (1 + 0.01*float64(i%2))) // the reference jumps 1% every tick
+		if i%2 == 0 {
+			px *= 1.0001
+		} else {
+			px /= 1.0001
+		}
+	}
+	// 0.01% a second is 0.0001 per √s, about 56%/yr; the reference's jumps would read far higher.
+	want := 0.0001 * math.Sqrt(secondsPerYear) * 100
+	if got := cd.price(t).VolPct; math.Abs(got-want) > 1 {
+		t.Fatalf("σ = %.1f%%/yr, want the index's %.1f%%/yr", got, want)
 	}
 }

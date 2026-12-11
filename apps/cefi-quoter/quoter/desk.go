@@ -787,7 +787,6 @@ func (d *Desk) OnMarket(m tm.Message) {
 func (d *Desk) OnTick(t reference.Tick) {
 	d.mu.Lock()
 	d.latest[t.Reference] = t
-	d.onChainTickLocked(t)
 	var symbols []string
 	for sym, db := range d.books {
 		if db.blend.Has(t.Reference) {

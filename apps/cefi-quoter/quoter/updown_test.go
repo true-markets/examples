@@ -93,7 +93,18 @@ func TestVolEstimate(t *testing.T) {
 	if v.n != n {
 		t.Fatal("a sub-second tick was sampled")
 	}
-	// The floor holds when the reference is quiet; the override wins over both.
+	// Fresh, with a still first second and a minute of 0.1% moves after: the first sample doesn't
+	// stand in for half an hour of history, so σ is near the minute's 0.001 straight away.
+	var fresh volEstimate
+	q := 100.0
+	fresh.add(t0, q, 1800)
+	fresh.add(t0.Add(time.Second), q, 1800)
+	for i := 2; i <= 61; i++ {
+		q *= 1.001
+		fresh.add(t0.Add(time.Duration(i)*time.Second), q, 1800)
+	}
+	near(t, "σ after a minute", fresh.sigma(DefaultChainParams()), 0.001*math.Sqrt(60.0/61), 2e-5)
+	// The floor holds when the index is quiet; the override wins over both.
 	var quiet volEstimate
 	near(t, "floor", quiet.sigma(p)*math.Sqrt(secondsPerYear), 0.20, 1e-12)
 	p.VolOverridePct = 60
