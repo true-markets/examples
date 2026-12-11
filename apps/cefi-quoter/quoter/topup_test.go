@@ -57,6 +57,12 @@ func TestPlanTopUp(t *testing.T) {
 	if plan, _, _, blocker = planTopUp(in); plan != nil || !strings.Contains(blocker, "pre-check") {
 		t.Fatalf("pre-check: %+v %q", plan, blocker)
 	}
+	// A short sold 100 bps over the reference passes it: DeFi near the reference takes its profit.
+	in.AvgCost = d("50500")
+	if plan, _, _, blocker = planTopUp(in); plan == nil {
+		t.Fatalf("short sold over the reference: %q", blocker)
+	}
+	in.AvgCost = decimal.Zero
 	// Check now skips the pre-check.
 	in.Force = true
 	if plan, _, _, _ = planTopUp(in); plan == nil {
@@ -107,6 +113,18 @@ func TestJudgeQuote(t *testing.T) {
 	}
 	if _, reason := judgeQuote(q, ask, p, d("-0.009"), d("50500")); reason != "" {
 		t.Fatalf("under the sale price should buy: %q", reason)
+	}
+	// 40 bps under the ask, but 120 under what the short sold at: takes the short's profit.
+	p.TopUpBelowAvgSale = false
+	if _, reason := judgeQuote(q, d("50200"), p, d("-0.009"), d("50600")); reason != "" {
+		t.Fatalf("120 bps under the average sale should buy: %q", reason)
+	}
+	// Not when DeFi is over the CeFi ask (CeFi is the cheaper place to buy), nor when not short.
+	if _, reason := judgeQuote(q, d("49900"), p, d("-0.009"), d("50600")); !strings.Contains(reason, "average sale") {
+		t.Fatalf("over the CeFi ask: %q", reason)
+	}
+	if _, reason := judgeQuote(q, d("50200"), p, d("0.009"), d("50600")); !strings.Contains(reason, "needs 100") {
+		t.Fatalf("long: %q", reason)
 	}
 	q.Issues = []string{"high price impact"}
 	if _, reason := judgeQuote(q, ask, p, d("-0.009"), d("50500")); !strings.Contains(reason, "high price impact") {

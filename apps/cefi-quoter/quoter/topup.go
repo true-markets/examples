@@ -165,7 +165,8 @@ type topUpInput struct {
 	RefMid    decimal.Decimal
 	BestAsk   *decimal.Decimal
 	FreeQuote decimal.Decimal
-	Force     bool // check now: no pre-check against the reference
+	AvgCost   decimal.Decimal // what the short was sold at, on average
+	Force     bool            // check now: no pre-check against the reference
 }
 
 type topUpPlan struct {
@@ -195,7 +196,15 @@ func planTopUp(in topUpInput) (plan *topUpPlan, shortPct, askOverRef *float64, b
 	case !in.RefMid.IsPositive():
 		return nil, shortPct, askOverRef, "no reference price"
 	case !in.Force && p.TopUpRefCheckBps > 0 && *askOverRef < p.TopUpRefCheckBps:
-		return nil, shortPct, askOverRef, fmt.Sprintf("CeFi ask only %.0f bps over the reference (pre-check needs %.0f)", *askOverRef, p.TopUpRefCheckBps)
+		// The short sold well over the reference is worth a quote too: buying back on DeFi near the
+		// reference takes that profit (see judgeQuote).
+		avgOver := 0.0
+		if in.AvgCost.IsPositive() {
+			avgOver = in.AvgCost.Sub(in.RefMid).Div(in.RefMid).Mul(tenK).InexactFloat64()
+		}
+		if avgOver < p.TopUpRefCheckBps {
+			return nil, shortPct, askOverRef, fmt.Sprintf("CeFi ask only %.0f bps and the average sale %.0f bps over the reference (pre-check needs %.0f)", *askOverRef, avgOver, p.TopUpRefCheckBps)
+		}
 	}
 	// Buy back from where the position is to the target.
 	target := p.MaxPosition.Mul(decimal.NewFromFloat(p.TopUpTargetPct / 100)).Neg()
@@ -219,7 +228,10 @@ func planTopUp(in topUpInput) (plan *topUpPlan, shortPct, askOverRef *float64, b
 }
 
 // judgeQuote decides on a DeFi quote: buy, or why not. edge is how far the DeFi price sits under
-// the CeFi best ask, in bps of the DeFi price.
+// the CeFi best ask, in bps of the DeFi price. The edge is met either way:
+//   - under the CeFi ask by TopUpMinEdgeBps: cheaper than buying the base back on CeFi, or
+//   - under what the short sold at by TopUpMinEdgeBps, and not over the CeFi ask: it takes the
+//     short's profit, at no worse a price than CeFi's.
 func judgeQuote(q DefiQuote, ask decimal.Decimal, p Params, position, avgCost decimal.Decimal) (edge *float64, reason string) {
 	price := q.Price()
 	if price.IsPositive() && ask.IsPositive() {
@@ -235,12 +247,24 @@ func judgeQuote(q DefiQuote, ask decimal.Decimal, p Params, position, avgCost de
 		return edge, "the quote buys nothing"
 	case !ask.IsPositive():
 		return edge, "no CeFi ask to compare with"
-	case *edge < p.TopUpMinEdgeBps:
-		return edge, fmt.Sprintf("DeFi %s is %.0f bps under the CeFi ask %s; needs %.0f", price.StringFixed(4), *edge, ask, p.TopUpMinEdgeBps)
+	case *edge < p.TopUpMinEdgeBps && !(*edge >= 0 && underAvgSale(price, position, avgCost) >= p.TopUpMinEdgeBps):
+		why := fmt.Sprintf("DeFi %s is %.0f bps under the CeFi ask %s", price.StringFixed(4), *edge, ask)
+		if position.IsNegative() && avgCost.IsPositive() {
+			why += fmt.Sprintf(" and %.0f bps under the average sale %s", underAvgSale(price, position, avgCost), avgCost.StringFixed(4))
+		}
+		return edge, fmt.Sprintf("%s; needs %.0f", why, p.TopUpMinEdgeBps)
 	case p.TopUpBelowAvgSale && position.IsNegative() && avgCost.IsPositive() && !price.LessThan(avgCost):
 		return edge, fmt.Sprintf("DeFi %s isn't under the average sale price %s", price.StringFixed(4), avgCost.StringFixed(4))
 	}
 	return edge, ""
+}
+
+// underAvgSale is how far price sits under what a short sold at, in bps of price; 0 when not short.
+func underAvgSale(price, position, avgCost decimal.Decimal) float64 {
+	if !position.IsNegative() || !avgCost.IsPositive() || !price.IsPositive() {
+		return 0
+	}
+	return avgCost.Sub(price).Div(price).Mul(tenK).InexactFloat64()
 }
 
 // --- the loop ---------------------------------------------------------------------------------------
@@ -287,7 +311,7 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 
 // topUpInputLocked gathers what planTopUp needs.
 func (e *Engine) topUpInputLocked() topUpInput {
-	in := topUpInput{Position: e.pos.qty, BestAsk: e.bestAsk, FreeQuote: e.ledger.Free(e.market.QuoteAssetID)}
+	in := topUpInput{Position: e.pos.qty, BestAsk: e.bestAsk, FreeQuote: e.ledger.Free(e.market.QuoteAssetID), AvgCost: e.pos.avgCost}
 	if e.ref != nil {
 		in.RefMid = e.ref.Mid
 	}
