@@ -29,6 +29,8 @@ type PlanInput struct {
 	BestBid      *decimal.Decimal
 	BestAsk      *decimal.Decimal
 	ThresholdBps float64
+	// MinMove is the least price change worth a modify, on top of ThresholdBps; zero is any.
+	MinMove decimal.Decimal
 	// CoolingDown reports a level that was just rejected, so we don't re-create it every cycle.
 	CoolingDown func(Side, int) bool
 	// Inc is the book's increments at a price; nil is the spot table (IncrementsFor).
@@ -125,7 +127,8 @@ func Plan(in PlanInput) []Step {
 				continue // wait for the answer to the request already out
 			}
 			current := o.EffectivePrice()
-			move := !price.Equal(current) && bpsBetween(current, price) >= in.ThresholdBps
+			move := !price.Equal(current) && bpsBetween(current, price) >= in.ThresholdBps &&
+				price.Sub(current).Abs().GreaterThanOrEqual(in.MinMove)
 			// The exchange takes a modify's quantity as the order's new total, filled part
 			// included, so to rest `qty` we ask for qty + executed.
 			newTotal := qty.Add(o.Executed)

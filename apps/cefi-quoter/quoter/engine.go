@@ -523,6 +523,7 @@ func (e *Engine) cycle(ctx context.Context) {
 		BestBid:      e.bestBid,
 		BestAsk:      e.bestAsk,
 		ThresholdBps: p.ModifyThresholdBps,
+		MinMove:      e.minMoveLocked(),
 		CoolingDown:  e.coolingDownLocked,
 		Inc:          e.inc,
 	}

@@ -357,15 +357,20 @@ func (c *REST) ClientFees(ctx context.Context) (*ClientFees, error) {
 
 // Balances is one CeFi client's balances (GET /balances).
 type Balances struct {
-	FeesHold      string `json:"fees_hold"`
-	UnsettledFees string `json:"unsettled_fees"`
-	Balances      []struct {
-		AssetID      Str    `json:"asset_id"`
-		Balance      string `json:"balance"`
-		Unsettled    string `json:"unsettled"`
-		OrderHold    string `json:"order_hold"`
-		TransferHold string `json:"transfer_hold"`
-	} `json:"balances"`
+	FeesHold      string       `json:"fees_hold"`
+	UnsettledFees string       `json:"unsettled_fees"`
+	Balances      []BalanceRow `json:"balances"`
+}
+
+// BalanceRow is one asset's balance.
+type BalanceRow struct {
+	AssetID      Str    `json:"asset_id"`
+	Balance      string `json:"balance"`
+	Unsettled    string `json:"unsettled"`
+	OrderHold    string `json:"order_hold"`
+	TransferHold string `json:"transfer_hold"`
+	// Kind is ASSET, or POSITION for an outcome market's YES or NO shares.
+	Kind string `json:"kind"`
 }
 
 func (c *REST) Balances(ctx context.Context) (*Balances, error) {

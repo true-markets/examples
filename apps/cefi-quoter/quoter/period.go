@@ -72,9 +72,20 @@ func periodParams() Params {
 		SizeUnit: SizeInBase,
 		// The desk pushes a price every desk cycle; three missed means it has stopped.
 		RefStaleMs: 1000,
-		// Outcome prices sit on a 0.0001 tick: every tick is a move worth making.
+		// Moves are measured in ticks instead: the chain's RequoteTicks (see minMoveLocked).
 		ModifyThresholdBps: 0,
+		// Fair value moves with every reference tick; the desk pushes it every 250ms.
+		MinRequoteMs: 250,
 	}
+}
+
+// minMoveLocked is the least price change a modify is worth: the chain's RequoteTicks on an
+// outcome period, nothing on a spot book (its ModifyThresholdBps does the job there).
+func (e *Engine) minMoveLocked() decimal.Decimal {
+	if e.outcome == nil {
+		return decimal.Zero
+	}
+	return outcomeTick.Mul(decimal.NewFromInt(int64(e.outcome.in.Params.RequoteTicks)))
 }
 
 // OnOutcome takes the desk's latest price for the period. fair becomes the engine's reference, so

@@ -135,8 +135,15 @@ func (l *Ledger) OnBalances(b *tm.Balances) {
 			la = &ledgerAsset{}
 			l.assets[id] = la
 		}
+		balance := dec(a.Balance)
+		if a.Kind == "POSITION" {
+			// Shares a fill just gave sit in unsettled until the exchange settles them, and the
+			// exchange already lets a CLOSE_ON_FILL hold them: they're held, and spendable.
+			spendable = spendable.Add(decimal.Max(dec(a.Unsettled), decimal.Zero))
+			balance = balance.Add(dec(a.Unsettled))
+		}
 		la.spendable = spendable
-		la.balance = dec(a.Balance)
+		la.balance = balance
 		la.foreign = decimal.Max(dec(a.OrderHold).Sub(l.oursLocked(id)), decimal.Zero)
 		la.fetched = true
 	}

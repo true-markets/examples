@@ -254,13 +254,7 @@ func (f *fakeExchange) Balances(context.Context) (*tm.Balances, error) {
 	defer f.mu.Unlock()
 	b := &tm.Balances{}
 	for asset, total := range f.balances {
-		b.Balances = append(b.Balances, struct {
-			AssetID      tm.Str `json:"asset_id"`
-			Balance      string `json:"balance"`
-			Unsettled    string `json:"unsettled"`
-			OrderHold    string `json:"order_hold"`
-			TransferHold string `json:"transfer_hold"`
-		}{AssetID: tm.Str(asset), Balance: total.String(), OrderHold: total.Sub(f.freeLocked(asset)).String()})
+		b.Balances = append(b.Balances, tm.BalanceRow{AssetID: tm.Str(asset), Balance: total.String(), OrderHold: total.Sub(f.freeLocked(asset)).String()})
 	}
 	return b, nil
 }
@@ -498,13 +492,7 @@ func TestLedgerReserve(t *testing.T) {
 	l.Register(a, "btc", "usdc")
 	l.Register(b, "eth", "usdc")
 	bal := &tm.Balances{}
-	bal.Balances = append(bal.Balances, struct {
-		AssetID      tm.Str `json:"asset_id"`
-		Balance      string `json:"balance"`
-		Unsettled    string `json:"unsettled"`
-		OrderHold    string `json:"order_hold"`
-		TransferHold string `json:"transfer_hold"`
-	}{AssetID: "usdc", Balance: "1000", OrderHold: "100"}) // 100 held by an order that isn't ours
+	bal.Balances = append(bal.Balances, tm.BalanceRow{AssetID: "usdc", Balance: "1000", OrderHold: "100"}) // 100 held by an order that isn't ours
 	l.OnBalances(bal)
 	if !l.Free("usdc").Equal(d("900")) {
 		t.Fatalf("free %s", l.Free("usdc"))
@@ -614,4 +602,28 @@ func TestUnfundedProfitTakePullsTheOutermostQuote(t *testing.T) {
 	// That ask is canceled. (The ladder then places a new L2, which is fine: the take runs first
 	// on the next cycle and reserves the freed coins before the ladder can.)
 	waitFor(t, "the outermost ask pulled", func() bool { _, ok := e.book.Get(outer); return !ok })
+}
+
+// A fill's YES or NO shares sit in unsettled until the exchange settles them; the exchange lets a
+// CLOSE_ON_FILL hold them meanwhile, so the ledger counts them. (A drill found 50 NO unsettled
+// for minutes after an OPEN_ON_FILL fill: the quoter saw none and posted no CLOSE_ON_FILL bids.)
+// Unsettled quote still waits for settlement, as before.
+func TestLedgerCountsUnsettledShares(t *testing.T) {
+	l := NewLedger()
+	b := NewBook("cq", "1")
+	l.RegisterOutcome(b, "yes", "usdc", "no")
+	var bal tm.Balances
+	if err := json.Unmarshal([]byte(`{"balances": [
+		{"asset_id": "usdc", "balance": "5000", "unsettled": "-10.5", "order_hold": "0", "kind": "ASSET"},
+		{"asset_id": "no", "balance": "0", "unsettled": "50", "order_hold": "0", "kind": "POSITION"},
+		{"asset_id": "yes", "balance": "0", "unsettled": "0", "order_hold": "0", "kind": "POSITION"}]}`), &bal); err != nil {
+		t.Fatal(err)
+	}
+	l.OnBalances(&bal)
+	if n, ok := l.Balance("no"); !ok || !n.Equal(d("50")) {
+		t.Fatalf("NO held %s", n)
+	}
+	if !l.Budget(b, "no", decimal.Zero).Equal(d("50")) || !l.Free("usdc").Equal(d("4989.5")) {
+		t.Fatalf("NO budget %s, USDC free %s", l.Budget(b, "no", decimal.Zero), l.Free("usdc"))
+	}
 }

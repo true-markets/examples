@@ -45,6 +45,7 @@ type ChainParams struct {
 	ChainMaxPosition decimal.Decimal `json:"chainMaxPosition" param:"Chain cap|shares|Most the chain's live periods may hold together, net: they all bet on the same move. 0 turns it off|0|"`
 	PullBufferSecs   int             `json:"pullBufferSecs" param:"Pull buffer|s|Quotes come down this long before the settlement window starts, and stay down to expiry|0|3600"`
 	WidenSecs        int             `json:"widenSecs" param:"Widen below|s|With less than this to expiry the spread widens in proportion: at half of it, twice as wide. 0 never widens|0|86400"`
+	RequoteTicks     int             `json:"requoteTicks" param:"Requote after|ticks|Leave an order alone until its price is this many 0.0001 ticks off. Lower tracks fair value closer, higher sends fewer modifies|0|1000"`
 }
 
 // DefaultChainParams are what a new chain starts with.
@@ -54,7 +55,7 @@ func DefaultChainParams() ChainParams {
 		Spread: decimal.RequireFromString("0.02"), Step: decimal.RequireFromString("0.01"), Levels: 3,
 		PMin: decimal.RequireFromString("0.02"),
 		Size: decimal.NewFromInt(50), MaxPosition: decimal.NewFromInt(300), Skew: decimal.RequireFromString("0.02"),
-		MaxLoss: decimal.NewFromInt(150), ChainMaxPosition: decimal.NewFromInt(600), PullBufferSecs: 10, WidenSecs: 150,
+		MaxLoss: decimal.NewFromInt(150), ChainMaxPosition: decimal.NewFromInt(600), PullBufferSecs: 10, WidenSecs: 150, RequoteTicks: 10,
 	}
 }
 

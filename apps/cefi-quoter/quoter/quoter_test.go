@@ -322,3 +322,19 @@ func TestEmptySideReason(t *testing.T) {
 		}
 	}
 }
+
+// An outcome order isn't modified for a move under MinMove (the chain's RequoteTicks): fair value
+// moves with every reference tick, and each tick-sized chase would be a request.
+func TestPlanMinMoveSkipsSmallMoves(t *testing.T) {
+	orders := []Order{resting("b0", Buy, 0, "0.5500", "50")}
+	plan := func(price string) []Step {
+		return Plan(PlanInput{Bids: []Target{{Buy, 0, d(price), d("50"), false, Plain}}, Orders: orders,
+			MinMove: d("0.001"), Inc: OutcomeIncrements})
+	}
+	if steps := plan("0.5509"); len(steps) != 0 {
+		t.Fatalf("9 ticks moved the order: %+v", steps)
+	}
+	if steps := plan("0.5490"); len(steps) != 1 || steps[0].Kind != Modify || !steps[0].Price.Equal(d("0.549")) {
+		t.Fatalf("10 ticks: %+v", steps)
+	}
+}

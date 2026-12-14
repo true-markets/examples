@@ -382,13 +382,7 @@ func (x *Exchange) Balances(context.Context) (*tm.Balances, error) {
 	}
 	b := &tm.Balances{}
 	for asset, total := range x.balances {
-		b.Balances = append(b.Balances, struct {
-			AssetID      tm.Str `json:"asset_id"`
-			Balance      string `json:"balance"`
-			Unsettled    string `json:"unsettled"`
-			OrderHold    string `json:"order_hold"`
-			TransferHold string `json:"transfer_hold"`
-		}{AssetID: tm.Str(asset), Balance: total.String(), OrderHold: held[asset].String()})
+		b.Balances = append(b.Balances, tm.BalanceRow{AssetID: tm.Str(asset), Balance: total.String(), OrderHold: held[asset].String()})
 	}
 	return b, nil
 }

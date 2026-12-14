@@ -334,6 +334,7 @@ The ladder is the shadow ladder above, sized and limited per period:
 - **Max loss**: what the period would lose if it settled against the position, counting what it has made or lost already, stays under `maxLoss`. New shares count at fair value; the open position at its average cost, or at the worst cost if that isn't known.
 - **Expiry**: within `widenSecs` of expiry the spread widens in proportion (at half of it, twice as wide). Quotes come down `pullBufferSecs` before the settlement window opens, and stay down.
 - A plain bid and an `OPEN_ON_FILL` ask both hold USDC: with both quoting, each gets half the budget.
+- **Requote**: an order is left alone until its price is `requoteTicks` ticks off (10, 0.001), and order changes go out at most every 250 ms. Fair value moves with every reference tick; tracking each one cost about 13 modifies a second on the local drill.
 
 Quotes also come down when the period can't be priced, or isn't `ACTIVE`. An engine stays until its period has paid out and its last order is gone. The panel shows each period's orders, its YES and NO, and why it isn't quoting, if it isn't. A period's PnL and fills are kept in the state file across restarts (its max loss counts them); its orders aren't: the engine reads back what's resting and cancels what it doesn't know. Fills on its orders while the quoter is down show up in its shares, not in its PnL.
 
