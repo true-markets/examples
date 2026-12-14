@@ -8,6 +8,8 @@ import { price as fmtPrice, qty as fmtQty, usd } from "../format.ts";
 import { store, useMarket } from "../store.ts";
 import { sizeOrder, type SizeUnit } from "../order-size.ts";
 import { useUi } from "../ui-state.tsx";
+import { MiniBook } from "./MiniBook.tsx";
+import { usePhone } from "./Phone.tsx";
 import { Button, Field, Modal, Panel, Segmented, cx, inputClass } from "./ui.tsx";
 
 type Venue = "CEFI" | "DEFI";
@@ -17,6 +19,7 @@ type Venue = "CEFI" | "DEFI";
 // market swaps on the asset's DeFi listing: quoted first, then signed by the server and executed.
 export function Ticket() {
   const { symbol, ticket } = useUi();
+  const phone = usePhone();
   const { data: session } = useSession();
   const { data: instruments } = useInstruments();
   useMarket();
@@ -55,6 +58,15 @@ export function Ticket() {
       if (!halted) setVenue("CEFI");
     }
     if (ticket.side) setSide(ticket.side);
+    // A takeout: the size down to that price, in the unit the ticket is in, IOC so nothing left over
+    // rests, and never post-only (it would be refused). In USD it's the quantity at the limit price,
+    // rounded up to the cent, so it sizes back to the same quantity.
+    if (ticket.qty) {
+      const px = Number(ticket.price);
+      setQty(unit === "USD" && px > 0 ? (Math.ceil(Number(ticket.qty) * px * 100) / 100).toFixed(2) : ticket.qty);
+      setTif("IOC");
+      setPostOnly(false);
+    }
   }, [ticket]);
 
   useEffect(() => setArmed(false), [side, type, tif, qty, price, symbol, venue, unit]);
@@ -161,6 +173,9 @@ export function Ticket() {
           ))}
         </div>
 
+        {/* On a phone the book is another pane, so a short one shows here. */}
+        {phone && !onDefi && symbol && <MiniBook symbol={symbol} unit={unit} />}
+
         {onDefi ? (
           <>
             <p className="text-[11px] leading-relaxed text-muted">
@@ -171,12 +186,16 @@ export function Ticket() {
         ) : (
           <>
             <div className="flex items-center gap-2">
-              <Segmented value={type} onChange={setType} options={[{ value: "LIMIT", label: "Limit" }, { value: "MARKET", label: "Market" }]} />
-              {type === "LIMIT" && <Segmented value={tif} onChange={setTif} options={[{ value: "GTC", label: "GTC" }, { value: "IOC", label: "IOC" }]} />}
+              {/* On a phone the amount's unit sits up here, over the amount, to save a line. */}
+              {phone && <UnitPicker unit={unit} setUnit={setUnit} base={baseSymbol} />}
+              <span className={cx("flex items-center gap-2", phone && "ml-auto")}>
+                <Segmented value={type} onChange={setType} options={[{ value: "LIMIT", label: "Limit" }, { value: "MARKET", label: "Market" }]} />
+                {type === "LIMIT" && <Segmented value={tif} onChange={setTif} options={[{ value: "GTC", label: "GTC" }, { value: "IOC", label: "IOC" }]} />}
+              </span>
             </div>
             {/* Bottom-aligned, so the two inputs line up under labels of different heights. */}
             <div className="grid grid-cols-2 items-end gap-2">
-              <AmountField unit={unit} setUnit={setUnit} base={baseSymbol} value={qty} onChange={setQty} />
+              <AmountField unit={unit} setUnit={setUnit} base={baseSymbol} value={qty} onChange={setQty} inlineUnit={phone} />
               <Field label="Limit price">
                 <input
                   className={inputClass}
@@ -229,21 +248,30 @@ export function Ticket() {
 }
 
 // The amount input with its unit: USD by default, or a quantity of the asset.
-function AmountField({ unit, setUnit, base, value, onChange }: { unit: SizeUnit; setUnit: (u: SizeUnit) => void; base: string; value: string; onChange: (v: string) => void }) {
+function UnitPicker({ unit, setUnit, base }: { unit: SizeUnit; setUnit: (u: SizeUnit) => void; base: string }) {
+  return (
+    <Segmented<SizeUnit>
+      value={unit}
+      onChange={setUnit}
+      options={[
+        { value: "USD", label: "USD" },
+        { value: "QTY", label: base || "Qty" },
+      ]}
+    />
+  );
+}
+
+// inlineUnit: the unit picker is elsewhere (beside the order type, on a phone), so only the label shows.
+function AmountField({ unit, setUnit, base, value, onChange, inlineUnit }: { unit: SizeUnit; setUnit: (u: SizeUnit) => void; base: string; value: string; onChange: (v: string) => void; inlineUnit?: boolean }) {
   return (
     <div>
       <div className="mb-1 flex items-center">
         <span className="text-[11px] font-medium text-muted">{unit === "USD" ? "Amount (USD)" : `Quantity (${base})`}</span>
-        <span className="ml-auto">
-          <Segmented<SizeUnit>
-            value={unit}
-            onChange={setUnit}
-            options={[
-              { value: "USD", label: "USD" },
-              { value: "QTY", label: base || "Qty" },
-            ]}
-          />
-        </span>
+        {!inlineUnit && (
+          <span className="ml-auto">
+            <UnitPicker unit={unit} setUnit={setUnit} base={base} />
+          </span>
+        )}
       </div>
       <input className={inputClass} value={value} onChange={(e) => onChange(e.target.value)} placeholder={unit === "USD" ? "$0.00" : "0.00"} inputMode="decimal" aria-label={unit === "USD" ? "Amount in USD" : `Quantity of ${base}`} />
     </div>

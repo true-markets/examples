@@ -71,12 +71,12 @@ func run() error {
 	defer stop()
 
 	// Rate limits saved from the management API win over .env's.
-	settings := quoter.Settings{OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin}
+	settings := quoter.Settings{OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin, DefiQuotesPerMin: cfg.DefiQuotesPerMin}
 	saved, dropped, err := loadBooks(cfg.BooksFile, cfg.Params, &settings)
 	if err != nil {
 		return err
 	}
-	cfg.OrderRate, cfg.OrderRatePerMin = settings.OrderRate, settings.OrderRatePerMin
+	cfg.OrderRate, cfg.OrderRatePerMin, cfg.DefiQuotesPerMin = settings.OrderRate, settings.OrderRatePerMin, settings.DefiQuotesPerMin
 	for _, w := range dropped {
 		log.Warn(w) // the file is rewritten without it the next time a book changes
 	}
@@ -136,6 +136,7 @@ func run() error {
 	dc.IDPrefix = cfg.IDPrefix
 	dc.OrderRate = cfg.OrderRate
 	dc.OrderRatePerMin = cfg.OrderRatePerMin
+	dc.DefiQuotesPerMin = cfg.DefiQuotesPerMin
 	dc.Defaults = cfg.Params
 	dc.CheckReference = reference.Check
 	dc.Subscribe = ticker.Add
@@ -235,6 +236,7 @@ func run() error {
 func paperVenue(cfg Config, log *slog.Logger) (*venue, *paper.Exchange) {
 	x := paper.New("USDC", cfg.PaperBalances)
 	x.MakerFeeBps, x.TakerFeeBps = cfg.PaperMakerFeeBps, cfg.PaperTakerFeeBps
+	x.StuckBidBps, x.StuckAskBps, x.StuckUSD = cfg.PaperStuckBidBps, cfg.PaperStuckAskBps, cfg.PaperStuckUSD
 	var parts []string
 	for asset, amt := range cfg.PaperBalances {
 		parts = append(parts, amt.String()+" "+asset)
@@ -248,6 +250,7 @@ func paperVenue(cfg Config, log *slog.Logger) (*venue, *paper.Exchange) {
 		desk: quoter.DeskConfig{
 			Mode: "paper", Environment: "paper", ClientID: "paper", Transport: "paper",
 			Catalog: x.Listings(), Venue: x, NewTransport: x.Transport,
+			Defi: x.Defi(cfg.PaperDefiGapBps),
 		},
 		onTick: x.OnTick,
 		done:   done,
@@ -309,6 +312,8 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 	v.desk = quoter.DeskConfig{
 		Mode: "live", Environment: cfg.Environment, ClientID: clientID, Transport: cfg.Transport,
 		Catalog: catalog, Venue: rest,
+		// DeFi top-ups go through the gateway, signed by the same key.
+		Defi: &quoter.GatewayDefi{Gateway: tm.NewGateway(hosts.Gateway, tokens, key)},
 	}
 	var fixSession *fix.Session
 	if cfg.Transport == "fix" {
@@ -371,6 +376,7 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 			return nil
 		}
 		fixSession.OnCancelReject = d.OnCancelReject
+		fixSession.OnGapFill = d.OnGapFill
 		fixSession.OnExecutionReport = func(m fix.Message) {
 			if m.Get(150) == "8" {
 				log.Warn("FIX order rejected", "clOrdID", m.Get(11), "text", m.Get(58))

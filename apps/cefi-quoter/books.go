@@ -107,6 +107,12 @@ func loadBooks(path string, defaults quoter.Params, settings *quoter.Settings) (
 		if _, set := keys["takeMaxSize"]; !set && p.SizeUnit == quoter.SizeInBase && defaults.SizeUnit != quoter.SizeInBase {
 			p.TakeMaxSize = baseTakeSize(p)
 		}
+		// Books saved before the arb had its own check interval used the top-up's for both. Keep it.
+		if _, set := keys["arbCheckSecs"]; !set {
+			if _, had := keys["topUpCheckSecs"]; had {
+				p.ArbCheckSecs = p.TopUpCheckSecs
+			}
+		}
 		blend := b.Blend
 		if blend == nil && b.Reference != "" {
 			single := reference.Single(b.Reference)

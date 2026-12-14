@@ -239,6 +239,21 @@ func (f *fakeExchange) ActiveOrders(context.Context) ([]tm.RestOrder, error) {
 	return out, nil
 }
 
+func (f *fakeExchange) CancelOrderByID(_ context.Context, orderID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log = append(f.log, "cancel-by-id")
+	for ext, o := range f.orders {
+		if string(o.dc.OrderID) == orderID {
+			o.dc.Status, o.dc.EventType, o.dc.LeavesQty = "CANCELED", "CANCELED", "0"
+			delete(f.orders, ext)
+			f.send(o.dc)
+			return nil
+		}
+	}
+	return &tm.APIError{Status: 404, Message: "not found"}
+}
+
 var testCatalog = []Listing{
 	{Symbol: "BTC-USDC", InstrumentID: "7", BaseAssetID: "btc", QuoteAssetID: "usdc", BaseSymbol: "BTC", QuoteSymbol: "USDC", Reference: "BTC-USD"},
 	{Symbol: "ETH-USDC", InstrumentID: "8", BaseAssetID: "eth", QuoteAssetID: "usdc", BaseSymbol: "ETH", QuoteSymbol: "USDC", Reference: "ETH-USD"},
@@ -574,4 +589,48 @@ func TestUnfundedProfitTakePullsTheOutermostQuote(t *testing.T) {
 	// That ask is canceled. (The ladder then places a new L2, which is fine: the take runs first
 	// on the next cycle and reserves the freed coins before the ladder can.)
 	waitFor(t, "the outermost ask pulled", func() bool { _, ok := e.book.Get(outer); return !ok })
+}
+
+// After a FIX gap-fill the exchange skipped requests we sent: every order is canceled by its
+// exchange order id and the ladder is quoted afresh.
+func TestEngineGapFillRequotesFresh(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "1", "usdc": "100000"})
+	desk := startDesk(t, fx)
+	e := addBook(t, desk, "BTC-USDC", testParams())
+	tick(desk, "BTC-USD", "50000")
+	e.SetEnabled(true)
+	waitFor(t, "six resting orders", func() bool { return fx.resting("") == 6 && e.book.Len() == 6 && settled(e) })
+	before := map[string]bool{}
+	for _, o := range e.book.Snapshot() {
+		before[o.ExternalID] = true
+	}
+
+	desk.OnGapFill(10, 20)
+	waitFor(t, "fresh ladder", func() bool {
+		return fx.counts()["cancel-by-id"] == 6 && fx.counts()["create"] == 12 && fx.resting("") == 6 && e.book.Len() == 6 && e.book.LostCount() == 0
+	})
+	for _, o := range e.book.Snapshot() {
+		if before[o.ExternalID] {
+			t.Fatalf("order %s survived the gap-fill", o.ExternalID)
+		}
+	}
+}
+
+// A replace refused as "Unknown order": that one order is canceled by order id and re-created.
+func TestEngineUnknownOrderRequotesThatLevel(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "1", "usdc": "100000"})
+	desk := startDesk(t, fx)
+	e := addBook(t, desk, "BTC-USDC", testParams())
+	tick(desk, "BTC-USD", "50000")
+	e.SetEnabled(true)
+	waitFor(t, "six resting orders", func() bool { return fx.resting("") == 6 && e.book.Len() == 6 && settled(e) })
+	victim := e.book.Snapshot()[0]
+
+	desk.OnCancelReject(victim.ExternalID, "", "2", "Unknown order")
+	waitFor(t, "level re-created", func() bool {
+		return fx.counts()["cancel-by-id"] == 1 && fx.counts()["create"] == 7 && fx.resting("") == 6 && e.book.Len() == 6 && e.book.LostCount() == 0
+	})
+	if _, ok := e.book.Get(victim.ExternalID); ok {
+		t.Fatal("the unknown order is still on the book")
+	}
 }

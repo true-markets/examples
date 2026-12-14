@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CancelResult, OrderRow } from "../shared/api.ts";
+import type { CancelResult, DefiHistory, OrderRow } from "../shared/api.ts";
 import { createApp } from "./app.ts";
 import { SimBackend } from "./sim/backend.ts";
 import { SimExchange } from "./sim/exchange.ts";
@@ -101,6 +101,11 @@ describe("routes on the simulator", () => {
     const done = await req<{ status: string; executedQty: string }>("GET", `/api/defi/${q.body.orderId}`);
     expect(done.body.status).toBe("complete");
     expect(Number(done.body.executedQty)).toBeGreaterThan(0);
+    // It's listed with the orders and fills, on its book, as DeFi.
+    const history = await req<DefiHistory>("GET", "/api/defi/orders");
+    expect(history.body.orders).toEqual([expect.objectContaining({ orderId: q.body.orderId, symbol: "TSLA-USDC", status: "FILLED", venue: "defi" })]);
+    expect(history.body.fills).toEqual([expect.objectContaining({ id: `defi:${q.body.orderId}`, side: "BUY" })]);
+    expect(Number(history.body.fills[0]!.qty)).toBeCloseTo(Number(done.body.executedQty), 3);
     // An unfundable quote comes back without an order to execute.
     const big = await req<{ executable: boolean; issues: string[] }>("POST", "/api/defi/quote", { symbol: "TSLA-USDC", side: "BUY", qty: "99999999" });
     expect(big.body).toMatchObject({ executable: false, issues: ["Insufficient balance"] });

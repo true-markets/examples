@@ -21,6 +21,20 @@ func testParams() Params {
 	}
 }
 
+func TestSizeUpToMin(t *testing.T) {
+	for _, c := range []struct{ price, size, want string }{
+		{"50000", "0.0123", "0.0123"},  // over $1: on the lot
+		{"50000", "0.00001", "0.0001"}, // $0.50: up to the lot that meets $1
+		{"100.5", "0.004", "0.01"},     // $0.40: 0.01 is the least on the lot over $1
+		{"100.5", "0", "0"},            // nothing to size
+		{"0.5", "1", "2"},              // a $0.50 coin: 2 of them
+	} {
+		if got := SizeUpToMin(d(c.price), d(c.size)); !got.Equal(d(c.want)) {
+			t.Fatalf("SizeUpToMin(%s, %s) = %s, want %s", c.price, c.size, got, c.want)
+		}
+	}
+}
+
 func TestIncrements(t *testing.T) {
 	p, q := FormatBid(d("100000.74"), d("0.0012345"))
 	if !p.Equal(d("100000.5")) || !q.Equal(d("0.00123")) {
@@ -90,8 +104,8 @@ func TestPlanModifiesInPlace(t *testing.T) {
 		resting("a0", Sell, 0, "50050", "0.001"),
 	}
 	// The market moved up 10bps.
-	bids := []Target{{Buy, 0, d("50000"), d("0.001"), false}}
-	asks := []Target{{Sell, 0, d("50100"), d("0.001"), false}}
+	bids := []Target{{Buy, 0, d("50000"), d("0.001"), false, false}}
+	asks := []Target{{Sell, 0, d("50100"), d("0.001"), false, false}}
 	steps := Plan(PlanInput{Bids: bids, Asks: asks, Orders: orders, ThresholdBps: 2})
 	if len(steps) != 2 {
 		t.Fatalf("want 2 modifies, got %+v", steps)
@@ -115,7 +129,7 @@ func TestPlanReleasesBeforeReserving(t *testing.T) {
 		resting("b0", Buy, 0, "100", "1"),
 		resting("b1", Buy, 1, "99", "3"),
 	}
-	bids := []Target{{Buy, 0, d("100"), d("2"), false}, {Buy, 1, d("99"), d("2"), false}}
+	bids := []Target{{Buy, 0, d("100"), d("2"), false, false}, {Buy, 1, d("99"), d("2"), false, false}}
 	steps := Plan(PlanInput{Bids: bids, Orders: orders, ThresholdBps: 1})
 	if len(steps) != 2 || steps[0].ExternalID != "b1" || steps[1].ExternalID != "b0" {
 		t.Fatalf("shrink before grow: %+v", steps)
@@ -130,7 +144,7 @@ func TestPlanThresholdPartialFillAndCancel(t *testing.T) {
 	// Half filled: 0.001 rests. Target is still 0.002 resting, so the total goes to 0.003.
 	o.Executed, o.Leaves = d("0.001"), d("0.001")
 	extra := resting("b1", Buy, 1, "49000", "0.001")
-	bids := []Target{{Buy, 0, d("50005"), d("0.002"), false}} // 1bp move: under the threshold
+	bids := []Target{{Buy, 0, d("50005"), d("0.002"), false, false}} // 1bp move: under the threshold
 	steps := Plan(PlanInput{Bids: bids, Orders: []Order{o, extra}, ThresholdBps: 2})
 	if len(steps) != 2 {
 		t.Fatalf("%+v", steps)
@@ -149,13 +163,13 @@ func TestPlanClamps(t *testing.T) {
 	ask := resting("a0", Sell, 0, "50010", "0.001")
 	ask.PendingPrice = dp("50005")
 	ask.InFlight = Modify
-	bids := []Target{{Buy, 0, d("50010"), d("0.001"), false}}
+	bids := []Target{{Buy, 0, d("50010"), d("0.001"), false, false}}
 	steps := Plan(PlanInput{Bids: bids, Orders: []Order{ask}, BestAsk: dp("50020"), ThresholdBps: 2})
 	if len(steps) != 1 || steps[0].Kind != Create || !steps[0].Price.Equal(d("50004.9")) {
 		t.Fatalf("%+v", steps)
 	}
 	// An order with a request out is never touched.
-	bids = []Target{{Buy, 0, d("49000"), d("0.001"), false}}
+	bids = []Target{{Buy, 0, d("49000"), d("0.001"), false, false}}
 	busy := resting("b0", Buy, 0, "48000", "0.001")
 	busy.InFlight = Modify
 	if steps := Plan(PlanInput{Bids: bids, Orders: []Order{busy}, ThresholdBps: 2}); len(steps) != 0 {
@@ -279,8 +293,19 @@ func TestParamsMerge(t *testing.T) {
 	if _, err := p.Merge([]byte(`{"nope": 1}`)); err == nil {
 		t.Fatal("unknown key accepted")
 	}
-	if len(Schema()) != 25 {
+	if len(Schema()) != 38 {
 		t.Fatalf("schema has %d params", len(Schema()))
+	}
+	// Every param sits in a section; a group tag carries on to the fields after it.
+	groups := map[string]string{}
+	for _, s := range Schema() {
+		if s.Group == "" {
+			t.Fatalf("%s has no group", s.Key)
+		}
+		groups[s.Key] = s.Group
+	}
+	if groups["modifyThresholdBps"] != "Ladder" || groups["minRequoteMs"] != "Safety and pacing" || groups["topUpCheckSecs"] != "DeFi top-up" || groups["arbLingerSecs"] != "DeFi arb" || groups["arbCheckSecs"] != "DeFi arb" {
+		t.Fatalf("groups: %v", groups)
 	}
 }
 
@@ -320,5 +345,49 @@ func TestEmptySideReason(t *testing.T) {
 		if !strings.Contains(w, "max position change 0.00001 BTC is less than one minimum order") {
 			t.Fatalf("warning doesn't name maxPosition: %s", w)
 		}
+	}
+}
+
+func TestBookAbandonKeepsCountingFills(t *testing.T) {
+	b := NewBook("cq", "7")
+	o := b.BeginCreate(Sell, 0, d("100"), d("1"))
+	b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, OrderID: "55", InstrumentID: "7", EventType: "NEW", LeavesQty: "1", ExecutedQty: "0"})
+	cl1, _, _ := b.BeginModify(o.ExternalID, d("101"), d("1"))
+
+	// The exchange never saw cl1: the replace after it comes back "Unknown order".
+	lost, ok := b.Abandon(cl1)
+	if !ok || lost.OrderID != "55" || lost.ExternalID != o.ExternalID {
+		t.Fatalf("abandon: %+v %v", lost, ok)
+	}
+	if b.Len() != 0 || b.LostCount() != 1 {
+		t.Fatalf("len %d lost %d", b.Len(), b.LostCount())
+	}
+	// It fills before the cancel lands: the fill still counts.
+	res := b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, OrderID: "55", InstrumentID: "7", EventType: "TRADE", Status: "PARTIALLY_FILLED", LeavesQty: "0.6", ExecutedQty: "0.4", TradePrice: "100"})
+	if res.Fill == nil || !res.Fill.Qty.Equal(d("0.4")) || res.Orphan != "" {
+		t.Fatalf("fill on a lost order: %+v", res)
+	}
+	// Canceled: forgotten, and its ClOrdIDs with it.
+	b.ApplyDropCopy(tm.DropCopy{OrderID: "55", InstrumentID: "7", EventType: "CANCELED", Status: "CANCELED", LeavesQty: "0", ExecutedQty: "0.4"})
+	if b.LostCount() != 0 || b.Knows(cl1) || b.Knows(o.ExternalID) {
+		t.Fatalf("lost order not forgotten: lost %d", b.LostCount())
+	}
+}
+
+func TestBookAbandonAllLeavesTakes(t *testing.T) {
+	b := NewBook("cq", "7")
+	b.BeginCreate(Buy, 0, d("99"), d("1"))
+	b.BeginCreate(Sell, 0, d("101"), d("1"))
+	tk := b.BeginCreate(Buy, TakeLevel, d("102"), d("1"))
+	b.mu.Lock()
+	b.orders[tk.ExternalID].Take = true
+	b.mu.Unlock()
+	if lost := b.AbandonAll(); len(lost) != 2 || b.Len() != 1 {
+		t.Fatalf("abandoned %d, left %d", len(lost), b.Len())
+	}
+	// A resync that no longer shows them resting forgets them.
+	b.Resync(nil, 0)
+	if b.LostCount() != 0 {
+		t.Fatalf("lost %d after resync", b.LostCount())
 	}
 }

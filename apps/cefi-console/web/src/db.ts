@@ -31,6 +31,11 @@ export interface OrderRecord extends OrderRow {
   statusLabel: string;
   // The last event, or "" when there is none, so it can be filtered on.
   event: string;
+  // Where it traded, for the Venue column and its filter.
+  venueLabel: "CeFi" | "DeFi";
+  // The exec inst flags as the Exec column shows them: "ALO", "None", "Unknown" before REST says,
+  // or "" on a DeFi order, which has none.
+  execLabel: string;
 }
 
 export interface FillRecord extends FillRow {
@@ -40,13 +45,18 @@ export interface FillRecord extends FillRow {
   feeBpsN: number | null;
   // The fee as it counts toward PnL, as the quoter's trades show it: negative is paid, positive a rebate.
   feePnlBpsN: number | null;
+  // The same in dollars (quote currency): what the fill actually cost.
+  feePnlN: number | null;
   timeMs: number;
+  venueLabel: "CeFi" | "DeFi";
 }
 
 const num = (v: string | undefined) => (v === undefined || v === "" ? null : Number(v));
 const nsToMs = (ns: string) => (ns.length > 6 ? Number(ns.slice(0, -6)) : 0);
 
-export function toOrderRecord(o: OrderRow): OrderRecord {
+// quoterPending: a modify or cancel the quoter is waiting on for this order. The exchange still
+// says ACTIVE then, so the Status filter goes by the quoter's word while the order is open.
+export function toOrderRecord(o: OrderRow, quoterPending?: "MODIFY_PENDING" | "CANCEL_PENDING"): OrderRecord {
   const priceN = num(o.price);
   const qtyN = Number(o.qty);
   const executedN = Number(o.executedQty);
@@ -63,8 +73,11 @@ export function toOrderRecord(o: OrderRow): OrderRecord {
     updatedMs: nsToMs(o.updatedNs),
     open: isOpen(o.status),
     partial: o.status === "ACTIVE" && executedN > 0,
-    statusLabel: o.status === "ACTIVE" && executedN > 0 ? "PARTIAL" : o.status.replace("_", " "),
+    statusLabel:
+      quoterPending && isOpen(o.status) ? quoterPending.replace("_", " ") : o.status === "ACTIVE" && executedN > 0 ? "PARTIAL" : o.status.replace("_", " "),
     event: o.lastEvent ?? "",
+    venueLabel: o.venue === "defi" ? "DeFi" : "CeFi",
+    execLabel: o.venue === "defi" ? "" : !o.execInst ? "Unknown" : o.execInst.length ? o.execInst.join(" ") : "None",
   };
 }
 
@@ -78,7 +91,9 @@ export function toFillRecord(f: FillRow): FillRecord {
     notionalN: priceN * qtyN,
     feeBpsN: num(f.feeBps),
     feePnlBpsN: f.feeBps ? -Number(f.feeBps) : null,
+    feePnlN: f.feeBps ? (-Number(f.feeBps) / 10_000) * priceN * qtyN : null,
     timeMs: nsToMs(f.timestampNs),
+    venueLabel: f.venue === "defi" ? "DeFi" : "CeFi",
   };
 }
 

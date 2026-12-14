@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -115,13 +116,78 @@ func (e *Engine) restoreState(s BookState, savedAt time.Time) {
 		savedAt.Local().Format("Jan 2 15:04:05"), p.Qty, e.market.BaseSymbol, p.RealizedPnl.StringFixed(2), QuoteUnit(e.market.QuoteSymbol)))
 }
 
-// ResetPosition starts the book's position, PnL, volume and activity counts again from zero, as
-// if the quoter had just started. The max position change is measured from here on.
-func (e *Engine) ResetPosition() {
+// ResetParts is what a reset starts from zero.
+type ResetParts struct {
+	// Position forgets what the book holds and what it cost: the max position change counts from
+	// here, and what was held is no longer the book's to sell off. Realized PnL and fees stay.
+	Position bool
+	// PnL starts realized PnL, fees and volume again from zero, and "since" from now. What the book
+	// holds keeps its cost, so its open PnL carries on.
+	PnL bool
+	// Activity starts the request, fill, take and reject counts again from zero.
+	Activity bool
+}
+
+// ResetAll is every part: the book counts as if the quoter had just started.
+var ResetAll = ResetParts{Position: true, PnL: true, Activity: true}
+
+func (r ResetParts) String() string {
+	var parts []string
+	if r.Position {
+		parts = append(parts, "position")
+	}
+	if r.PnL {
+		parts = append(parts, "PnL and volume")
+	}
+	if r.Activity {
+		parts = append(parts, "activity counts")
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ParseResetParts reads a comma-separated list of position, pnl and activity; empty or "all" is
+// every part.
+func ParseResetParts(s string) (ResetParts, error) {
+	if s == "" || s == "all" {
+		return ResetAll, nil
+	}
+	var r ResetParts
+	for _, p := range strings.Split(s, ",") {
+		switch strings.TrimSpace(p) {
+		case "position":
+			r.Position = true
+		case "pnl":
+			r.PnL = true
+		case "activity":
+			r.Activity = true
+		case "all":
+			r = ResetAll
+		default:
+			return ResetParts{}, fmt.Errorf("unknown part %q: reset position, pnl, activity or all", p)
+		}
+	}
+	return r, nil
+}
+
+// ResetPosition starts the chosen parts of the book's counts again from zero.
+func (e *Engine) ResetPosition(parts ResetParts) {
 	e.mu.Lock()
 	was := e.pos.qty
-	e.pos, e.stats, e.since = position{}, Stats{}, time.Now()
-	e.eventLocked("info", fmt.Sprintf("position reset (was %s %s): counting from zero again", was, e.market.BaseSymbol))
+	if parts.Position {
+		e.pos.qty, e.pos.avgCost = decimal.Zero, decimal.Zero
+	}
+	if parts.PnL {
+		e.pos.realized, e.pos.fees, e.pos.volBase, e.pos.volQuote = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+		e.since = time.Now()
+	}
+	if parts.Activity {
+		e.stats = Stats{}
+	}
+	msg := parts.String() + " reset"
+	if parts.Position {
+		msg += fmt.Sprintf(" (position was %s %s)", was, e.market.BaseSymbol)
+	}
+	e.eventLocked("info", msg)
 	e.mu.Unlock()
 	e.Nudge()
 }
@@ -230,13 +296,13 @@ func (d *Desk) SaveState(force bool) {
 	d.mu.Unlock()
 }
 
-// ResetPosition starts one book's position and PnL from zero.
-func (d *Desk) ResetPosition(symbol string) error {
+// ResetPosition starts the chosen parts of one book's counts from zero.
+func (d *Desk) ResetPosition(symbol string, parts ResetParts) error {
 	e := d.Engine(symbol)
 	if e == nil {
 		return fmt.Errorf("%s isn't added", symbol)
 	}
-	e.ResetPosition()
+	e.ResetPosition(parts)
 	d.SaveState(false)
 	return nil
 }

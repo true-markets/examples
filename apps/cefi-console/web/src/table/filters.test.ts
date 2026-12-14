@@ -39,7 +39,7 @@ describe("filters in a DB live query", () => {
       row("A1", "TSLA-USDC", "205", "1", "0", "strat-alpha", now - 30_000),
       row("A2", "TSLA-USDC", "210", "1", "0.5", "strat-beta", now - 10 * 60_000),
       row("A3", "NVDA-USDC", "150", "2", "2", "manual_1", now - 5_000),
-    ].map(toOrderRecord),
+    ].map((o) => toOrderRecord(o)),
   );
 
   it("bands a range with exclusive and inclusive bounds", async () => {
@@ -54,6 +54,8 @@ describe("filters in a DB live query", () => {
     expect(await query([{ id: "filled", meta: { kind: "range", field: "filledPct", scale: 100 }, value: { min: 40, minOp: ">" } }])).toEqual(["A2", "A3"]);
     expect(await query([{ id: "symbol", meta: { kind: "multi" }, value: ["NVDA-USDC", "MUC-USDC"] }])).toEqual(["A3"]);
     expect(await query([{ id: "externalId", meta: { kind: "text" }, value: "STRAT" }])).toEqual(["A1", "A2"]);
+    // A column whose id isn't its field (Status shows statusLabel) filters on the field it names.
+    expect(await query([{ id: "status", meta: { kind: "multi", field: "statusLabel" }, value: ["PARTIAL"] }])).toEqual(["A2", "A3"]);
     // _ is a single-character wildcard in LIKE.
     expect(await query([{ id: "externalId", meta: { kind: "text" }, value: "manual_" }])).toEqual(["A3"]);
     expect(await query([{ id: "updated", meta: { kind: "since", field: "updatedMs" }, value: { minutes: 1 } }])).toEqual(["A1", "A3"]);

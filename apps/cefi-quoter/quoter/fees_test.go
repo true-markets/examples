@@ -88,7 +88,7 @@ func TestFeeFromBeforeAResetIsLeftOut(t *testing.T) {
 	e := addBook(t, desk, "BTC-USDC", testParams())
 	before := time.Now()
 	time.Sleep(2 * time.Millisecond)
-	if err := desk.ResetPosition("BTC-USDC"); err != nil {
+	if err := desk.ResetPosition("BTC-USDC", ResetAll); err != nil {
 		t.Fatal(err)
 	}
 	e.AddFee(FeeAt{Fee: d("1"), At: before})

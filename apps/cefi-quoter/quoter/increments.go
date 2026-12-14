@@ -80,3 +80,19 @@ func MinSize(price decimal.Decimal) decimal.Decimal {
 	}
 	return inc.MinNotional.Div(price).Div(inc.Lot).Ceil().Mul(inc.Lot)
 }
+
+// SizeUpToMin is size on the lot, or, when that's under the minimum notional, the smallest size
+// that meets it. For an IOC: what it can fill is bound by the book, not by its size, so a sub-$1
+// order resting at a price worth taking (often a mispriced one jamming the book) is cleared by an
+// IOC of $1 that fills what's there and cancels the rest. Zero only for a size or price of zero.
+func SizeUpToMin(price, size decimal.Decimal) decimal.Decimal {
+	if !price.IsPositive() || !size.IsPositive() {
+		return decimal.Zero
+	}
+	inc := IncrementsFor(price)
+	s := size.Div(inc.Lot).Floor().Mul(inc.Lot)
+	if s.Mul(price).LessThan(inc.MinNotional) {
+		return MinSize(price)
+	}
+	return s
+}

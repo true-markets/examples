@@ -22,7 +22,10 @@
 //	PATCH  /api/books/{symbol}/params   a partial update, e.g. {"spreadBps": 12}
 //	POST   /api/books/{symbol}/start    start quoting one book
 //	POST   /api/books/{symbol}/stop     stop one book and pull its quotes
-//	POST   /api/books/{symbol}/reset    start its position, PnL and activity counts from zero
+//	POST   /api/books/{symbol}/reset    start its position, PnL and activity counts from zero;
+//	                                    ?parts=position,pnl,activity picks which (default all)
+//	POST   /api/books/{symbol}/fills    count fills of yours from outside the quoter in its position;
+//	                                    ?dryRun=1 says which it would add without adding them
 //	POST   /api/books/{symbol}/reset-rejects  start its reject, error and rate-limit counts from zero
 //	POST   /api/start                   start every book
 //	POST   /api/stop                    stop every book and pull every quote
@@ -203,12 +206,41 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 		if book(w, r) == nil {
 			return
 		}
-		if err := d.ResetPosition(r.PathValue("symbol")); err != nil {
+		parts, err := quoter.ParseResetParts(r.URL.Query().Get("parts"))
+		if err != nil {
 			fail(w, http.StatusBadRequest, err)
 			return
 		}
-		log.Info("position reset over the management API", "book", r.PathValue("symbol"), "from", r.RemoteAddr)
+		if err := d.ResetPosition(r.PathValue("symbol"), parts); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		log.Info("book reset over the management API", "book", r.PathValue("symbol"), "parts", parts.String(), "from", r.RemoteAddr)
 		writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
+	})
+	mux.HandleFunc("POST /api/books/{symbol}/fills", func(w http.ResponseWriter, r *http.Request) {
+		if book(w, r) == nil {
+			return
+		}
+		var body struct {
+			Fills []quoter.ManualFill `json:"fills"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		dryRun := r.URL.Query().Get("dryRun") == "1"
+		res, err := d.AddManualFills(r.PathValue("symbol"), body.Fills, dryRun)
+		if dryRun && err == nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		log.Info("fills added by hand over the management API", "book", r.PathValue("symbol"), "added", res.Added, "skipped", len(res.Skipped), "from", r.RemoteAddr)
+		writeJSON(w, http.StatusOK, res)
 	})
 	mux.HandleFunc("POST /api/books/{symbol}/reset-rejects", func(w http.ResponseWriter, r *http.Request) {
 		if book(w, r) == nil {
@@ -226,6 +258,20 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"reset": true})
+	})
+	// Check now: a DeFi quote for the arb or the top-up on the book's next step, without waiting for
+	// the pre-check, the linger or the check interval. The quote still decides whether it trades.
+	mux.HandleFunc("POST /api/books/{symbol}/check-now/{what}", func(w http.ResponseWriter, r *http.Request) {
+		e := book(w, r)
+		if e == nil {
+			return
+		}
+		if err := e.CheckDefiNow(r.PathValue("what")); err != nil {
+			fail(w, http.StatusConflict, err)
+			return
+		}
+		log.Info("DeFi check now over the management API", "book", r.PathValue("symbol"), "what", r.PathValue("what"), "from", r.RemoteAddr)
+		writeJSON(w, http.StatusAccepted, map[string]bool{"checking": true})
 	})
 	for action, on := range map[string]bool{"start": true, "stop": false} {
 		mux.HandleFunc("POST /api/books/{symbol}/"+action, func(w http.ResponseWriter, r *http.Request) {

@@ -1,31 +1,35 @@
-import { Columns3, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronRight, Columns3, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import type { QuoterBookSummary, QuoterDeskStatus, QuoterExchangeFees, QuoterFeeRates, QuoterParams, QuoterParamSpec } from "../../../shared/api.ts";
 import { useAllQuoterParams, useBulkUpdateQuoterParams } from "../api.ts";
-import { applyOp, opAllowed, type BulkOp } from "../bulk-params.ts";
+import { applyOp, opAllowed, paramSections, type BulkOp } from "../bulk-params.ts";
 import { quoteUnit } from "../format.ts";
 import { useShowHelp } from "./help.tsx";
+import { HelpTip } from "./HelpTip.tsx";
 import { validate } from "./Quoter.tsx";
+import { usePhone } from "./Phone.tsx";
 import { Button, cx, Empty, Modal, Panel } from "./ui.tsx";
 
-// Every book's parameters in one grid, opened from the All books bar. Edit any cell, or use the top
-// row to set, add to or scale a parameter across the books ticked on the left. Nothing reaches the
+// Every book's parameters, opened from the All books bar: one table per section of knobs that
+// work together (the quoter's schema names the sections). Edit any cell, or use a table's top row
+// to set, add to or scale a parameter across the books ticked on the left. Nothing reaches the
 // quoter until Apply; each book then takes its own changes (or rejects them) on its next cycle.
 
-const COLS_KEY = "cefi-console:bulk-params-cols";
-const DEFAULT_COLS = ["spreadBps", "levels", "levelSpreadMult", "quoteSize", "levelSizeMult", "maxPosition", "skewBps", "modifyThresholdBps"];
+// Kept per browser: the parameters hidden with Columns, and the sections folded away.
+const HIDDEN_KEY = "cefi-console:bulk-params-hidden";
+const FOLDED_KEY = "cefi-console:bulk-params-folded";
 
-function loadCols(): string[] {
+function loadList(key: string): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(COLS_KEY) ?? "null");
-    return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : DEFAULT_COLS;
+    const v = JSON.parse(localStorage.getItem(key) ?? "null");
+    return Array.isArray(v) && v.every((x) => typeof x === "string") ? v : [];
   } catch {
-    return DEFAULT_COLS;
+    return [];
   }
 }
-function saveCols(cols: string[]) {
+function saveList(key: string, list: string[]) {
   try {
-    localStorage.setItem(COLS_KEY, JSON.stringify(cols));
+    localStorage.setItem(key, JSON.stringify(list));
   } catch {
     // a private window; the choice lasts until reload
   }
@@ -43,6 +47,7 @@ function unitFor(spec: QuoterParamSpec, b: QuoterBookSummary, params: QuoterPara
 
 export function BulkParams({ d }: { d: QuoterDeskStatus }) {
   const help = useShowHelp();
+  const phone = usePhone();
   const books = d.books;
   const results = useAllQuoterParams(
     books.map((b) => b.market.symbol),
@@ -53,10 +58,15 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
   const current: Record<string, QuoterParams | undefined> = {};
   books.forEach((b, i) => (current[b.market.symbol] = results[i]?.data?.params));
 
-  const [cols, setColsState] = useState(loadCols);
-  const setCols = (c: string[]) => {
-    setColsState(c);
-    saveCols(c);
+  const [hidden, setHiddenState] = useState(() => loadList(HIDDEN_KEY));
+  const setHidden = (h: string[]) => {
+    setHiddenState(h);
+    saveList(HIDDEN_KEY, h);
+  };
+  const [folded, setFoldedState] = useState(() => loadList(FOLDED_KEY));
+  const setFolded = (f: string[]) => {
+    setFoldedState(f);
+    saveList(FOLDED_KEY, f);
   };
   const [picking, setPicking] = useState(false);
   // Edits by book, then by parameter; only what differs from the quoter.
@@ -67,7 +77,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
 
   if (!schema) return <Empty>Loading parameters…</Empty>;
   const editable = schema.filter((s) => s.type !== "choice");
-  const shown = editable.filter((s) => cols.includes(s.key));
+  const sections = paramSections(editable);
 
   const curStr = (symbol: string, key: string) => {
     const v = current[symbol]?.[key];
@@ -128,9 +138,136 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
   const copyFees = () => {
     if (!x) return;
     for (const b of ticked) for (const k of feeKeys) setCell(b.market.symbol, k, String(x[FEE_RATE[k]!]));
-    const missing = feeKeys.filter((k) => !cols.includes(k));
-    if (missing.length) setCols([...cols, ...missing]);
+    // Show what was just filled in.
+    if (feeKeys.some((k) => hidden.includes(k))) setHidden(hidden.filter((k) => !feeKeys.includes(k)));
+    const feeGroup = sections.find((sec) => sec.specs.some((sp) => feeKeys.includes(sp.key)))?.group;
+    if (feeGroup && folded.includes(feeGroup)) setFolded(folded.filter((g) => g !== feeGroup));
   };
+
+  // One section's table: the tick column, the books, and the section's shown parameters.
+  const table = (shown: QuoterParamSpec[]) => (
+    <table className="num w-max min-w-full border-separate border-spacing-0 text-xs">
+      {/* Under the section's sticky name (h-7). */}
+      <thead className="sticky top-7 z-10 bg-panel text-[10px] font-semibold tracking-wider text-faint uppercase">
+        <tr>
+          <th className="w-7 border-b border-line px-2 py-1.5 text-left">
+            <input
+              type="checkbox"
+              aria-label="Tick every book"
+              checked={allTicked}
+              onChange={() => setSelected(Object.fromEntries(books.map((b) => [b.market.symbol, !allTicked])))}
+            />
+          </th>
+          <th className="w-32 border-b border-line px-2 py-1.5 text-left">Book</th>
+          {shown.map((s) => {
+            const units = [...new Set(books.map((b) => unitFor(s, b, current[b.market.symbol])))].filter(Boolean);
+            const rate = x && FEE_RATE[s.key];
+            return (
+              <th key={s.key} className="border-b border-line px-2 py-1.5 text-right whitespace-nowrap">
+                {s.help && <HelpTip text={s.help} label={s.label} className="mr-1" />}
+                {s.label}
+                {units.length > 0 && <span className="ml-1 font-normal tracking-normal normal-case">{units.length === 1 ? units[0] : "mixed"}</span>}
+                {rate && (
+                  <span className="ml-1.5 font-normal tracking-normal text-buy normal-case" title="The exchange's rate for this account">
+                    API {x[rate]}
+                  </span>
+                )}
+              </th>
+            );
+          })}
+        </tr>
+        <tr className="bg-raised text-[11px] font-normal tracking-normal normal-case">
+          <td className="border-b border-line px-2 py-1" />
+          <td className="border-b border-line px-2 py-1 whitespace-nowrap text-muted">
+            {ticked.length} ticked book{ticked.length === 1 ? "" : "s"}
+          </td>
+          {shown.map((s) => (
+            <td key={s.key} className="border-b border-line px-2 py-1 text-right">
+              <AllRowCell
+                spec={s}
+                units={ticked.map((b) => unitFor(s, b, current[b.market.symbol]))}
+                disabled={ticked.length === 0}
+                onApply={(op, raw) => {
+                  for (const b of ticked) {
+                    const sym = b.market.symbol;
+                    if (s.type === "boolean") {
+                      setCell(sym, s.key, raw);
+                      continue;
+                    }
+                    const r = applyOp(s, op, valueOf(sym, s.key), raw);
+                    if ("value" in r) setCell(sym, s.key, r.value);
+                  }
+                }}
+              />
+            </td>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {books.map((b) => {
+          const sym = b.market.symbol;
+          const loaded = !!current[sym];
+          return (
+            <tr key={sym} className={cx(!isOn(sym) && "opacity-60")}>
+              <td className="border-b border-line/60 px-2 py-1">
+                <input type="checkbox" aria-label={`Tick ${sym}`} checked={isOn(sym)} onChange={() => setSelected((x) => ({ ...x, [sym]: !isOn(sym) }))} />
+              </td>
+              <td className="border-b border-line/60 px-2 py-1 font-medium whitespace-nowrap">
+                {sym}
+                {!b.enabled && <span className="ml-1.5 text-[10px] font-normal text-faint">stopped</span>}
+              </td>
+              {shown.map((s) => {
+                const changed = draft[sym]?.[s.key] !== undefined;
+                const err = errorOf(sym, s.key);
+                const unit = unitFor(s, b, current[sym]);
+                const fee = loaded ? feeCheck(sym, s.key) : undefined;
+                return (
+                  <td key={s.key} className="border-b border-line/60 px-2 py-1 text-right">
+                    {!loaded ? (
+                      <span className="text-faint">…</span>
+                    ) : s.type === "boolean" ? (
+                      <input
+                        type="checkbox"
+                        aria-label={`${s.label} for ${sym}`}
+                        checked={valueOf(sym, s.key) === "true"}
+                        onChange={(e) => setCell(sym, s.key, String(e.target.checked))}
+                        className={cx(changed && "outline-2 outline-accent")}
+                      />
+                    ) : (
+                      <>
+                        {fee && (
+                          <span
+                            aria-hidden
+                            className={cx(
+                              "mr-1.5 inline-block size-1.5 rounded-full border align-middle",
+                              fee.match ? "border-buy" : "border-sell",
+                              fee.inUse && (fee.match ? "bg-buy" : "bg-sell"),
+                            )}
+                          />
+                        )}
+                        <input
+                          value={valueOf(sym, s.key)}
+                          onChange={(e) => setCell(sym, s.key, e.target.value)}
+                          inputMode="decimal"
+                          aria-label={`${s.label} for ${sym}`}
+                          title={[changed ? `was ${curStr(sym, s.key)}` : "", unit, err ?? "", fee ? feeTitle(fee) : ""].filter(Boolean).join(" · ")}
+                          className={cx(
+                            "num h-6 w-20 rounded border bg-raised px-1.5 text-right text-xs outline-none focus:border-info",
+                            err ? "border-sell bg-sell-soft text-sell" : changed ? "border-accent bg-accent-soft text-accent" : "border-line",
+                            !err && !changed && fee && (fee.match ? "text-buy" : "text-sell"),
+                          )}
+                        />
+                      </>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
 
   return (
     <Panel
@@ -158,148 +295,67 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
     >
       <div className="flex h-full min-h-0 flex-col">
         {picking && (
-          <div className="flex shrink-0 flex-wrap gap-x-3 gap-y-1 border-b border-line px-3 py-2 text-[11px]">
-            {editable.map((s) => (
-              <label key={s.key} className="inline-flex items-center gap-1 text-muted">
-                <input
-                  type="checkbox"
-                  checked={cols.includes(s.key)}
-                  onChange={(e) => setCols(e.target.checked ? [...cols, s.key] : cols.filter((k) => k !== s.key))}
-                />
-                {s.label}
-              </label>
+          <div className="flex max-h-48 shrink-0 flex-col gap-1 overflow-auto border-b border-line px-3 py-2 text-[11px]">
+            {sections.map((sec) => (
+              <div key={sec.group} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="w-36 shrink-0 font-semibold tracking-wider text-faint uppercase">{sec.group}</span>
+                {sec.specs.map((s) => (
+                  <label key={s.key} className="inline-flex items-center gap-1 text-muted">
+                    <input
+                      type="checkbox"
+                      checked={!hidden.includes(s.key)}
+                      onChange={(e) => setHidden(e.target.checked ? hidden.filter((k) => k !== s.key) : [...hidden, s.key])}
+                    />
+                    {s.label}
+                  </label>
+                ))}
+              </div>
             ))}
-            <button type="button" className="text-muted hover:text-ink hover:underline" onClick={() => setCols(DEFAULT_COLS)}>
-              Defaults
+            <button type="button" className="self-start text-muted hover:text-ink hover:underline" onClick={() => setHidden([])}>
+              Show all
             </button>
           </div>
         )}
-        <FeeStrip x={x} err={d.feesError} differing={differing.map((b) => b.market.symbol)} canCopy={ticked.length > 0} onCopy={copyFees} />
         <div className="min-h-0 flex-1 overflow-auto">
-          <table className="num w-max min-w-full border-separate border-spacing-0 text-xs">
-            <thead className="sticky top-0 z-10 bg-panel text-[10px] font-semibold tracking-wider text-faint uppercase">
-              <tr>
-                <th className="w-7 border-b border-line px-2 py-1.5 text-left">
-                  <input
-                    type="checkbox"
-                    aria-label="Tick every book"
-                    checked={allTicked}
-                    onChange={() => setSelected(Object.fromEntries(books.map((b) => [b.market.symbol, !allTicked])))}
-                  />
-                </th>
-                <th className="border-b border-line px-2 py-1.5 text-left">Book</th>
-                {shown.map((s) => {
-                  const units = [...new Set(books.map((b) => unitFor(s, b, current[b.market.symbol])))].filter(Boolean);
-                  const rate = x && FEE_RATE[s.key];
-                  return (
-                    <th key={s.key} className="border-b border-line px-2 py-1.5 text-right whitespace-nowrap" title={s.help}>
-                      {s.label}
-                      {units.length > 0 && <span className="ml-1 font-normal tracking-normal normal-case">{units.length === 1 ? units[0] : "mixed"}</span>}
-                      {rate && (
-                        <span className="ml-1.5 font-normal tracking-normal text-buy normal-case" title="The exchange's rate for this account">
-                          API {x[rate]}
-                        </span>
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
-              <tr className="bg-raised text-[11px] font-normal tracking-normal normal-case">
-                <td className="border-b border-line px-2 py-1" />
-                <td className="border-b border-line px-2 py-1 whitespace-nowrap text-muted">
-                  {ticked.length} ticked book{ticked.length === 1 ? "" : "s"}
-                </td>
-                {shown.map((s) => (
-                  <td key={s.key} className="border-b border-line px-2 py-1 text-right">
-                    <AllRowCell
-                      spec={s}
-                      units={ticked.map((b) => unitFor(s, b, current[b.market.symbol]))}
-                      disabled={ticked.length === 0}
-                      onApply={(op, raw) => {
-                        for (const b of ticked) {
-                          const sym = b.market.symbol;
-                          if (s.type === "boolean") {
-                            setCell(sym, s.key, raw);
-                            continue;
-                          }
-                          const r = applyOp(s, op, valueOf(sym, s.key), raw);
-                          if ("value" in r) setCell(sym, s.key, r.value);
-                        }
-                      }}
-                    />
-                  </td>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {books.map((b) => {
-                const sym = b.market.symbol;
-                const loaded = !!current[sym];
-                return (
-                  <tr key={sym} className={cx(!isOn(sym) && "opacity-60")}>
-                    <td className="border-b border-line/60 px-2 py-1">
-                      <input
-                        type="checkbox"
-                        aria-label={`Tick ${sym}`}
-                        checked={isOn(sym)}
-                        onChange={() => setSelected((x) => ({ ...x, [sym]: !isOn(sym) }))}
-                      />
-                    </td>
-                    <td className="border-b border-line/60 px-2 py-1 font-medium whitespace-nowrap">
-                      {sym}
-                      {!b.enabled && <span className="ml-1.5 text-[10px] font-normal text-faint">stopped</span>}
-                    </td>
-                    {shown.map((s) => {
-                      const changed = draft[sym]?.[s.key] !== undefined;
-                      const err = errorOf(sym, s.key);
-                      const unit = unitFor(s, b, current[sym]);
-                      const fee = loaded ? feeCheck(sym, s.key) : undefined;
-                      return (
-                        <td key={s.key} className="border-b border-line/60 px-2 py-1 text-right">
-                          {!loaded ? (
-                            <span className="text-faint">…</span>
-                          ) : s.type === "boolean" ? (
-                            <input
-                              type="checkbox"
-                              aria-label={`${s.label} for ${sym}`}
-                              checked={valueOf(sym, s.key) === "true"}
-                              onChange={(e) => setCell(sym, s.key, String(e.target.checked))}
-                              className={cx(changed && "outline-2 outline-accent")}
-                            />
-                          ) : (
-                            <>
-                              {fee && (
-                                <span
-                                  aria-hidden
-                                  className={cx(
-                                    "mr-1.5 inline-block size-1.5 rounded-full border align-middle",
-                                    fee.match ? "border-buy" : "border-sell",
-                                    fee.inUse && (fee.match ? "bg-buy" : "bg-sell"),
-                                  )}
-                                />
-                              )}
-                              <input
-                                value={valueOf(sym, s.key)}
-                                onChange={(e) => setCell(sym, s.key, e.target.value)}
-                                inputMode="decimal"
-                                aria-label={`${s.label} for ${sym}`}
-                                title={[changed ? `was ${curStr(sym, s.key)}` : "", unit, err ?? "", fee ? feeTitle(fee) : ""].filter(Boolean).join(" · ")}
-                                className={cx(
-                                  "num h-6 w-20 rounded border bg-raised px-1.5 text-right text-xs outline-none focus:border-info",
-                                  err ? "border-sell bg-sell-soft text-sell" : changed ? "border-accent bg-accent-soft text-accent" : "border-line",
-                                  !err && !changed && fee && (fee.match ? "text-buy" : "text-sell"),
-                                )}
-                              />
-                            </>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          {sections.map((sec) => {
+            const shown = sec.specs.filter((sp) => !hidden.includes(sp.key));
+            const isFolded = folded.includes(sec.group);
+            const keys = new Set(sec.specs.map((sp) => sp.key));
+            const secChanges = changes.filter((c) => keys.has(c.key));
+            const secInvalid = invalid.filter((c) => keys.has(c.key)).length;
+            const hasFees = sec.specs.some((sp) => sp.key in FEE_RATE);
+            return (
+              // As wide as its table, so the sticky name can slide along it when the table scrolls sideways.
+              <section key={sec.group} className="w-max min-w-full border-b border-line">
+                {/* The section's name stays at the top while its table scrolls under it. On a phone the
+                    sections are an accordion: opening one folds the rest. */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFolded(isFolded ? (phone ? sections.map((x) => x.group).filter((g) => g !== sec.group) : folded.filter((g) => g !== sec.group)) : [...folded, sec.group])
+                  }
+                  aria-expanded={!isFolded}
+                  className="group sticky top-0 z-20 flex h-7 w-full items-center bg-raised text-left text-[11px]"
+                >
+                  <span className="sticky left-0 flex h-full items-center gap-1.5 bg-raised px-2 whitespace-nowrap group-hover:text-ink">
+                  {isFolded ? <ChevronRight size={12} className="text-faint" /> : <ChevronDown size={12} className="text-faint" />}
+                  <span className="font-semibold tracking-wider text-ink uppercase">{sec.group}</span>
+                  <span className="text-faint">
+                    {shown.length === sec.specs.length ? sec.specs.length : `${shown.length} of ${sec.specs.length}`} parameter{sec.specs.length === 1 ? "" : "s"}
+                  </span>
+                  {secChanges.length > 0 && <span className="text-accent">· {secChanges.length} changed</span>}
+                  {secInvalid > 0 && <span className="text-sell">· {secInvalid} to fix</span>}
+                  </span>
+                </button>
+                {!isFolded && (
+                  <>
+                    {hasFees && <FeeStrip x={x} err={d.feesError} differing={differing.map((b) => b.market.symbol)} canCopy={ticked.length > 0} onCopy={copyFees} />}
+                    {shown.length ? table(shown) : <p className="px-3 py-2 text-[11px] text-faint">Every parameter here is hidden; show them with Columns.</p>}
+                  </>
+                )}
+              </section>
+            );
+          })}
         </div>
         {/* With nothing changed it's only a hint, which goes with the Help switch. */}
         {(changes.length > 0 || help) && (

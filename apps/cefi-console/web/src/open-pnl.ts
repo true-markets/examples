@@ -19,6 +19,8 @@ export interface OpenPnlRow {
   mark: number | null; // null with no reference price yet
   // How far the mark is from the average cost, in bps of the cost: + when the mark is above it.
   moveBps: number | null;
+  // The same in the quote currency, per unit: mark − avg cost.
+  move: number | null;
   open: number;
   since: string | null;
   // counted: a position marked to a price. flat: nothing to mark; what it made is realized.
@@ -123,6 +125,7 @@ export function openPnl(d: QuoterDeskStatus): OpenPnl {
       avgCost,
       mark,
       moveBps: avgCost && mark !== null ? ((mark - avgCost) / avgCost) * 10_000 : null,
+      move: avgCost && mark !== null ? mark - avgCost : null,
       open,
       since: b.positionSince ?? null,
       status: flat ? "flat" : mark === null ? "no-reference" : "counted",

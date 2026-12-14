@@ -140,7 +140,7 @@ func TestResetPosition(t *testing.T) {
 	fillBook(e, Buy, "0.002", "50000")
 	before := e.Status().Position.Since
 	time.Sleep(5 * time.Millisecond)
-	if err := desk.ResetPosition("BTC-USDC"); err != nil {
+	if err := desk.ResetPosition("BTC-USDC", ResetAll); err != nil {
 		t.Fatal(err)
 	}
 	s := e.Status()

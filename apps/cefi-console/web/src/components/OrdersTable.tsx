@@ -3,10 +3,11 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState, type RowSe
 import { Ban, ChevronDown, Pencil, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { isActionable, isOpen } from "../../../shared/orders.ts";
-import { useCancelMany, useCancelOrder, useOrderHistory } from "../api.ts";
+import { useCancelMany, useCancelOrder, useDefiHistory, useOrderHistory, useQuoterStatus, useSession } from "../api.ts";
 import { ordersCollection, toOrderRecord, type OrderRecord } from "../db.ts";
 import { price, qty, shortId, time } from "../format.ts";
-import { store, useOrders } from "../store.ts";
+import { PENDING_LABELS, quoterPending, SLOW_PENDING_MS } from "../quoter-pending.ts";
+import { store, useDefi, useOrders } from "../store.ts";
 import { DataTable, idOf, type ColMeta } from "../table/DataTable.tsx";
 import { FilterEditor, type Facet } from "../table/FilterEditor.tsx";
 import { dbWhere, isActive, type ActiveFilter, type FilterValue } from "../table/filters.ts";
@@ -14,9 +15,9 @@ import { Popover } from "../table/Popover.tsx";
 import { useUi } from "../ui-state.tsx";
 import { ConfirmCancel } from "./ConfirmCancel.tsx";
 import { ModifyDialog } from "./ModifyDialog.tsx";
-import { Button, Panel, Segmented, SideText, StatusBadge, cx } from "./ui.tsx";
+import { Button, Panel, Segmented, SideText, StatusBadge, VenueTag, cx } from "./ui.tsx";
 
-type View = "open" | "filled" | "canceled" | "all";
+type View = "open" | "pending" | "filled" | "canceled" | "all";
 
 const col = createColumnHelper<OrderRecord>();
 const m = (meta: ColMeta) => meta;
@@ -29,8 +30,9 @@ function fillPct(p: number): string {
   return v < 10 ? `${Math.max(0.1, Math.floor(v * 10) / 10)}%` : `${Math.floor(v)}%`;
 }
 
-// Columns whose filter is a multi-select, and the record field their choices come from.
-const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", side: "side", type: "type", tif: "tif", status: "statusLabel", event: "event" };
+// Columns whose filter is a multi-select, and the record field their choices come from. A column
+// whose id isn't its field names the field in its filter too, so it matches what it lists.
+const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", venue: "venueLabel", side: "side", type: "type", tif: "tif", exec: "execLabel", status: "statusLabel", event: "event" };
 
 // Your orders, from a TanStack DB live query over the orders collection: the column filters, the
 // Open/Filled/Canceled tab and the search box all become its where clause, so as DROPCOPY updates
@@ -38,10 +40,16 @@ const MULTI: Record<string, keyof OrderRecord> = { symbol: "symbol", side: "side
 // selection are TanStack Table's.
 export function OrdersTable() {
   useOrderHistory();
-  const all = useOrders();
+  useDefiHistory();
+  const cefi = useOrders();
+  const defi = useDefi();
+  // DeFi orders (from the gateway) are listed with the CeFi ones but can't be modified or canceled here.
+  const all = useMemo(() => [...cefi, ...defi.orders], [cefi, defi]);
   const { symbol: selectedSymbol, setSymbol, setFocusOrderId, focusOrderId } = useUi();
   const { mutate: cancelOrder } = useCancelOrder();
   const cancelMany = useCancelMany();
+  const pending = useQuoterPending();
+  useSyncQuoterPending(pending);
 
   const [view, setView] = useState<View>("open");
   const [search, setSearch] = useState("");
@@ -90,9 +98,29 @@ export function OrdersTable() {
           cell: (c) => <span className="num text-muted">{time(c.row.original.updatedNs)}</span>,
         }),
         col.accessor("symbol", { header: "Symbol", size: 116, meta: m({ label: "Symbol", filter: { kind: "multi" } }), cell: (c) => <span className="font-medium">{c.getValue()}</span> }),
+        col.accessor("venueLabel", {
+          id: "venue",
+          header: "Venue",
+          size: 64,
+          meta: m({ label: "Venue", filter: { kind: "multi", field: MULTI.venue } }),
+          cell: (c) => <VenueTag venue={c.getValue() as OrderRecord["venueLabel"]} href={c.row.original.explorerUrl} />,
+        }),
         col.accessor("side", { header: "Side", size: 68, meta: m({ label: "Side", filter: { kind: "multi" } }), cell: (c) => <SideText side={c.getValue()} /> }),
         col.accessor("type", { header: "Type", size: 66, meta: m({ label: "Type", filter: { kind: "multi" } }), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
         col.accessor("tif", { header: "TIF", size: 60, meta: m({ label: "TIF", filter: { kind: "multi" } }), cell: (c) => <span className="text-muted">{c.getValue()}</span> }),
+        // Post-only (ALO) shows plainly, so an order sent without it stands out.
+        col.accessor("execLabel", {
+          id: "exec",
+          header: "Exec",
+          size: 60,
+          meta: m({ label: "Exec inst", filter: { kind: "multi", field: MULTI.exec } }),
+          cell: (c) => {
+            const v = c.getValue() as string;
+            if (v === "None") return <span className="text-muted" title="No exec inst flags: this order can take liquidity">—</span>;
+            if (v === "Unknown") return <span className="text-faint" title="Not known yet: the order stream doesn't carry exec inst flags, so they come from the next REST read">…</span>;
+            return <span className="font-medium">{v}</span>;
+          },
+        }),
         col.accessor("priceN", {
           id: "price",
           header: "Price",
@@ -153,9 +181,9 @@ export function OrdersTable() {
         col.accessor("statusLabel", {
           id: "status",
           header: "Status",
-          size: 104,
-          meta: m({ label: "Status", filter: { kind: "multi" } }),
-          cell: (c) => <StatusBadge status={c.row.original.status} partial={c.row.original.partial} />,
+          size: 136,
+          meta: m({ label: "Status", filter: { kind: "multi", field: MULTI.status } }),
+          cell: (c) => <OrderStatus o={c.row.original} />,
         }),
         col.accessor("event", {
           id: "event",
@@ -206,7 +234,7 @@ export function OrdersTable() {
           header: "",
           cell: ({ row }) => {
             const o = row.original;
-            const can = isActionable(o.status);
+            const can = isActionable(o.status) && !o.venue;
             return (
               <div className="flex justify-end gap-0.5" onClick={(e) => e.stopPropagation()}>
                 <Button tone="ghost" size="xs" title="Modify price or quantity" disabled={!can || o.type !== "LIMIT"} onClick={() => setModifying(o)}>
@@ -244,7 +272,7 @@ export function OrdersTable() {
       // where() needs an expression, so with nothing to filter on there is no where at all.
       if (view === "all" && !q && active.length === 0) return base;
       return base.where(({ o }) => {
-        const tab = view === "open" ? eq(o.open, true) : view === "filled" ? eq(o.status, "FILLED") : view === "canceled" ? inArray(o.status, ["CANCELED", "REJECTED"]) : undefined;
+        const tab = view === "open" ? eq(o.open, true) : view === "pending" ? inArray(o.statusLabel, [...PENDING_LABELS]) : view === "filled" ? eq(o.status, "FILLED") : view === "canceled" ? inArray(o.status, ["CANCELED", "REJECTED"]) : undefined;
         const text = q ? or(ilike(o.orderId, `%${q}%`), ilike(o.externalId, `%${q}%`), ilike(o.symbol, `%${q}%`)) : undefined;
         return dbWhere(o as never, active, now, [tab, text]);
       });
@@ -253,27 +281,32 @@ export function OrdersTable() {
 
   // ---------- counts, choices and selection ----------
 
+  // As the table's rows have them: with the quoter's pending status in the label.
+  const records = useMemo(() => all.map((o) => toOrderRecord(o, store.quoterPending.get(o.orderId)?.status)), [all]);
+
   const counts = useMemo(() => {
-    const c: Record<View, number> = { open: 0, filled: 0, canceled: 0, all: all.length };
+    const c: Record<View, number> = { open: 0, pending: 0, filled: 0, canceled: 0, all: all.length };
+    for (const r of records) if (PENDING_LABELS.includes(r.statusLabel)) c.pending++;
     for (const o of all) {
       if (isOpen(o.status)) c.open++;
       else if (o.status === "FILLED") c.filled++;
       else if (o.status === "CANCELED" || o.status === "REJECTED") c.canceled++;
     }
     return c;
-  }, [all]);
+  }, [all, records]);
 
   // Choices for the multi-select filters, with counts over every order.
   const facets = useMemo(() => {
     const out: Record<string, Facet[]> = {};
-    const records = all.map(toOrderRecord);
     for (const [id, field] of Object.entries(MULTI)) {
       const n = new Map<string, number>();
       for (const r of records) n.set(String(r[field] ?? ""), (n.get(String(r[field] ?? "")) ?? 0) + 1);
+      // The pending statuses stay on offer when nothing is pending, so they don't come and go.
+      if (id === "status") for (const l of PENDING_LABELS) n.set(l, n.get(l) ?? 0);
       out[id] = [...n].map(([value, count]) => ({ value, count })).sort((a, b) => a.value.localeCompare(b.value));
     }
     return out;
-  }, [all]);
+  }, [records]);
 
   // Drop selections for orders that can no longer be canceled.
   useEffect(() => {
@@ -318,8 +351,11 @@ export function OrdersTable() {
         facets={facets}
         rowSelection={selection}
         onRowSelectionChange={setSelection}
-        canSelect={(o) => isActionable(o.status)}
+        canSelect={(o) => isActionable(o.status) && !o.venue}
         pageSize={50}
+        // Orders the quoter has waited on for over a second stay on top: a healthy modify never
+        // takes that long, so only a jam moves rows.
+        pinFirst={(o) => o.open && (pending.get(o.orderId)?.ms ?? 0) >= SLOW_PENDING_MS}
         total={all.length}
         flash={{ key: (o) => o.updatedNs, at: (o) => store.touchedAt.get(o.orderId) ?? 0 }}
         rowClassName={(o) => cx(focusOrderId === o.orderId && "bg-info-soft", !o.open && "opacity-75")}
@@ -335,6 +371,7 @@ export function OrdersTable() {
               onChange={setView}
               options={[
                 { value: "open", label: `Open ${counts.open}` },
+                { value: "pending", label: `Pending ${counts.pending}` },
                 { value: "filled", label: `Filled ${counts.filled}` },
                 { value: "canceled", label: `Canceled/Rejected ${counts.canceled}` },
                 { value: "all", label: `All ${counts.all}` },
@@ -379,6 +416,35 @@ export function OrdersTable() {
         />
       )}
     </Panel>
+  );
+}
+
+// The quoter's in-flight modifies and cancels, from the status the header already polls each second.
+function useQuoterPending() {
+  const { data: session } = useSession();
+  // A failed read keeps the last answer; a quoter that stopped answering isn't waiting on anything.
+  const { data, isError } = useQuoterStatus(!!session?.quoter);
+  const desk = isError ? undefined : data;
+  return useMemo(() => quoterPending(desk), [desk]);
+}
+
+// Keeps the store's copy current, for the Status filter. Once, in the table, not in every cell.
+function useSyncQuoterPending(pending: ReturnType<typeof quoterPending>) {
+  useEffect(() => store.setQuoterPending(pending), [pending]);
+}
+
+// The exchange's status, or the quoter's while it waits on a modify or cancel for the order: the
+// exchange keeps saying ACTIVE through a replace it refused or never saw. Past a second, the wait.
+function OrderStatus({ o }: { o: OrderRecord }) {
+  const p = useQuoterPending().get(o.orderId);
+  if (!p || !o.open) return <StatusBadge status={o.status} partial={o.partial} />;
+  const secs = `${(p.ms / 1000).toFixed(1)}s`;
+  const what = p.status === "MODIFY_PENDING" ? `a modify${p.price ? ` to ${p.price}` : ""}` : "a cancel";
+  return (
+    <span className="inline-flex items-center gap-1" title={`Exchange: ${o.status.replace("_", " ")}. The quoter has been waiting ${secs} on ${what}.`}>
+      <StatusBadge status={p.status} />
+      {p.ms >= SLOW_PENDING_MS && <span className="num text-[10px] text-sell">{secs}</span>}
+    </span>
   );
 }
 

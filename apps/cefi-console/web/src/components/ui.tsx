@@ -72,6 +72,20 @@ export function SideText({ side }: { side: Side }) {
   return <span className={cx("font-semibold", side === "BUY" ? "text-buy" : "text-sell")}>{side}</span>;
 }
 
+// Where an order or fill traded: CeFi plain, DeFi as a tag that links to its transaction when the
+// gateway gave one.
+export function VenueTag({ venue, href }: { venue: "CeFi" | "DeFi"; href?: string }) {
+  if (venue === "CeFi") return <span className="text-muted">CeFi</span>;
+  const tag = <span className="rounded bg-info-soft px-1 py-px text-[10px] font-semibold text-info">DeFi{href && " ↗"}</span>;
+  return href ? (
+    <a href={href} target="_blank" rel="noreferrer" title="Open the transaction in the block explorer" onClick={(e) => e.stopPropagation()}>
+      {tag}
+    </a>
+  ) : (
+    tag
+  );
+}
+
 const STATUS_TONE: Record<OrderStatus, string> = {
   INITIALIZED: "bg-raised text-muted",
   NEW_PENDING: "bg-info-soft text-info",

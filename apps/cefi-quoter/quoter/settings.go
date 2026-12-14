@@ -9,8 +9,9 @@ import (
 // changed while the quoter runs, from the management API, and is saved in the books file. Values
 // saved there win over the environment, which only sets them the first time.
 type Settings struct {
-	OrderRate       int `json:"orderRateLimit" param:"Orders per second|/s|Most new orders and modifies in any one second, across every book. Cancels don't count, as the exchange doesn't count them. Set it a little under the exchange's limit. 0 means no limit of our own; a rate-limit reject still pauses sending|0|100000"`
-	OrderRatePerMin int `json:"orderRateLimitPerMin" param:"Orders per minute|/min|Most new orders and modifies in any one minute, across every book. 0 means no limit of our own|0|10000000"`
+	OrderRate        int `json:"orderRateLimit" param:"Orders per second|/s|Most new orders and modifies in any one second, across every book. Cancels don't count, as the exchange doesn't count them. Set it a little under the exchange's limit. 0 means no limit of our own; a rate-limit reject still pauses sending|0|100000"`
+	OrderRatePerMin  int `json:"orderRateLimitPerMin" param:"Orders per minute|/min|Most new orders and modifies in any one minute, across every book. 0 means no limit of our own|0|10000000"`
+	DefiQuotesPerMin int `json:"defiQuotesPerMin" param:"DeFi quotes per minute|/min|Most DeFi quotes the top-ups may ask the gateway for in any one minute, across every book. DeFi quotes share one rate limit with every user of the gateway, so keep this low. 0 stops every top-up from asking|0|60"`
 }
 
 // SettingsSchema lists every quoter-wide setting, in declaration order.

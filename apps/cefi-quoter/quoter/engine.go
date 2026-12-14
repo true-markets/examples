@@ -35,6 +35,8 @@ type Market struct {
 type Venue interface {
 	Balances(ctx context.Context) (*tm.Balances, error)
 	ActiveOrders(ctx context.Context) ([]tm.RestOrder, error)
+	// CancelOrderByID cancels by the exchange's order id, for an order FIX can no longer name.
+	CancelOrderByID(ctx context.Context, orderID string) error
 }
 
 const (
@@ -73,9 +75,13 @@ type Engine struct {
 	venue  Venue
 	ledger *Ledger
 	pacer  *Pacer // shared by every book; nil sends unpaced
-	tx     Transport
-	book   *Book
-	wake   chan struct{}
+	// defi buys the base asset back on DeFi when the book has sold it down (topup.go); nil
+	// without one. defiBudget is the DeFi quote limit every book shares.
+	defi       DefiVenue
+	defiBudget *DefiBudget
+	tx         Transport
+	book       *Book
+	wake       chan struct{}
 
 	mu         sync.Mutex
 	params     Params
@@ -106,12 +112,15 @@ type Engine struct {
 	resyncAt     time.Time
 	lastSend     time.Time
 	orphans      []string
+	lost         []LostOrder // abandoned orders still to cancel by exchange order id
 	lastLadder   Ladder
 	lastHalt     string
 	lastHaltLog  time.Time   // when the halt was last logged
 	haltSince    time.Time   // when the current halt began
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
+	topUp        topUpState
+	arb          arbState
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -151,6 +160,12 @@ type Stats struct {
 	// Takes is IOC orders sent to cross the spread; TakeFills is how many of them traded.
 	Takes     int `json:"takes"`
 	TakeFills int `json:"takeFills"`
+	// TopUpQuotes is DeFi quotes asked for; TopUps is how many of them were bought.
+	TopUpQuotes int `json:"topUpQuotes"`
+	TopUps      int `json:"topUps"`
+	// ArbQuotes is DeFi quotes the arb asked for; Arbs is how many arbs bought back on DeFi.
+	ArbQuotes int `json:"arbQuotes"`
+	Arbs      int `json:"arbs"`
 }
 
 type Event struct {
@@ -290,7 +305,7 @@ func (e *Engine) OnDropCopy(d tm.DropCopy) {
 		e.rejectLocked(r)
 		e.cooldown[cooldownKey(res.Side, res.Level)] = time.Now().Add(rejectCooldown)
 		if isBalanceReject(res.Reject) {
-			e.ledger.MarkDirty()
+			e.ledger.HoldBack(e.pays(res.Side))
 		}
 		if isRateLimitReject(res.Reject) {
 			e.rateLimitedLocked(res.Reject)
@@ -326,7 +341,17 @@ func (e *Engine) OnCancelReject(clOrdID, _ string, responseTo, text string) {
 		}
 	}
 	e.book.CancelRejected(clOrdID, responseTo)
+	// The exchange doesn't know the ClOrdID we pointed at: our chain is out of step with it and
+	// no replace or cancel over FIX can reach this order now. Give up on it.
+	lost, abandoned := LostOrder{}, false
+	if isUnknownOrder(text) {
+		lost, abandoned = e.book.Abandon(clOrdID)
+	}
 	e.mu.Lock()
+	if abandoned {
+		e.lost = append(e.lost, lost)
+		e.eventLocked("warn", fmt.Sprintf("%s %s: exchange doesn't know our ClOrdID; canceling by order id and quoting afresh", r.Side, r.Level))
+	}
 	e.rejectLocked(r)
 	if isRateLimitReject(text) {
 		e.rateLimitedLocked(text)
@@ -430,6 +455,9 @@ func (e *Engine) SetEnabled(on bool) {
 // Run is the quote loop. It runs a cycle whenever something changes (a reference tick, a drop
 // copy, a parameter) and at least every 250ms.
 func (e *Engine) Run(ctx context.Context) {
+	if e.defi != nil {
+		go e.runTopUps(ctx)
+	}
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -445,6 +473,7 @@ func (e *Engine) Run(ctx context.Context) {
 
 func (e *Engine) cycle(ctx context.Context) {
 	e.cancelOrphans(ctx)
+	e.cancelLost(ctx)
 	e.maybeResync(ctx)
 
 	if ready := e.tx.Ready(); ready != e.connUp(ConnOrders) {
@@ -510,6 +539,9 @@ func (e *Engine) cycle(ctx context.Context) {
 		BestAsk:      e.bestAsk,
 		ThresholdBps: p.ModifyThresholdBps,
 		CoolingDown:  e.coolingDownLocked,
+	}
+	if e.arb.freeing != nil {
+		in.Asks = nil // a sell arb is freeing the base our asks hold: they stay down until it sells
 	}
 	steps := Plan(in)
 	e.mu.Unlock()
@@ -715,6 +747,9 @@ func (e *Engine) execute(ctx context.Context, steps []Step) {
 					return
 				}
 				s.Qty = leaves.Add(o.Executed)
+				if s.Qty.Equal(o.Qty) && s.Price.Equal(o.EffectivePrice()) {
+					return // cut back to what it already is: nothing to send
+				}
 				cl, orig, ok = e.book.BeginModify(s.ExternalID, s.Price, s.Qty)
 			})
 			if !ok {
@@ -770,7 +805,7 @@ func (e *Engine) after(s Step, externalID string, err error) {
 			e.cooldown[cooldownKey(s.Side, s.Level)] = time.Now().Add(rejectCooldown)
 		}
 		if isBalanceReject(err.Error()) {
-			e.ledger.MarkDirty()
+			e.ledger.HoldBack(e.pays(s.Side))
 		}
 		if s.Kind == Cancel {
 			// A cancel refused usually means the order already filled or was canceled.
@@ -822,6 +857,50 @@ func (e *Engine) cancelOrphans(ctx context.Context) {
 	for _, id := range orphans { // cancels: not rate limited
 		e.log.Warn("canceling an order of ours we weren't tracking", "external_id", id)
 		_ = e.tx.Cancel(ctx, id, e.book.NewID(), id)
+	}
+}
+
+// AbandonAll gives up on every order this book is quoting and cancels each by its exchange order
+// id; the ladder is then quoted afresh. Called after the FIX session gap-filled a resend: the
+// exchange skipped requests we sent, so our ClOrdID chains may name replaces it never saw.
+func (e *Engine) AbandonAll(why string) {
+	lost := e.book.AbandonAll()
+	if len(lost) == 0 {
+		return
+	}
+	e.mu.Lock()
+	e.lost = append(e.lost, lost...)
+	e.needResync = true
+	e.eventLocked("warn", fmt.Sprintf("%s: canceling %d orders by exchange order id and quoting afresh", why, len(lost)))
+	e.mu.Unlock()
+	e.Nudge()
+}
+
+// cancelLost cancels abandoned orders by exchange order id over REST. One whose order id we never
+// learned goes the orphan way (by its first ClOrdID). A cancel that fails for a reason other than
+// the exchange refusing it (the order is gone, say) is tried again next cycle.
+func (e *Engine) cancelLost(ctx context.Context) {
+	e.mu.Lock()
+	lost := e.lost
+	e.lost = nil
+	e.mu.Unlock()
+	var retry []LostOrder
+	for _, l := range lost { // cancels: not rate limited
+		if l.OrderID == "" {
+			e.mu.Lock()
+			e.orphans = append(e.orphans, l.ExternalID)
+			e.mu.Unlock()
+			continue
+		}
+		if err := e.venue.CancelOrderByID(ctx, l.OrderID); err != nil && !tm.IsRejection(err) {
+			e.log.Warn("cancel by order id failed; will retry", "order_id", l.OrderID, "err", err)
+			retry = append(retry, l)
+		}
+	}
+	if len(retry) > 0 {
+		e.mu.Lock()
+		e.lost = append(e.lost, retry...)
+		e.mu.Unlock()
 	}
 }
 
@@ -904,6 +983,7 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 
 func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decimal.Decimal)) {
 	e.pos.apply(f.Side, f.Qty, f.Price)
+	e.arbFillLocked(f)
 	e.stats.Fills++
 	switch {
 	case e.journal == nil:
@@ -958,10 +1038,23 @@ func fit(side Side, price, want, current, room decimal.Decimal) decimal.Decimal 
 }
 
 func levelName(level int) string {
-	if level == TakeLevel {
+	switch level {
+	case TakeLevel:
 		return "take"
+	case TopUpLevel:
+		return "top-up"
+	case ManualLevel:
+		return "added by hand"
 	}
 	return fmt.Sprintf("L%d", level)
+}
+
+// pays is the asset an order on side holds: quote for a bid, base for an ask.
+func (e *Engine) pays(side Side) string {
+	if side == Sell {
+		return e.market.BaseAssetID
+	}
+	return e.market.QuoteAssetID
 }
 
 func cooldownKey(side Side, level int) string { return fmt.Sprintf("%s:%d", side, level) }
@@ -1086,6 +1179,10 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 	hold := ""
 	if halt, _ := e.haltReasonLocked(); halt != "" {
 		hold = "not quoting"
+	} else if e.arbHalfwayLocked() {
+		hold = "DeFi arb part way"
+	} else if e.arb.freeing != nil {
+		hold = "DeFi arb freeing base"
 	} else if left := time.Duration(set.TakeCoolDownMs)*time.Millisecond - time.Since(e.lastTake); left > 0 {
 		hold = "cool-down"
 	} else {

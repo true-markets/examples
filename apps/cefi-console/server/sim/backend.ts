@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  DefiHistory,
   DefiOrderInput,
   DefiOrderState,
   DefiQuote,
@@ -14,7 +15,7 @@ import type {
   Session,
   WalletBalance,
 } from "../../shared/api.ts";
-import { fromDropcopy } from "../../shared/orders.ts";
+import { fromDropcopy, fromGateway } from "../../shared/orders.ts";
 import type { SubscribeRequest } from "../../shared/wire.ts";
 import type { Backend, Feed, FeedHandlers } from "../backend.ts";
 import { TmError } from "../tm/errors.ts";
@@ -37,7 +38,8 @@ export class SimBackend implements Backend {
   private wallet: SimWalletRow[];
   private moves: CustodyMove[] = [];
   private defiQuotes = new Map<string, DefiQuote>();
-  private defiOrders = new Map<string, DefiOrderState>();
+  // With when each was executed and finished, for the order list.
+  private defiOrders = new Map<string, DefiOrderState & { createdAt?: string; updatedAt?: string }>();
 
   constructor(exchange = new SimExchange()) {
     this.exchange = exchange;
@@ -110,7 +112,7 @@ export class SimBackend implements Backend {
     this.defiQuotes.delete(orderId);
     if (Date.now() > q.expiresAt) throw new TmError("the quote is too old to execute; get a new quote", 409);
     const state: DefiOrderState = { orderId, status: "pending", side: q.side, symbol: q.symbol, chain: q.chain };
-    this.defiOrders.set(orderId, state);
+    this.defiOrders.set(orderId, Object.assign(state, { createdAt: new Date().toISOString() }));
     this.later(1_500, () => {
       const take = (symbol: string, amt: number) => {
         for (const w of this.wallet.filter((r) => r.symbol === symbol).sort((a, b) => b.free - a.free)) {
@@ -133,6 +135,7 @@ export class SimBackend implements Backend {
         executedVwap: (usdc / base).toFixed(4),
         fee: q.fee,
         txHash: `0x${randomUUID().replace(/-/g, "")}`,
+        updatedAt: new Date().toISOString(),
       });
     });
     return { ...state };
@@ -142,6 +145,34 @@ export class SimBackend implements Backend {
     const s = this.defiOrders.get(orderId);
     if (!s) throw new TmError(`order ${orderId} not found`, 404);
     return { ...s };
+  }
+
+  // The simulated DeFi orders, through the same conversion as the gateway's.
+  async defiHistory(): Promise<DefiHistory> {
+    const out: DefiHistory = { orders: [], fills: [] };
+    for (const [id, s] of this.defiOrders) {
+      const rows = fromGateway(
+        {
+          order_id: id,
+          asset_id: id,
+          side: s.side === "SELL" ? "sell" : "buy",
+          type: "market",
+          status: s.status,
+          qty: s.executedQty,
+          executed_qty: s.executedQty,
+          executed_vwap: s.executedVwap,
+          fee: s.fee,
+          failure_reason: s.failureReason,
+          created_at: s.createdAt,
+          updated_at: s.updatedAt ?? s.createdAt,
+        },
+        () => s.symbol,
+      );
+      if (!rows) continue;
+      out.orders.push(rows.order);
+      if (rows.fill) out.fills.push(rows.fill);
+    }
+    return out;
   }
 
   async orders(): Promise<OrderRow[]> {
@@ -157,7 +188,7 @@ export class SimBackend implements Backend {
 
   private row(o: SimOrder): OrderRow {
     const row = fromDropcopy(this.exchange.dropcopyData(o));
-    return { ...row, createdNs: o.createdNs };
+    return { ...row, createdNs: o.createdNs, execInst: o.postOnly ? ["ALO"] : [] };
   }
 
   async fills(_recent?: boolean): Promise<FillRow[]> {

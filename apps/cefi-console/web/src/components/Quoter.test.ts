@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { budgetTone, convertSize, describeReference, validate } from "./Quoter.tsx";
+import type { QuoterBookSummary } from "../../../shared/api.ts";
+import { budgetTone, convertSize, describeReference, sortBooks, validate, type BookSort } from "./Quoter.tsx";
 
 describe("quoter parameter form", () => {
   const levels = { key: "levels", label: "Levels", type: "integer" as const, help: "", min: 1, max: 10 };
@@ -48,5 +49,20 @@ describe("on/off settings", () => {
 describe("budget use", () => {
   it("is green below 75%, yellow from 75% to 90%, red above 90%", () => {
     expect([0, 74.9, 75, 90, 90.1, 100].map(budgetTone)).toEqual(["ok", "ok", "warn", "warn", "high", "high"]);
+  });
+});
+
+describe("sortBooks", () => {
+  const book = (symbol: string, state: "quoting" | "waiting" | "stopped", realized: string, position: string) =>
+    ({ market: { symbol }, state, realizedPnl: realized, unrealizedPnl: "0", fees: "0", position, reference: "10" }) as unknown as QuoterBookSummary;
+  const books = [book("BBB", "quoting", "5", "-3"), book("AAA", "stopped", "-2", "1"), book("CCC", "waiting", "9", "0.5")];
+  const order = (by: BookSort) => sortBooks(books, by).map((b) => b.market.symbol);
+
+  it("orders by symbol, PnL either way, position size or state", () => {
+    expect(order("symbol")).toEqual(["AAA", "BBB", "CCC"]);
+    expect(order("pnl-desc")).toEqual(["CCC", "BBB", "AAA"]);
+    expect(order("pnl-asc")).toEqual(["AAA", "BBB", "CCC"]);
+    expect(order("exposure")).toEqual(["BBB", "AAA", "CCC"]);
+    expect(order("state")).toEqual(["AAA", "CCC", "BBB"]);
   });
 });
