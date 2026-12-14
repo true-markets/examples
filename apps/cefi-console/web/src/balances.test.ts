@@ -47,6 +47,32 @@ describe("toRows", () => {
   });
 });
 
+describe("toRows with several USD stablecoins", () => {
+  it("counts every dollar stablecoin on every chain as one USDC row, valued 1:1", () => {
+    const stable = (symbol: string, chain: string, total: string, allocated = "0") => ({ ...wallet(symbol, chain, total, allocated), stable: true });
+    const data: Balances = {
+      prices: { USDC: { price: 1, valueUsd: 1100 }, USDT: { price: 1, valueUsd: 400 } },
+      wallet: [stable("USDC", "solana", "100", "1000"), stable("USDT", "ethereum", "400"), stable("USDG", "robinhood", "50"), wallet("BTC", "base", "0.1", "0")],
+      cefi: [cefi("USDC", "1000")],
+      feesHold: "0",
+      unsettledFees: "0",
+      cefiSymbols: ["USDC", "BTC"],
+    };
+    const rows = toRows(data);
+    expect(rows.map((r) => r.symbol).sort()).toEqual(["BTC", "USDC"]);
+    const usd = rows.find((r) => r.symbol === "USDC")!;
+    expect(usd.stables).toEqual(["USDC", "USDG", "USDT"]);
+    expect(usd.wallets).toHaveLength(3);
+    expect(usd.wallet).toBe(1550);
+    expect(usd.allocated).toBe(1000);
+    // USDC's and USDT's from the portfolio, USDG's (unpriced) at a dollar.
+    expect(usd.valueUsd).toBe(1550);
+    expect(usd.canAllocate).toBe(true);
+    expect(usd.cefi?.balance).toBe("1000");
+    expect(rows.find((r) => r.symbol === "BTC")!.stables).toBeUndefined();
+  });
+});
+
 describe("custodyAmount", () => {
   const base = { price: 145.64, decimals: 8, max: 2.43, symbol: "SPCXC" };
   it("converts USD to a quantity, rounded down to the token's decimals", () => {

@@ -201,7 +201,25 @@ export interface Balances {
   cefiSymbols: string[];
 }
 
-export type AllocationStatus = "allocating" | "crediting" | "releasing" | "completed" | "rejected" | "stranded";
+// What CeFi holds every USD stablecoin as. Allocating any USD stablecoin, on any chain, bridges it
+// to USDC on Solana on the way in, so the wallet's USD stablecoins are one balance as far as CeFi
+// is concerned.
+export const CEFI_USD = "USDC";
+export const CEFI_USD_CHAIN = "solana";
+
+// A dollar stablecoin (USDC, USDT, USDG, …), by the same test the quoter uses.
+export function isUsdStable(w: { stable?: boolean; symbol: string }): boolean {
+  return !!w.stable && w.symbol.toUpperCase().includes("USD");
+}
+
+// The listing CeFi's USDC is held as: an allocation from anywhere else bridges to it first.
+export function isCefiUsdListing(w: { symbol: string; chain: string | null }): boolean {
+  return w.symbol.toUpperCase() === CEFI_USD && (w.chain ?? "").toLowerCase() === CEFI_USD_CHAIN;
+}
+
+// "funding": the allocation has to bridge first (any USD stablecoin other than USDC on Solana), and
+// waits for its payloads to be signed; unsigned, the gateway rejects it after 3 minutes.
+export type AllocationStatus = "funding" | "allocating" | "crediting" | "releasing" | "completed" | "rejected" | "stranded";
 export type ReleaseStatus = "debiting" | "completed" | "rejected" | "stranded";
 
 export interface CustodyMove {

@@ -502,8 +502,25 @@ export class LiveBackend implements Backend {
     }
   }
 
+  // An allocation from any USD stablecoin other than USDC on Solana has to bridge there first: the
+  // gateway creates it as funding, with payloads to sign, and rejects it unsigned after 3 minutes.
+  // So it is signed with the API key (registered on the wallet) and executed straight away.
   async allocate(assetId: string, amount: string): Promise<CustodyMove> {
-    return this.track(toMove(await this.request<RawCustody>("gateway", "POST", "/custody/allocations", { body: { asset_id: assetId, amount } }), "allocation"));
+    const created = await this.request<RawCustody>("gateway", "POST", "/custody/allocations", { body: { asset_id: assetId, amount } });
+    if (created.status !== "funding" || !created.payloads?.length) return this.track(toMove(created, "allocation"));
+    const signatures = created.payloads.map((p) => stampPayload(this.key, p.payload));
+    let executed: RawCustody;
+    try {
+      executed = await this.request<RawCustody>("gateway", "POST", `/custody/allocations/${encodeURIComponent(created.id)}/execute`, {
+        body: { signatures, auth_type: "api_key" },
+      });
+    } catch (e) {
+      this.track(toMove(created, "allocation"));
+      const why = e instanceof Error ? e.message : String(e);
+      throw new TmError(`the allocation needs a bridge, and signing it failed (${why}); the gateway rejects it after 3 minutes`, e instanceof TmError ? e.status : 502);
+    }
+    // The execute answer can leave out what the create already said.
+    return this.track(toMove({ ...created, ...executed, id: executed.id || created.id, payloads: undefined }, "allocation"));
   }
 
   async release(assetId: string, amount: string): Promise<CustodyMove> {
@@ -755,6 +772,8 @@ interface RawCustody {
   created_at: string;
   updated_at: string;
   transfer?: { id: string; status: string };
+  // Only on a funding allocation: what has to be signed before it bridges.
+  payloads?: { payload: string }[];
 }
 
 function toMove(r: RawCustody, kind: CustodyMove["kind"]): CustodyMove {
