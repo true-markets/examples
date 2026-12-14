@@ -33,7 +33,9 @@
 //	                                    it can't be priced), its shadow ladder, and the Brier score
 //	GET    /api/chains/{chain}/params   { params, schema }
 //	PATCH  /api/chains/{chain}/params   a partial update, e.g. {"spread": "0.03"}
-//	DELETE /api/chains/{chain}          stop following a chain
+//	POST   /api/chains/{chain}/start    quote the chain's ACTIVE periods
+//	POST   /api/chains/{chain}/stop     stop quoting the chain and pull its quotes
+//	DELETE /api/chains/{chain}          stop following a chain (stopped, with nothing resting)
 //
 // When ADMIN_TOKEN is set every request needs "Authorization: Bearer <token>".
 package admin
@@ -41,6 +43,7 @@ package admin
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -285,8 +288,12 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"params": p})
 	})
 	mux.HandleFunc("DELETE /api/chains/{chain}", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := d.Chain(r.PathValue("chain")); !ok {
+			fail(w, http.StatusNotFound, fmt.Errorf("%s isn't followed", r.PathValue("chain")))
+			return
+		}
 		if err := d.RemoveChain(r.PathValue("chain")); err != nil {
-			fail(w, http.StatusNotFound, err)
+			fail(w, http.StatusConflict, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"removed": true})
@@ -301,6 +308,14 @@ func Handler(d *quoter.Desk, token string, log *slog.Logger) http.Handler {
 		mux.HandleFunc("POST /api/"+action, func(w http.ResponseWriter, r *http.Request) {
 			d.SetEnabled(on)
 			writeJSON(w, http.StatusOK, map[string]bool{"enabled": on})
+		})
+		mux.HandleFunc("POST /api/chains/{chain}/"+action, func(w http.ResponseWriter, r *http.Request) {
+			if err := d.SetChainQuoting(r.PathValue("chain"), on); err != nil {
+				fail(w, http.StatusNotFound, err)
+				return
+			}
+			log.Info("chain quoting changed over the management API", "chain", r.PathValue("chain"), "on", on, "from", r.RemoteAddr)
+			writeJSON(w, http.StatusOK, map[string]bool{"quoting": on})
 		})
 	}
 	return auth(token, mux)

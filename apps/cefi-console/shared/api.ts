@@ -269,7 +269,12 @@ export interface QuoterOrder {
   status: "NEW_PENDING" | "ACTIVE" | "MODIFY_PENDING" | "CANCEL_PENDING";
   pendingMs?: number;
   take?: boolean; // an IOC crossing the spread (level -1), not a resting quote
+  flag?: QuoterFlag; // an outcome order's flag
 }
+
+// An outcome order's flag. OPEN_ON_FILL sells YES not held (a fill gives the NO side);
+// CLOSE_ON_FILL buys YES back against NO held (each pair merges into 1 of the quote).
+export type QuoterFlag = "OPEN_ON_FILL" | "CLOSE_ON_FILL";
 
 export interface QuoterTarget {
   side: "BUY" | "SELL";
@@ -277,6 +282,17 @@ export interface QuoterTarget {
   price: string;
   qty: string;
   setter?: boolean; // at this price it would set the best bid or ask, so a fill pays the setter fee
+  flag?: QuoterFlag;
+}
+
+// An outcome period's shares (YES and NO held) and why a side quotes less than its levels.
+export interface QuoterOutcome {
+  yes: string;
+  no: string;
+  net: string; // yes - no
+  fair: number;
+  bidNote?: string;
+  askNote?: string;
 }
 
 // Fee rates in bps of notional; negative is a rebate.
@@ -381,6 +397,8 @@ export interface QuoterReferencePreview {
 // GET /api/books/{symbol}: one book in full.
 export interface QuoterStatus {
   market: QuoterMarket;
+  // Only on an outcome period's engine.
+  outcome?: QuoterOutcome;
   enabled: boolean;
   state: "quoting" | "waiting" | "stopped";
   reason?: string;
@@ -625,6 +643,9 @@ export interface QuoterPeriod {
   outcome?: string;
   // The period priced, until it resolves. Older quoters don't send it.
   price?: QuoterPeriodPrice;
+  // The engine quoting the period, once it has been ACTIVE: its orders, shares and why it isn't
+  // quoting, if it isn't.
+  quote?: QuoterStatus;
 }
 
 // A period priced: the chance it resolves YES, what that's made of, and the ladder the quoter
@@ -650,6 +671,8 @@ export interface QuoterChain {
   // Mean squared error of every fair value noted against its verdict: 0 is perfect, 0.25 a coin flip.
   brier?: number | null;
   scored?: number;
+  // Whether the chain's ACTIVE periods are quoted. Older quoters don't send it.
+  quoting?: boolean;
 }
 
 export interface QuoterDeskStatus {

@@ -43,12 +43,13 @@ type Ledger struct {
 type ledgerAsset struct {
 	spendable decimal.Decimal
 	foreign   decimal.Decimal
+	balance   decimal.Decimal // as last read, holds included: what's owned
 	fetched   bool
 }
 
 type ledgerBook struct {
-	book        *Book
-	base, quote string // asset ids
+	book            *Book
+	base, quote, no string // asset ids; no is an outcome market's NO shares, else empty
 }
 
 // AssetBalance is one asset as the ledger sees it, for the management screen.
@@ -83,6 +84,27 @@ func (l *Ledger) Register(b *Book, base, quote string) {
 	l.dirty = true // re-read soon, so a new asset has a balance
 }
 
+// RegisterOutcome adds an outcome market's book: its asks hold YES shares, its CLOSE_ON_FILL bids
+// hold NO shares, and its bids and OPEN_ON_FILL asks hold the quote.
+func (l *Ledger) RegisterOutcome(b *Book, yes, quote, no string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.books = append(l.books, ledgerBook{book: b, base: yes, quote: quote, no: no})
+	l.dirty = true
+}
+
+// Balance is an asset's balance as last read, held or not: for outcome shares, how many are
+// owned. ok is false before the first read.
+func (l *Ledger) Balance(assetID string) (decimal.Decimal, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	la := l.assets[assetID]
+	if la == nil || !la.fetched {
+		return decimal.Zero, !l.readAt.IsZero() // read, and the account has none of it
+	}
+	return la.balance, true
+}
+
 // Unregister removes a book. Only call it once the book has no orders.
 func (l *Ledger) Unregister(b *Book) {
 	l.mu.Lock()
@@ -113,7 +135,15 @@ func (l *Ledger) OnBalances(b *tm.Balances) {
 			la = &ledgerAsset{}
 			l.assets[id] = la
 		}
+		balance := dec(a.Balance)
+		if a.Kind == "POSITION" {
+			// Shares a fill just gave sit in unsettled until the exchange settles them, and the
+			// exchange already lets a CLOSE_ON_FILL hold them: they're held, and spendable.
+			spendable = spendable.Add(decimal.Max(dec(a.Unsettled), decimal.Zero))
+			balance = balance.Add(dec(a.Unsettled))
+		}
 		la.spendable = spendable
+		la.balance = balance
 		la.foreign = decimal.Max(dec(a.OrderHold).Sub(l.oursLocked(id)), decimal.Zero)
 		la.fetched = true
 	}
@@ -264,29 +294,32 @@ func (l *Ledger) freeLocked(assetID string) decimal.Decimal {
 func (l *Ledger) oursLocked(assetID string) decimal.Decimal {
 	total := decimal.Zero
 	for _, lb := range l.books {
-		buy, sell := lb.book.Holds()
-		if lb.quote == assetID {
-			total = total.Add(buy)
-		}
-		if lb.base == assetID {
-			total = total.Add(sell)
-		}
+		total = total.Add(lb.heldOn(assetID))
 	}
 	return total
 }
 
 func (l *Ledger) bookHeldLocked(b *Book, assetID string) decimal.Decimal {
 	for _, lb := range l.books {
-		if lb.book != b {
-			continue
-		}
-		buy, sell := b.Holds()
-		switch assetID {
-		case lb.quote:
-			return buy
-		case lb.base:
-			return sell
+		if lb.book == b {
+			return lb.heldOn(assetID)
 		}
 	}
 	return decimal.Zero
+}
+
+// heldOn is what this book's orders hold on one asset.
+func (lb ledgerBook) heldOn(assetID string) decimal.Decimal {
+	quote, base, no := lb.book.Holds()
+	total := decimal.Zero
+	if lb.quote == assetID {
+		total = total.Add(quote)
+	}
+	if lb.base == assetID {
+		total = total.Add(base)
+	}
+	if lb.no != "" && lb.no == assetID {
+		total = total.Add(no)
+	}
+	return total
 }

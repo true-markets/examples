@@ -21,12 +21,35 @@ import (
 // An outcome chain is a series of up/down markets the exchange lists one after another, each
 // for one period: BTC-UD5M lists BTC-UD5M-2612102055, then BTC-UD5M-2612102100, and so on. A
 // chain is followed rather than added market by market: each period is picked up when it's
-// listed and dropped once it has paid out. Each period is priced (see updown.go) and shown with
-// the ladder the chain would quote; nothing is quoted on them yet.
+// listed and dropped once it has paid out. Each period is priced (see updown.go), and once the
+// chain is started each ACTIVE period is quoted by an engine of its own (see period.go).
 
 // ChainConfig is what's saved for each chain. Params nil means the defaults.
 type ChainConfig struct {
 	Params *ChainParams `json:"params,omitempty"`
+	// Quoting is whether the chain was started: its ACTIVE periods are quoted.
+	Quoting bool `json:"quoting,omitempty"`
+}
+
+// UnmarshalJSON reads saved params over the defaults, so a setting added since they were saved
+// starts at its default rather than at zero.
+func (c *ChainConfig) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Params  json.RawMessage `json:"params"`
+		Quoting bool            `json:"quoting"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*c = ChainConfig{Quoting: raw.Quoting}
+	if len(raw.Params) > 0 && string(raw.Params) != "null" {
+		p := DefaultChainParams()
+		if err := json.Unmarshal(raw.Params, &p); err != nil {
+			return err
+		}
+		c.Params = &p
+	}
+	return nil
 }
 
 // chainState is one followed chain.
@@ -41,6 +64,10 @@ type chainState struct {
 	basisSet bool
 	samples  map[string][]CalSample // fair value noted so far, by instrument id
 	brier    brierSum
+	// quoting is whether the chain is started; engines quotes its periods, by instrument id. An
+	// engine outlives its period's listing until its last order is gone.
+	quoting bool
+	engines map[string]*deskBook
 }
 
 // indexState is the exchange's view of one observable, from the INDEX channel.
@@ -85,6 +112,9 @@ type Period struct {
 	ObservableID string `json:"observableId"`
 	// Price is filled in when the chain is read, for periods not yet resolved.
 	Price *PeriodPrice `json:"price,omitempty"`
+	// Quote is the period's engine, once it has one: its orders, shares, fills and why it isn't
+	// quoting, if it isn't.
+	Quote *Status `json:"quote,omitempty"`
 }
 
 // ChainStatus is one chain and its live periods, earliest first.
@@ -98,6 +128,8 @@ type ChainStatus struct {
 	// notes: 0 is perfect, 0.25 is a coin flip.
 	Brier  *float64 `json:"brier"`
 	Scored int      `json:"scored"`
+	// Quoting is whether the chain is started.
+	Quoting bool `json:"quoting"`
 }
 
 // chainName is what the exchange names a chain: an upper-case code, -UD and the period length.
@@ -154,7 +186,8 @@ func (d *Desk) addChain(ctx context.Context, name string, cfg ChainConfig, insts
 	if mustList && len(periods) == 0 {
 		return false
 	}
-	c := &chainState{params: DefaultChainParams(), blend: d.chainBlend(ctx, name), periods: periods, samples: map[string][]CalSample{}}
+	c := &chainState{params: DefaultChainParams(), blend: d.chainBlend(ctx, name), periods: periods, samples: map[string][]CalSample{},
+		quoting: cfg.Quoting, engines: map[string]*deskBook{}}
 	if cfg.Params != nil {
 		c.params = *cfg.Params
 	}
@@ -221,10 +254,14 @@ func (d *Desk) watchObservables(ids []string) {
 	}
 }
 
-// RemoveChain stops following a chain.
+// RemoveChain stops following a chain. It must be stopped with nothing resting.
 func (d *Desk) RemoveChain(name string) error {
 	d.mu.Lock()
-	_, ok := d.chains[name]
+	c, ok := d.chains[name]
+	if ok && (c.quoting || len(c.engines) > 0) {
+		d.mu.Unlock()
+		return fmt.Errorf("stop %s and let its orders come down before removing it", name)
+	}
 	delete(d.chains, name)
 	d.mu.Unlock()
 	if !ok {
@@ -243,10 +280,14 @@ func (d *Desk) Chains() []ChainStatus {
 	out := make([]ChainStatus, 0, len(d.chains))
 	for name, c := range d.chains {
 		cs := ChainStatus{Name: name, Periods: make([]Period, 0, len(c.periods)), Params: c.params,
-			Reference: c.blend.Describe(), Brier: c.brier.score(), Scored: c.brier.n}
+			Reference: c.blend.Describe(), Brier: c.brier.score(), Scored: c.brier.n, Quoting: c.quoting}
 		for _, p := range c.periods {
 			if p.Outcome == "" {
 				p.Price = d.priceLocked(c, p, now)
+			}
+			if db := c.engines[p.InstrumentID]; db != nil {
+				st := db.engine.Status()
+				p.Quote = &st
 			}
 			cs.Periods = append(cs.Periods, p)
 		}
@@ -261,7 +302,7 @@ func (d *Desk) chainConfigsLocked() map[string]ChainConfig {
 	out := make(map[string]ChainConfig, len(d.chains))
 	for name, c := range d.chains {
 		p := c.params
-		out[name] = ChainConfig{Params: &p}
+		out[name] = ChainConfig{Params: &p, Quoting: c.quoting}
 	}
 	return out
 }
@@ -619,6 +660,162 @@ func loadCalibration(path string) map[string]brierSum {
 		s := out[r.Chain]
 		s.add(r)
 		out[r.Chain] = s
+	}
+	return out
+}
+
+// --- quoting -----------------------------------------------------------------------------------
+
+// SetChainQuoting starts or stops quoting a chain's periods. Stopping pulls every quote.
+func (d *Desk) SetChainQuoting(name string, on bool) error {
+	d.mu.Lock()
+	c, ok := d.chains[name]
+	if ok {
+		c.quoting = on
+	}
+	d.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("%s isn't followed", name)
+	}
+	d.log.Info("chain quoting", "chain", name, "on", on)
+	d.driveChains(time.Now())
+	d.save()
+	return nil
+}
+
+// periodPush is one engine's input for this desk cycle: a price, or why it can't quote.
+type periodPush struct {
+	e       *Engine
+	in      *outcomeInput
+	problem string
+	on      bool
+}
+
+// driveChains runs every desk cycle. It gives each ACTIVE period an engine, hands each engine its
+// period's price (or why it can't quote), and retires an engine once its period is gone and its
+// last order has come down.
+func (d *Desk) driveChains(now time.Time) {
+	var pushes []periodPush
+	var added []Market
+	var retired []*deskBook
+	d.mu.Lock()
+	for _, c := range d.chains {
+		nets := map[string]decimal.Decimal{}
+		for id, db := range c.engines {
+			nets[id] = db.engine.Net()
+		}
+		for id, p := range c.periods {
+			db := c.engines[id]
+			if db == nil && p.State == "ACTIVE" && p.Outcome == "" {
+				db = d.newPeriodEngineLocked(c, p)
+				added = append(added, db.engine.market)
+			}
+			if db == nil {
+				continue
+			}
+			push := periodPush{e: db.engine, on: c.quoting}
+			chainNet := decimal.Zero
+			for other, n := range nets {
+				if other != id {
+					chainNet = chainNet.Add(n)
+				}
+			}
+			cutoff := p.ExpiryTime.Add(-time.Duration(c.params.WindowSecs+c.params.PullBufferSecs) * time.Second)
+			switch {
+			case p.State != "ACTIVE":
+				push.problem = "the period is " + strings.ToLower(p.State)
+			case !now.Before(cutoff):
+				push.problem = fmt.Sprintf("within %ds of the settlement window", c.params.PullBufferSecs)
+			default:
+				if pr := d.priceLocked(c, p, now); pr.Fair == nil {
+					push.problem = "can't price the period: " + pr.Problem
+				} else {
+					push.in = &outcomeInput{Fair: *pr.Fair, TauSecs: pr.TauSecs, Params: c.params, ChainNet: chainNet}
+				}
+			}
+			pushes = append(pushes, push)
+		}
+		for id, db := range c.engines {
+			if _, listed := c.periods[id]; !listed && db.engine.book.Len() == 0 {
+				delete(c.engines, id)
+				delete(d.byInstrument, db.engine.market.InstrumentID)
+				d.ledger.Unregister(db.engine.book)
+				retired = append(retired, db)
+			}
+		}
+	}
+	d.mu.Unlock()
+
+	for _, m := range added {
+		if d.cfg.OnAdd != nil {
+			d.cfg.OnAdd(m)
+		}
+		d.log.Info("quoting period added", "period", m.Symbol)
+	}
+	for _, p := range pushes {
+		if p.e.Enabled() != p.on {
+			p.e.SetEnabled(p.on)
+		}
+		if p.in != nil {
+			p.e.OnOutcome(*p.in)
+		} else {
+			p.e.OnReferenceProblem(p.problem)
+		}
+	}
+	for _, db := range retired {
+		db.engine.SetEnabled(false)
+		if db.cancel != nil {
+			db.cancel()
+			<-db.done
+		}
+		d.log.Info("quoting period retired", "period", db.engine.market.Symbol)
+	}
+}
+
+// newPeriodEngineLocked makes the engine that quotes one period, and starts it if the desk runs.
+func (d *Desk) newPeriodEngineLocked(c *chainState, p Period) *deskBook {
+	quote := d.assetNames()[p.QuoteAssetID]
+	market := Market{
+		Symbol: p.Symbol, InstrumentID: p.InstrumentID, BaseAssetID: p.YesAssetID, QuoteAssetID: p.QuoteAssetID,
+		BaseSymbol: "YES", QuoteSymbol: quote, Reference: "fair value",
+	}
+	book := NewBook(d.cfg.IDPrefix, p.InstrumentID)
+	e := NewEngine(market, periodParams(), d.cfg.Venue, d.ledger, d.cfg.NewTransport(market), book, c.quoting, d.log.With("period", p.Symbol))
+	e.inc = OutcomeIncrements
+	e.outcome = &outcomeState{noAsset: p.NoAssetID}
+	e.journal = d.journal
+	e.pacer = d.pacer
+	if d.exchangeFees != nil {
+		x := *d.exchangeFees
+		e.exchangeFees = &x
+	}
+	if d.saved != nil {
+		if ps, ok := d.saved.Periods[p.Symbol]; ok {
+			delete(d.saved.Periods, p.Symbol)
+			e.restoreState(ps, d.saved.SavedAt)
+		}
+	}
+	d.ledger.RegisterOutcome(book, p.YesAssetID, p.QuoteAssetID, p.NoAssetID)
+	e.SyncShares()
+	for name, cs := range d.conns {
+		e.SetConn(name, cs.Up, cs.Reason)
+	}
+	db := &deskBook{engine: e, flagged: map[string]string{}, since: time.Now()}
+	c.engines[p.InstrumentID] = db
+	d.byInstrument[p.InstrumentID] = e
+	if d.ctx != nil {
+		d.startLocked(db)
+	}
+	return db
+}
+
+// periodEnginesLocked is every chain period's engine.
+func (d *Desk) periodEnginesLocked() []*Engine {
+	var out []*Engine
+	for _, c := range d.chains {
+		for _, db := range c.engines {
+			out = append(out, db.engine)
+		}
 	}
 	return out
 }

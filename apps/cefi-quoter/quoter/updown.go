@@ -34,8 +34,18 @@ type ChainParams struct {
 	MaxIndexGapBps  float64         `json:"maxIndexGapBps" param:"Index guard|bps|Don't price while the exchange's index and the reference sit further apart than this: one of them is wrong|1|10000"`
 	Spread          decimal.Decimal `json:"spread" param:"Spread|price|Distance from fair value to the first bid and the first ask|0.0001|0.5"`
 	Step            decimal.Decimal `json:"step" param:"Level step|price|How much further out each next level sits|0.0001|0.5"`
-	Levels          int             `json:"levels" param:"Levels||Prices per side in the shadow ladder|1|10"`
+	Levels          int             `json:"levels" param:"Levels||Orders per side|1|10"`
 	PMin            decimal.Decimal `json:"pMin" param:"Price floor|price|No bid below this and no ask above 1 minus it|0.0001|0.49"`
+
+	// Quoting. Position is YES - NO shares in one period.
+	Size             decimal.Decimal `json:"size" param:"Quote size|shares|Shares at each level|1|"`
+	MaxPosition      decimal.Decimal `json:"maxPosition" param:"Max position|shares|Most YES (or NO) shares one period may hold. A side stops quoting at the limit. 0 turns the limit and skew off|0|"`
+	Skew             decimal.Decimal `json:"skew" param:"Inventory skew|price|How far fair value is moved toward getting flat at the max position (scaled in between)|0|0.5"`
+	MaxLoss          decimal.Decimal `json:"maxLoss" param:"Max loss|quote|Most one period may lose if it settles against the position, counting what it has already made or lost. 0 turns it off|0|"`
+	ChainMaxPosition decimal.Decimal `json:"chainMaxPosition" param:"Chain cap|shares|Most the chain's live periods may hold together, net: they all bet on the same move. 0 turns it off|0|"`
+	PullBufferSecs   int             `json:"pullBufferSecs" param:"Pull buffer|s|Quotes come down this long before the settlement window starts, and stay down to expiry|0|3600"`
+	WidenSecs        int             `json:"widenSecs" param:"Widen below|s|With less than this to expiry the spread widens in proportion: at half of it, twice as wide. 0 never widens|0|86400"`
+	RequoteTicks     int             `json:"requoteTicks" param:"Requote after|ticks|Leave an order alone until its price is this many 0.0001 ticks off. Lower tracks fair value closer, higher sends fewer modifies|0|1000"`
 }
 
 // DefaultChainParams are what a new chain starts with.
@@ -44,6 +54,8 @@ func DefaultChainParams() ChainParams {
 		WindowSecs: 60, VolFloorPct: 20, VolHalfLifeSecs: 1800, MaxIndexGapBps: 50,
 		Spread: decimal.RequireFromString("0.02"), Step: decimal.RequireFromString("0.01"), Levels: 3,
 		PMin: decimal.RequireFromString("0.02"),
+		Size: decimal.NewFromInt(50), MaxPosition: decimal.NewFromInt(300), Skew: decimal.RequireFromString("0.02"),
+		MaxLoss: decimal.NewFromInt(150), ChainMaxPosition: decimal.NewFromInt(600), PullBufferSecs: 10, WidenSecs: 150, RequoteTicks: 10,
 	}
 }
 
@@ -235,4 +247,182 @@ func (b brierSum) score() *float64 {
 	}
 	v := b.sum / float64(b.n)
 	return &v
+}
+
+// outcomeLadderInput is everything one period's ladder depends on.
+type outcomeLadderInput struct {
+	Fair    float64
+	TauSecs float64
+	Params  ChainParams
+	Yes, No decimal.Decimal // shares owned
+	// Cost is the average price of the net position, nil when it isn't known (the loss limit
+	// then assumes the worst). Realized is what the period has made or lost so far.
+	Cost     *decimal.Decimal
+	Realized decimal.Decimal
+	ChainNet decimal.Decimal // the chain's other live periods' net position
+	// What this period's orders may hold on each asset: what they hold now plus what's free.
+	BudgetQuote, BudgetYes, BudgetNo decimal.Decimal
+}
+
+// flagFor is the flag each side's orders carry for the shares owned.
+//
+//   - Asks sell YES held, plainly. With no YES held they are OPEN_ON_FILL: they take the NO side.
+//     The exchange refuses OPEN_ON_FILL while any YES is held.
+//   - Bids buy back against NO held with CLOSE_ON_FILL, which merges each pair into 1 of the
+//     quote. With no NO held they are plain buys. A plain buy while NO is held would leave both
+//     sides held, tying up a pair's collateral until settlement, so it's never sent.
+//
+// Each side is capped at what it can do with its flag (the YES or NO held), so the position never
+// crosses zero in one cycle; once it reaches zero, the next cycle's flag carries it on.
+func flagFor(side Side, yes, no decimal.Decimal) Flag {
+	switch {
+	case side == Sell && !yes.IsPositive():
+		return OpenOnFill
+	case side == Buy && no.IsPositive():
+		return CloseOnFill
+	}
+	return Plain
+}
+
+// buildOutcomeLadder turns a period's fair value into a ladder of flagged orders. It also says
+// why a side quotes less than its levels, if it does.
+//
+//  1. Skew: holding YES moves the center down (and NO up), by Skew at MaxPosition.
+//  2. Spread: Spread, widened by WidenSecs / τ once τ is below WidenSecs, then Step per level.
+//  3. Room: each side may add to the position until MaxPosition, ChainMaxPosition or MaxLoss
+//     stops it, and no further than its flag allows (see flagFor).
+//  4. Funds: plain bids and OPEN_ON_FILL asks both hold the quote, so with both quoting each gets
+//     half; plain asks hold YES and CLOSE_ON_FILL bids NO.
+func buildOutcomeLadder(in outcomeLadderInput) (Ladder, string, string) {
+	p := in.Params
+	net := in.Yes.Sub(in.No)
+	center := in.Fair
+	if p.MaxPosition.IsPositive() {
+		ratio := math.Max(-1, math.Min(1, net.Div(p.MaxPosition).InexactFloat64()))
+		center -= p.Skew.InexactFloat64() * ratio
+	}
+	widen := 1.0
+	if p.WidenSecs > 0 && in.TauSecs > 0 && in.TauSecs < float64(p.WidenSecs) {
+		widen = float64(p.WidenSecs) / in.TauSecs
+	}
+	priced := p
+	priced.Spread = p.Spread.Mul(decimal.NewFromFloat(widen)).Round(4)
+	bidPx, askPx := shadowLadder(center, priced)
+	out := Ladder{Mid: decimal.NewFromFloat(center).Round(4)}
+
+	bidFlag, askFlag := flagFor(Buy, in.Yes, in.No), flagFor(Sell, in.Yes, in.No)
+	bidRoom, bidWhy := sideRoom(Buy, net, in)
+	askRoom, askWhy := sideRoom(Sell, net, in)
+	if bidFlag == CloseOnFill && in.No.LessThan(bidRoom) {
+		bidRoom, bidWhy = in.No, "up to the NO shares held (CLOSE_ON_FILL)"
+	}
+	if askFlag == Plain && in.Yes.LessThan(askRoom) {
+		askRoom, askWhy = in.Yes, "up to the YES shares held"
+	}
+
+	bidFunds, askFunds := in.BudgetQuote, in.BudgetQuote
+	if bidFlag == CloseOnFill {
+		bidFunds = in.BudgetNo
+	}
+	if askFlag == Plain {
+		askFunds = in.BudgetYes
+	}
+	if bidFlag == Plain && askFlag == OpenOnFill {
+		half := in.BudgetQuote.Div(decimal.NewFromInt(2))
+		bidFunds, askFunds = half, half
+	}
+
+	var bidNote, askNote string
+	out.Bids, bidNote = outcomeSide(Buy, bidFlag, bidPx, p.Size, bidRoom, bidWhy, bidFunds)
+	out.Asks, askNote = outcomeSide(Sell, askFlag, askPx, p.Size, askRoom, askWhy, askFunds)
+	return out, bidNote, askNote
+}
+
+// outcomeSide sizes one side's levels, innermost first, until the room or the funds run out.
+func outcomeSide(side Side, flag Flag, prices []decimal.Decimal, size, room decimal.Decimal, why string, funds decimal.Decimal) ([]Target, string) {
+	var out []Target
+	note := ""
+	for i, px := range prices {
+		per := holdPerShare(side, flag, px)
+		qty := decimal.Min(size, room)
+		if q := funds.Div(per).Floor(); q.LessThan(qty) {
+			qty, why = q, "out of funds"
+		}
+		qty = qty.Floor() // whole shares
+		if qty.LessThan(one) {
+			note = why
+			break
+		}
+		if qty.LessThan(size) {
+			note = why
+		}
+		out = append(out, Target{Side: side, Level: i, Price: px, Qty: qty, Flag: flag})
+		room = room.Sub(qty)
+		funds = funds.Sub(per.Mul(qty))
+	}
+	if len(prices) == 0 {
+		note = "no price inside the price floor"
+	}
+	return out, note
+}
+
+// sideRoom is how many more shares one side may trade before a position limit stops it, and the
+// limit that binds. A buy moves the position up, a sell down.
+func sideRoom(side Side, net decimal.Decimal, in outcomeLadderInput) (decimal.Decimal, string) {
+	p := in.Params
+	dir := one
+	if side == Sell {
+		dir = one.Neg()
+	}
+	room, why := decimal.NewFromInt(1_000_000_000), ""
+	limit := func(r decimal.Decimal, w string) {
+		if r = decimal.Max(r, decimal.Zero); r.LessThan(room) {
+			room, why = r, w
+		}
+	}
+	// Each limit L bounds the signed position: -L <= x <= L, so the room toward dir is L - dir*x.
+	if p.MaxPosition.IsPositive() {
+		limit(p.MaxPosition.Sub(net.Mul(dir)), "at the max position")
+	}
+	if p.ChainMaxPosition.IsPositive() {
+		limit(p.ChainMaxPosition.Sub(in.ChainNet.Add(net).Mul(dir)), "at the chain cap")
+	}
+	if p.MaxLoss.IsPositive() {
+		limit(lossRoom(side, net, in), "at the max loss")
+	}
+	return room, why
+}
+
+// lossRoom is how many shares one side may still trade before the period's loss, if it settles
+// against the position, would pass MaxLoss.
+//
+// Holding L shares long at an average cost c loses L·c if it settles NO; short S at c loses
+// S·(1 - c) if it settles YES. What's already realized counts against the limit. A new share is
+// counted at fair value, which every bid is under and every ask over, so it's an upper bound.
+// Trading toward flat only lowers the loss: that much is free, then new shares start from flat.
+func lossRoom(side Side, net decimal.Decimal, in outcomeLadderInput) decimal.Decimal {
+	fair := decimal.NewFromFloat(in.Fair)
+	left := in.Params.MaxLoss.Add(in.Realized) // what may still be lost
+	per := fair                                // a YES share bought loses its price on NO
+	if side == Sell {
+		per = one.Sub(fair) // a YES share sold short loses 1 - its price on YES
+	}
+	if !per.IsPositive() {
+		return decimal.Zero
+	}
+	growing := (side == Buy && !net.IsNegative()) || (side == Sell && !net.IsPositive())
+	if !growing {
+		return net.Abs().Add(decimal.Max(left, decimal.Zero).Div(per))
+	}
+	// The open position's worst case, at its cost if known, else the worst cost there could be.
+	held := net.Abs()
+	worst := held // long at 1, or short at 0: every share lost
+	if in.Cost != nil {
+		if net.IsPositive() {
+			worst = held.Mul(*in.Cost)
+		} else {
+			worst = held.Mul(one.Sub(*in.Cost))
+		}
+	}
+	return left.Sub(worst).Div(per)
 }

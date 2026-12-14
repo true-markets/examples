@@ -112,6 +112,11 @@ type Engine struct {
 	haltSince    time.Time   // when the current halt began
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
+
+	// inc is the book's price and size increments: the spot table, or OutcomeIncrements.
+	inc func(decimal.Decimal) Increments
+	// outcome is set when the book is one period of an outcome chain (see period.go).
+	outcome *outcomeState
 }
 
 // Reject is one request the exchange refused (or that failed to send), kept so the screen can
@@ -175,6 +180,7 @@ func NewEngine(market Market, params Params, venue Venue, ledger *Ledger, tx Tra
 		since:    time.Now(),
 		conns:    map[string]*ConnState{},
 		cooldown: map[string]time.Time{},
+		inc:      IncrementsFor,
 	}
 	for _, c := range []string{ConnDropCopy, ConnMarket, ConnReference, ConnOrders} {
 		e.conns[c] = &ConnState{Since: time.Now(), Reason: "connecting"}
@@ -303,6 +309,11 @@ func (e *Engine) OnDropCopy(d tm.DropCopy) {
 		e.orphans = append(e.orphans, res.Orphan)
 	}
 	e.mu.Unlock()
+	if res.Fill != nil && e.outcome != nil {
+		// Shares bought are only spendable in the ledger after a read: read soon, so the side
+		// that sells them back isn't held up until the next routine read.
+		e.ledger.MarkDirty()
+	}
 	e.Nudge()
 }
 
@@ -459,9 +470,12 @@ func (e *Engine) cycle(ctx context.Context) {
 	// The ladder is worked out even when not quoting, so the management screen can show what the
 	// quoter would quote before you start it.
 	p := e.params
-	if e.ref != nil && e.ledger.Fetched(e.market.BaseAssetID, e.market.QuoteAssetID) {
+	switch {
+	case e.ref != nil && e.outcome != nil && e.ledger.Fetched(e.market.QuoteAssetID):
+		e.lastLadder = e.outcomeLadderLocked()
+	case e.ref != nil && e.outcome == nil && e.ledger.Fetched(e.market.BaseAssetID, e.market.QuoteAssetID):
 		e.lastLadder = e.ladderLocked(p)
-	} else {
+	default:
 		e.lastLadder = Ladder{}
 	}
 	ladder := e.lastLadder
@@ -509,7 +523,9 @@ func (e *Engine) cycle(ctx context.Context) {
 		BestBid:      e.bestBid,
 		BestAsk:      e.bestAsk,
 		ThresholdBps: p.ModifyThresholdBps,
+		MinMove:      e.minMoveLocked(),
 		CoolingDown:  e.coolingDownLocked,
+		Inc:          e.inc,
 	}
 	steps := Plan(in)
 	e.mu.Unlock()
@@ -613,7 +629,9 @@ func (e *Engine) haltReasonLocked() (reason string, pull bool) {
 		return fmt.Sprintf("reference hasn't traded in %s", time.Since(e.ref.Time).Round(time.Second)), true
 	case e.refGapLocked() != "":
 		return e.refGapLocked(), true
-	case !e.ledger.Fetched(e.market.BaseAssetID, e.market.QuoteAssetID):
+	case e.outcome == nil && !e.ledger.Fetched(e.market.BaseAssetID, e.market.QuoteAssetID),
+		e.outcome != nil && !e.ledger.Fetched(e.market.QuoteAssetID):
+		// An outcome book's shares have no balance until the account first holds some.
 		return "waiting for balances", false
 	case e.ebboAt.IsZero() && time.Since(e.started) < ebboGrace:
 		return "waiting for the book's best bid and offer", false
@@ -679,18 +697,21 @@ func (e *Engine) execute(ctx context.Context, steps []Step) {
 		if s.Kind != Cancel && !e.pacer.Take() {
 			return
 		}
-		asset, alloc := e.market.QuoteAssetID, p.MaxQuoteAlloc
-		if s.Side == Sell {
-			asset, alloc = e.market.BaseAssetID, p.MaxBaseAlloc
+		asset, alloc := e.legAsset(HoldLeg(s.Side, s.Flag)), decimal.Zero
+		switch HoldLeg(s.Side, s.Flag) {
+		case LegQuote:
+			alloc = p.MaxQuoteAlloc
+		case LegBase:
+			alloc = p.MaxBaseAlloc
 		}
 		var err error
 		switch s.Kind {
 		case Create:
 			var o *Order
 			e.ledger.Reserve(e.book, asset, alloc, func(room decimal.Decimal) {
-				if qty := fit(s.Side, s.Price, s.Qty, decimal.Zero, room); qty.IsPositive() {
+				if qty := fit(e.inc, s.Side, s.Flag, s.Price, s.Qty, decimal.Zero, room); qty.IsPositive() {
 					s.Qty = qty
-					o = e.book.BeginCreate(s.Side, s.Level, s.Price, qty)
+					o = e.book.BeginFlagged(s.Side, s.Level, s.Flag, s.Price, qty)
 				}
 			})
 			if o == nil {
@@ -710,7 +731,7 @@ func (e *Engine) execute(ctx context.Context, steps []Step) {
 				if !found {
 					return
 				}
-				leaves := fit(s.Side, s.Price, s.Qty.Sub(o.Executed), o.ReservedHold(), room)
+				leaves := fit(e.inc, s.Side, o.Flag, s.Price, s.Qty.Sub(o.Executed), o.ReservedHold(), room)
 				if !leaves.IsPositive() {
 					return
 				}
@@ -915,14 +936,18 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	if f.Level == TakeLevel {
 		e.stats.TakeFills++
 	}
-	// Debit what the fill spent, so no book is sized against funds that are gone. Never credit
-	// what it bought until the next balance read: it can land unsettled.
-	if f.Side == Buy {
-		debit(e.market.QuoteAssetID, f.Qty.Mul(f.Price))
-	} else {
-		debit(e.market.BaseAssetID, f.Qty)
+	// Debit what the fill spent, so no book is sized against funds that are gone: what its hold
+	// held, on the hold's asset. Never credit what it bought until the next balance read: it can
+	// land unsettled.
+	debit(e.legAsset(HoldLeg(f.Side, f.Flag)), holdPerShare(f.Side, f.Flag, f.Price).Mul(f.Qty))
+	if e.outcome != nil {
+		e.outcome.applyFill(f)
 	}
-	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, levelName(f.Level)))
+	what := fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, levelName(f.Level))
+	if f.Flag != Plain {
+		what += " " + string(f.Flag)
+	}
+	e.eventLocked("fill", what)
 	e.log.Info("fill", "side", f.Side, "qty", f.Qty, "price", f.Price, "level", f.Level, "position", e.pos.qty)
 }
 
@@ -946,15 +971,30 @@ func (e *Engine) coolingDownLocked(side Side, level int) bool {
 
 // fit is the largest size, up to want, that the exchange will accept and whose hold fits in the
 // order's current hold plus room. Zero if not even the minimum fits.
-func fit(side Side, price, want, current, room decimal.Decimal) decimal.Decimal {
-	if !price.IsPositive() || !want.IsPositive() {
+func fit(inc func(decimal.Decimal) Increments, side Side, flag Flag, price, want, current, room decimal.Decimal) decimal.Decimal {
+	per := holdPerShare(side, flag, price)
+	if !price.IsPositive() || !want.IsPositive() || !per.IsPositive() {
 		return decimal.Zero
 	}
 	limit := current.Add(room)
-	if side == Buy {
-		limit = current.Add(room.Mul(feeHeadroom)).Div(price)
+	if HoldLeg(side, flag) == LegQuote {
+		// Quote holds carry the fee hold too.
+		limit = current.Add(room.Mul(feeHeadroom))
 	}
-	return formatSize(price, decimal.Min(want, limit), IncrementsFor(price))
+	return formatSize(price, decimal.Min(want, limit.Div(per)), inc(price))
+}
+
+// legAsset is the asset an order's hold sits on.
+func (e *Engine) legAsset(l Leg) string {
+	switch l {
+	case LegBase:
+		return e.market.BaseAssetID
+	case LegNo:
+		if e.outcome != nil {
+			return e.outcome.noAsset
+		}
+	}
+	return e.market.QuoteAssetID
 }
 
 func levelName(level int) string {
@@ -1052,7 +1092,7 @@ func diffParams(a, b Params) []string {
 // takeLocked works out both sides' take proximity, and the take to send this cycle (or nil). One
 // take at a time, none within the cool-down of the last, and none while the book isn't quoting.
 func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*TakeView, *takeDecision) {
-	if e.ref == nil || !mid.IsPositive() {
+	if e.ref == nil || !mid.IsPositive() || e.outcome != nil {
 		return nil, nil
 	}
 	// What other people show at the best prices: our own quotes there aren't liquidity we can take.
@@ -1146,7 +1186,7 @@ func (e *Engine) executeTake(ctx context.Context, d *takeDecision, quotes []Orde
 	}
 	var o *Order
 	e.ledger.Reserve(e.book, asset, alloc, func(room decimal.Decimal) {
-		if qty := fit(d.Side, d.Price, d.Qty, decimal.Zero, room); qty.IsPositive() {
+		if qty := fit(e.inc, d.Side, Plain, d.Price, d.Qty, decimal.Zero, room); qty.IsPositive() {
 			o = e.book.BeginTake(d.Side, d.Price, qty, d.Kind)
 		}
 	})

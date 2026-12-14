@@ -35,6 +35,8 @@ beforeAll(async () => {
     if (req.url === "/api/references/BTC-USDC/preview" && req.method === "POST") return res.end(JSON.stringify({ symbol: "BTC-USDC", blend: JSON.parse(body) }));
     if (req.url === "/api/books/BTC-USDC/reference" && req.method === "PUT") return res.end(JSON.stringify({ market: { blend: JSON.parse(body) } }));
     if (req.url === "/api/chains" && req.method === "POST") return res.end(JSON.stringify({ chain: JSON.parse(body).chain }));
+    if ((req.url === "/api/chains/BTC-UD5M/start" || req.url === "/api/chains/BTC-UD5M/stop") && req.method === "POST")
+      return res.end(JSON.stringify({ quoting: req.url.endsWith("start") }));
     if (req.url === "/api/chains/BTC-UD5M" && req.method === "DELETE") return res.end(JSON.stringify({ removed: true }));
     res.writeHead(404).end("{}");
   });
@@ -91,8 +93,11 @@ describe("quoter passthrough", () => {
   it("follows and drops an outcome chain, refusing a name that isn't one before calling the quoter", async () => {
     const req = app(new QuoterClient(url, "tok"));
     expect((await req<{ chain: string }>("POST", "/api/quoter/chains", { chain: " btc-ud5m " })).body.chain).toBe("BTC-UD5M");
+    expect((await req<{ quoting: boolean }>("POST", "/api/quoter/chains/btc-ud5m/start")).body.quoting).toBe(true);
+    expect((await req<{ quoting: boolean }>("POST", "/api/quoter/chains/BTC-UD5M/stop")).body.quoting).toBe(false);
     expect((await req<{ removed: boolean }>("DELETE", "/api/quoter/chains/BTC-UD5M")).body.removed).toBe(true);
     const asked = seen.length;
+    expect((await req("POST", "/api/quoter/chains/..%2Fstatus/start")).status).toBe(400);
     expect((await req("POST", "/api/quoter/chains", { chain: "<b>BTC</b>" })).status).toBe(400);
     expect((await req("POST", "/api/quoter/chains", {})).status).toBe(400);
     expect((await req("DELETE", "/api/quoter/chains/..%2Fstatus")).status).toBe(400);

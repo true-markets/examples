@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { brierLabel, periodTiming, priceLine } from "./Chains.tsx";
+import { brierLabel, periodTiming, priceLine, quoteLine } from "./Chains.tsx";
 
 describe("periodTiming", () => {
   const open = Date.parse("2026-12-10T21:00:00Z");
@@ -29,5 +29,17 @@ describe("brierLabel", () => {
     expect(brierLabel(null, 0)).toBe("Brier —");
     expect(brierLabel(undefined, undefined)).toBe("Brier —");
     expect(brierLabel(0.1234, 15)).toBe("Brier 0.123 (15)");
+  });
+});
+
+describe("quoteLine", () => {
+  const order = (side: "BUY" | "SELL") => ({ externalId: "x", side, level: 0, price: "0.5", qty: "50", leaves: "50", executed: "0", status: "ACTIVE" as const });
+  const outcome = { yes: "0", no: "50", net: "-50", fair: 0.5 };
+  it("counts the resting orders and shows the shares", () => {
+    expect(quoteLine({ state: "quoting", orders: [order("BUY"), order("SELL"), order("SELL")], outcome })).toBe("quoting 1 bids / 2 asks · net -50 (YES 0, NO 50)");
+  });
+  it("shows why it isn't quoting", () => {
+    expect(quoteLine({ state: "waiting", reason: "within 10s of the settlement window", orders: [], outcome })).toBe("within 10s of the settlement window · net -50 (YES 0, NO 50)");
+    expect(quoteLine({ state: "stopped", orders: [] })).toBe("stopped");
   });
 });

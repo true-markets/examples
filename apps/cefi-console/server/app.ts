@@ -98,6 +98,9 @@ export function createApp(backend: Backend, quoter?: QuoterClient): Hono {
     if (typeof body?.chain !== "string") throw new TmError("send the name of the chain to follow", 400);
     return c.json(await needQuoter().addChain(chainName(body.chain)));
   });
+  app.post("/api/quoter/chains/:chain/:action{start|stop}", async (c) =>
+    c.json(await needQuoter().chainControl(c.req.param("action") as "start" | "stop", chainName(c.req.param("chain")))),
+  );
   app.delete("/api/quoter/chains/:chain", async (c) => c.json(await needQuoter().removeChain(chainName(c.req.param("chain")))));
   app.get("/api/quoter/trades", async (c) => c.json(await needQuoter().trades(Number(c.req.query("limit") ?? 500) || 500)));
   app.get("/api/quoter/rejects", async (c) => c.json(await needQuoter().rejects(Number(c.req.query("limit") ?? 1000) || 1000)));

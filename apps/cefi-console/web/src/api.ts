@@ -370,6 +370,12 @@ export const useAddQuoterChain = () =>
     invalidate: ["quoter-status"],
   });
 
+export const useQuoterChainControl = () =>
+  useAction(({ chain, action }: { chain: string; action: "start" | "stop" }) => call("POST", `/api/quoter/chains/${encodeURIComponent(chain)}/${action}`), {
+    success: (_r, { chain, action }) => (action === "start" ? `${chain}: quoting its active periods` : `${chain}: stopped, quotes pulled`),
+    invalidate: ["quoter-status"],
+  });
+
 export const useRemoveQuoterChain = () =>
   useAction((chain: string) => call("DELETE", `/api/quoter/chains/${encodeURIComponent(chain)}`), {
     success: (_r, chain) => `Stopped following ${chain}`,

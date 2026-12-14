@@ -48,6 +48,7 @@ func (t *RESTTransport) Create(ctx context.Context, o *Order) (string, error) {
 		Qty:          o.Qty.String(),
 		PostOnly:     !o.Take,
 		IOC:          o.Take,
+		Flag:         string(o.Flag),
 	})
 }
 
@@ -72,7 +73,19 @@ func (t *FIXTransport) Ready() bool  { return t.Session.LoggedOn() }
 
 func (t *FIXTransport) Create(_ context.Context, o *Order) (string, error) {
 	// The first ClOrdID is the external id, so the drop copy echoes it exactly as for REST.
-	return "", t.Session.NewOrder(o.ExternalID, t.Symbol, string(o.Side), o.Price.String(), o.Qty.String(), !o.Take, o.Take)
+	return "", t.Session.NewOrder(o.ExternalID, t.Symbol, string(o.Side), o.Price.String(), o.Qty.String(), !o.Take, o.Take, positionEffect(o.Flag))
+}
+
+// positionEffect is FIX PositionEffect (77) for an outcome flag: O opens (OPEN_ON_FILL), C
+// closes (CLOSE_ON_FILL), empty sends no tag.
+func positionEffect(f Flag) string {
+	switch f {
+	case OpenOnFill:
+		return "O"
+	case CloseOnFill:
+		return "C"
+	}
+	return ""
 }
 
 func (t *FIXTransport) Modify(_ context.Context, _, clOrdID, origClOrdID string, price, qty decimal.Decimal) error {

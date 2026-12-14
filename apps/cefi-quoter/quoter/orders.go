@@ -18,6 +18,52 @@ const (
 	Sell Side = "SELL"
 )
 
+// Flag is an outcome order's flag. Plain orders trade YES shares outright; see flagFor in
+// updown.go for when the quoter sends each.
+type Flag string
+
+const (
+	Plain Flag = ""
+	// OpenOnFill is a sell of YES shares not held: it takes the NO side, holding (1 - price) of
+	// the quote per share, and a fill credits NO shares.
+	OpenOnFill Flag = "OPEN_ON_FILL"
+	// CloseOnFill is a buy of YES against NO shares held: it holds the NO shares, and a fill
+	// merges each YES bought with a NO back into 1 of the quote.
+	CloseOnFill Flag = "CLOSE_ON_FILL"
+)
+
+// Leg is which asset an order's hold sits on.
+type Leg int
+
+const (
+	LegQuote Leg = iota // a bid, or an OPEN_ON_FILL ask
+	LegBase             // an ask (YES shares, on an outcome market)
+	LegNo               // a CLOSE_ON_FILL bid: the NO shares it merges with
+)
+
+// HoldLeg is where an order of this side and flag holds funds.
+func HoldLeg(side Side, flag Flag) Leg {
+	switch {
+	case flag == CloseOnFill:
+		return LegNo
+	case side == Buy || flag == OpenOnFill:
+		return LegQuote
+	}
+	return LegBase
+}
+
+// holdPerShare is what an order holds for each share still resting, on its leg: the price for a
+// bid, 1 - price for an OPEN_ON_FILL ask, one share for a plain ask or a CLOSE_ON_FILL bid.
+func holdPerShare(side Side, flag Flag, price decimal.Decimal) decimal.Decimal {
+	switch {
+	case flag == OpenOnFill:
+		return one.Sub(price)
+	case flag == CloseOnFill, side == Sell:
+		return one
+	}
+	return price
+}
+
 // Action is what we last asked the exchange to do to an order and haven't heard back about.
 type Action string
 
@@ -41,6 +87,7 @@ type Order struct {
 	Level      int      // 0 is the innermost; TakeLevel for a take
 	Take       bool     // an IOC that crosses the spread, not a resting quote
 	TakeKind   TakeKind // which taker sent it
+	Flag       Flag     // an outcome order's flag; fixed for the order's life
 
 	Price    decimal.Decimal // what the exchange has confirmed
 	Qty      decimal.Decimal // the order's total quantity, filled part included
@@ -75,22 +122,17 @@ func (o *Order) EffectiveLeaves() decimal.Decimal {
 	return decimal.Max(o.Leaves, decimal.Zero)
 }
 
-// Hold is what this order ties up: quote notional for a bid, base quantity for an ask.
+// Hold is what this order ties up on its leg (see HoldLeg): quote notional for a bid, base
+// quantity for an ask, and for an outcome flag what holdPerShare says.
 func (o *Order) Hold() decimal.Decimal {
-	if o.Side == Buy {
-		return o.EffectivePrice().Mul(o.EffectiveLeaves())
-	}
-	return o.EffectiveLeaves()
+	return holdPerShare(o.Side, o.Flag, o.EffectivePrice()).Mul(o.EffectiveLeaves())
 }
 
 // ReservedHold is what to count as held while a request is out: the larger of the hold the
 // exchange has confirmed and the one a modify in flight asks for. Until the drop copy answers,
 // either could be what the exchange holds.
 func (o *Order) ReservedHold() decimal.Decimal {
-	confirmed := decimal.Max(o.Leaves, decimal.Zero)
-	if o.Side == Buy {
-		confirmed = confirmed.Mul(o.Price)
-	}
+	confirmed := holdPerShare(o.Side, o.Flag, o.Price).Mul(decimal.Max(o.Leaves, decimal.Zero))
 	return decimal.Max(confirmed, o.Hold())
 }
 
@@ -112,6 +154,7 @@ type Fill struct {
 	ExternalID string
 	OrderID    string // the exchange's id, when known: how the fee is found later
 	Side       Side
+	Flag       Flag
 	Level      int
 	TakeKind   TakeKind // set for a take's fill
 	Price      decimal.Decimal
@@ -201,18 +244,22 @@ func (b *Book) Get(externalID string) (Order, bool) {
 	return *o, true
 }
 
-// Holds is what this book's orders hold: quote for the bids, base for the asks.
-func (b *Book) Holds() (buy, sell decimal.Decimal) {
+// Holds is what this book's orders hold on each leg: quote for the bids (and OPEN_ON_FILL asks),
+// base for the asks, NO shares for CLOSE_ON_FILL bids.
+func (b *Book) Holds() (quote, base, no decimal.Decimal) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, o := range b.orders {
-		if o.Side == Buy {
-			buy = buy.Add(o.ReservedHold())
-		} else {
-			sell = sell.Add(o.ReservedHold())
+		switch HoldLeg(o.Side, o.Flag) {
+		case LegQuote:
+			quote = quote.Add(o.ReservedHold())
+		case LegBase:
+			base = base.Add(o.ReservedHold())
+		case LegNo:
+			no = no.Add(o.ReservedHold())
 		}
 	}
-	return buy, sell
+	return quote, base, no
 }
 
 // ByClOrdID is the order a FIX ClOrdID (any link in its replace chain) belongs to.
@@ -265,11 +312,17 @@ func (b *Book) BeginTake(side Side, price, qty decimal.Decimal, kind TakeKind) *
 
 // BeginCreate registers a new order about to be sent.
 func (b *Book) BeginCreate(side Side, level int, price, qty decimal.Decimal) *Order {
+	return b.BeginFlagged(side, level, Plain, price, qty)
+}
+
+// BeginFlagged registers a new order with an outcome flag about to be sent.
+func (b *Book) BeginFlagged(side Side, level int, flag Flag, price, qty decimal.Decimal) *Order {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	o := &Order{
 		ExternalID: b.newIDLocked(),
 		Side:       side,
+		Flag:       flag,
 		Level:      level,
 		Price:      price,
 		Qty:        qty,
@@ -391,7 +444,7 @@ func (b *Book) ApplyDropCopy(d tm.DropCopy) DropCopyResult {
 	if exec, err := decimal.NewFromString(d.ExecutedQty); err == nil && exec.GreaterThan(o.Executed) {
 		qty := exec.Sub(o.Executed)
 		price := firstDecimal(d.TradePrice, d.ExecutedVwap, d.Price)
-		res.Fill = &Fill{ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Level: o.Level, TakeKind: o.TakeKind, Price: price, Qty: qty, Time: time.Now()}
+		res.Fill = &Fill{ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Flag: o.Flag, Level: o.Level, TakeKind: o.TakeKind, Price: price, Qty: qty, Time: time.Now()}
 		o.Executed = exec
 	}
 	if v, err := decimal.NewFromString(d.LeavesQty); err == nil {
@@ -560,7 +613,7 @@ func (b *Book) Resync(active []tm.RestOrder, graceFor time.Duration) (fills []Fi
 		o.OrderID = string(r.ID)
 		price, qty := r.CurrentTerms()
 		if exec, err := decimal.NewFromString(r.ExecutedQty); err == nil && exec.GreaterThan(o.Executed) {
-			fills = append(fills, Fill{ExternalID: o.ExternalID, Side: o.Side, Level: o.Level, TakeKind: o.TakeKind, Price: o.Price, Qty: exec.Sub(o.Executed), Time: time.Now()})
+			fills = append(fills, Fill{ExternalID: o.ExternalID, Side: o.Side, Flag: o.Flag, Level: o.Level, TakeKind: o.TakeKind, Price: o.Price, Qty: exec.Sub(o.Executed), Time: time.Now()})
 			o.Executed = exec
 		}
 		if v, err := decimal.NewFromString(r.LeavesQty); err == nil {

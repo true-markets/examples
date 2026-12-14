@@ -159,3 +159,158 @@ func TestBrier(t *testing.T) {
 	b.add(CalRecord{Outcome: "VOID", Samples: []CalSample{{Fair: 0.9}}}) // no verdict, not scored
 	near(t, "brier", *b.score(), (0.04+0.16+0.09)/3, 1e-12)
 }
+
+func TestFlagFor(t *testing.T) {
+	cases := []struct {
+		yes, no  string
+		bid, ask Flag
+	}{
+		{"0", "0", Plain, OpenOnFill},        // flat: buy YES, sell by taking the NO side
+		{"10", "0", Plain, Plain},            // long YES: sell what's held
+		{"0", "10", CloseOnFill, OpenOnFill}, // long NO: buy back against it
+		{"5", "5", CloseOnFill, Plain},       // both held (a race at zero): unwind each
+	}
+	for _, c := range cases {
+		if b, a := flagFor(Buy, d(c.yes), d(c.no)), flagFor(Sell, d(c.yes), d(c.no)); b != c.bid || a != c.ask {
+			t.Errorf("yes %s no %s: bid %q ask %q, want %q %q", c.yes, c.no, b, a, c.bid, c.ask)
+		}
+	}
+}
+
+func outcomeInputAt(fair float64, yes, no string) outcomeLadderInput {
+	return outcomeLadderInput{
+		Fair: fair, TauSecs: 600, Params: DefaultChainParams(), Yes: d(yes), No: d(no),
+		BudgetQuote: d("100000"), BudgetYes: d(yes), BudgetNo: d(no),
+	}
+}
+
+func sum(ts []Target) decimal.Decimal {
+	s := decimal.Zero
+	for _, t := range ts {
+		s = s.Add(t.Qty)
+	}
+	return s
+}
+
+func TestOutcomeLadderFlat(t *testing.T) {
+	l, bidNote, askNote := buildOutcomeLadder(outcomeInputAt(0.5, "0", "0"))
+	if len(l.Bids) != 3 || len(l.Asks) != 3 || bidNote != "" || askNote != "" {
+		t.Fatalf("%+v %q %q", l, bidNote, askNote)
+	}
+	for i, b := range l.Bids {
+		if b.Flag != Plain || b.Level != i || !b.Qty.Equal(d("50")) {
+			t.Fatalf("bid %+v", b)
+		}
+	}
+	for _, a := range l.Asks {
+		if a.Flag != OpenOnFill {
+			t.Fatalf("ask %+v", a)
+		}
+	}
+	if !l.Bids[0].Price.Equal(d("0.48")) || !l.Asks[0].Price.Equal(d("0.52")) || !l.Asks[2].Price.Equal(d("0.54")) {
+		t.Fatalf("prices %v %v", l.Bids, l.Asks)
+	}
+}
+
+func TestOutcomeLadderCapsEachSideAtItsFlag(t *testing.T) {
+	// Long 70 YES: asks are plain sells of exactly what's held (50 + 20), and the skew lowers
+	// every price.
+	l, _, askNote := buildOutcomeLadder(outcomeInputAt(0.5, "70", "0"))
+	if len(l.Asks) != 2 || !sum(l.Asks).Equal(d("70")) || l.Asks[0].Flag != Plain || askNote != "up to the YES shares held" {
+		t.Fatalf("asks %+v %q", l.Asks, askNote)
+	}
+	if want := 0.5 - 0.02*70.0/300; !l.Mid.Equal(decimal.NewFromFloat(want).Round(4)) || !l.Asks[0].Price.LessThan(d("0.52")) {
+		t.Fatalf("skew: mid %s ask %s", l.Mid, l.Asks[0].Price)
+	}
+	// Long 30 NO: bids are CLOSE_ON_FILL, 30 in all; asks take more NO.
+	l, bidNote, _ := buildOutcomeLadder(outcomeInputAt(0.5, "0", "30"))
+	if len(l.Bids) != 1 || !l.Bids[0].Qty.Equal(d("30")) || l.Bids[0].Flag != CloseOnFill || l.Asks[0].Flag != OpenOnFill ||
+		bidNote != "up to the NO shares held (CLOSE_ON_FILL)" {
+		t.Fatalf("%+v %q", l, bidNote)
+	}
+}
+
+func TestOutcomeLadderLimits(t *testing.T) {
+	// Max position: long 280 of 300, so 20 more may be bought.
+	in := outcomeInputAt(0.5, "280", "0")
+	in.Params.MaxLoss = decimal.Zero
+	l, note, _ := buildOutcomeLadder(in)
+	if !sum(l.Bids).Equal(d("20")) || note != "at the max position" {
+		t.Fatalf("max position: %v %q", l.Bids, note)
+	}
+	// The chain cap counts the other periods: 550 long elsewhere leaves 50 of 600 to buy. Selling
+	// has 1150 before the cap, so the asks are their three full levels.
+	in = outcomeInputAt(0.5, "0", "0")
+	in.Params.MaxLoss, in.ChainNet = decimal.Zero, d("550")
+	l, note, _ = buildOutcomeLadder(in)
+	if !sum(l.Bids).Equal(d("50")) || note != "at the chain cap" || !sum(l.Asks).Equal(d("150")) {
+		t.Fatalf("chain cap: %v %q %v", l.Bids, note, l.Asks)
+	}
+	// Max loss: long 200 at 0.6 loses 120 on NO, leaving 30 to lose: 60 more shares at fair 0.5.
+	in = outcomeInputAt(0.5, "200", "0")
+	in.Params.MaxPosition = decimal.Zero
+	cost := d("0.6")
+	in.Cost = &cost
+	l, note, _ = buildOutcomeLadder(in)
+	if !sum(l.Bids).Equal(d("60")) || note != "at the max loss" {
+		t.Fatalf("max loss: %v %q", l.Bids, note)
+	}
+	// Funds: plain bids and OPEN_ON_FILL asks share the quote, 15 each: 31 bids at 0.48.
+	in = outcomeInputAt(0.5, "0", "0")
+	in.BudgetQuote = d("30")
+	l, note, askNote := buildOutcomeLadder(in)
+	if !sum(l.Bids).Equal(d("31")) || note != "out of funds" || askNote != "out of funds" {
+		t.Fatalf("funds: %v %v %q %q", l.Bids, l.Asks, note, askNote)
+	}
+}
+
+func TestLossRoom(t *testing.T) {
+	in := outcomeInputAt(0.4, "0", "0")
+	// Flat: 150 / 0.4 YES may be bought, 150 / 0.6 sold.
+	if r := lossRoom(Buy, d("0"), in); !r.Equal(d("375")) {
+		t.Fatalf("flat buy %s", r)
+	}
+	if r := lossRoom(Sell, d("0"), in); !r.Equal(d("250")) {
+		t.Fatalf("flat sell %s", r)
+	}
+	// Long 100 with no known cost: assumed all lost, so (150 - 100) / 0.4 more.
+	if r := lossRoom(Buy, d("100"), in); !r.Equal(d("125")) {
+		t.Fatalf("long, cost unknown %s", r)
+	}
+	// Selling from long 100 first flattens it: 100, then 250 short.
+	if r := lossRoom(Sell, d("100"), in); !r.Equal(d("350")) {
+		t.Fatalf("long, selling %s", r)
+	}
+	// A realized loss of 50 leaves 100 to lose.
+	in.Realized = d("-50")
+	if r := lossRoom(Buy, d("0"), in); !r.Equal(d("250")) {
+		t.Fatalf("after a loss %s", r)
+	}
+}
+
+func TestOutcomeLadderWidensNearExpiry(t *testing.T) {
+	in := outcomeInputAt(0.5, "0", "0")
+	in.TauSecs = 75 // half of WidenSecs: twice the spread
+	l, _, _ := buildOutcomeLadder(in)
+	if !l.Bids[0].Price.Equal(d("0.46")) || !l.Asks[0].Price.Equal(d("0.54")) {
+		t.Fatalf("%v %v", l.Bids, l.Asks)
+	}
+}
+
+func TestOutcomeIncrements(t *testing.T) {
+	// Whole shares, and the minimum is one share whatever the price.
+	if p, q := formatWith(OutcomeIncrements, Buy, d("0.03456"), d("7.9")); !p.Equal(d("0.0345")) || !q.Equal(d("7")) {
+		t.Fatalf("%s %s", p, q)
+	}
+	if _, q := formatWith(OutcomeIncrements, Sell, d("0.02"), d("0.5")); !q.IsZero() {
+		t.Fatalf("under a share: %s", q)
+	}
+	// An OPEN_ON_FILL ask holds 1 - p of the quote: 100 of room at 0.75 fits 400 shares.
+	if q := fit(OutcomeIncrements, Sell, OpenOnFill, d("0.75"), d("1000"), decimal.Zero, d("100").Div(feeHeadroom)); !q.Equal(d("400")) {
+		t.Fatalf("open fit %s", q)
+	}
+	// A CLOSE_ON_FILL bid holds one NO share per share.
+	if q := fit(OutcomeIncrements, Buy, CloseOnFill, d("0.4"), d("1000"), decimal.Zero, d("30")); !q.Equal(d("30")) {
+		t.Fatalf("close fit %s", q)
+	}
+}

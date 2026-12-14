@@ -27,6 +27,9 @@ type fakeExchange struct {
 	extBid, extBidQty, extAsk, extAskQty decimal.Decimal
 	// tradeFills is what GET /orders/trade lists: the account's fills with their fees.
 	tradeFills []tm.TradeFill
+	// noOf maps an outcome market's YES asset to its NO asset; outcome orders follow CMC's flag
+	// rules (see fakeOrder.hold and Create).
+	noOf map[string]string
 }
 
 func (f *fakeExchange) Trades(context.Context, int) ([]tm.TradeFill, error) {
@@ -36,16 +39,38 @@ func (f *fakeExchange) Trades(context.Context, int) ([]tm.TradeFill, error) {
 }
 
 type fakeOrder struct {
-	dc          tm.DropCopy
-	base, quote string
+	dc              tm.DropCopy
+	base, quote, no string
+	flag            Flag
 }
 
+// hold is what the order ties up, as CMC's HoldFor has it: an OPEN_ON_FILL sell holds 1 - price
+// of the quote, a CLOSE_ON_FILL buy holds the NO shares.
 func (o *fakeOrder) hold() (string, decimal.Decimal) {
-	leaves := d(o.dc.LeavesQty)
-	if o.dc.Side == "BUY" {
-		return o.quote, leaves.Mul(d(o.dc.Price))
+	leaves, px := d(o.dc.LeavesQty), d(o.dc.Price)
+	switch {
+	case o.flag == OpenOnFill:
+		return o.quote, leaves.Mul(one.Sub(px))
+	case o.flag == CloseOnFill:
+		return o.no, leaves
+	case o.dc.Side == "BUY":
+		return o.quote, leaves.Mul(px)
 	}
 	return o.base, leaves
+}
+
+// coverageLocked is CMC's FLAG_COVERAGE_MISMATCH check, "" when the order may go. It also notes a
+// plain buy of YES while NO is held, which CMC allows but the quoter must never send.
+func (f *fakeExchange) coverageLocked(o *fakeOrder, qty decimal.Decimal) string {
+	switch {
+	case o.flag == OpenOnFill && f.balances[o.base].IsPositive():
+		return "Order flag does not match holdings"
+	case o.flag == CloseOnFill && f.balances[o.no].LessThan(qty):
+		return "Order flag does not match holdings"
+	case o.flag == Plain && o.no != "" && o.dc.Side == "BUY" && f.balances[o.no].IsPositive():
+		f.log = append(f.log, "both")
+	}
+	return ""
 }
 
 func newFake(balances map[string]string) *fakeExchange {
@@ -86,11 +111,15 @@ func (b *fakeBook) Create(_ context.Context, o *Order) (string, error) {
 	f := b.f
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	n := &fakeOrder{base: b.m.BaseAssetID, quote: b.m.QuoteAssetID, dc: tm.DropCopy{
+	n := &fakeOrder{base: b.m.BaseAssetID, quote: b.m.QuoteAssetID, no: f.noOf[b.m.BaseAssetID], flag: o.Flag, dc: tm.DropCopy{
 		ExternalID: o.ExternalID, OrderID: tm.Str("x" + o.ExternalID), InstrumentID: tm.Str(b.m.InstrumentID), Symbol: b.m.Symbol,
 		Side: string(o.Side), Status: "ACTIVE", EventType: "NEW", Price: o.Price.String(), Quantity: o.Qty.String(),
 		LeavesQty: o.Qty.String(), ExecutedQty: "0",
 	}}
+	if why := f.coverageLocked(n, o.Qty); why != "" {
+		f.log = append(f.log, "coverage")
+		return "", &tm.APIError{Status: 422, Message: why}
+	}
 	if a, h := n.hold(); h.GreaterThan(f.freeLocked(a)) {
 		f.log = append(f.log, "reject")
 		return "", &tm.APIError{Status: 422, Message: "Insufficient balance"}
@@ -131,6 +160,12 @@ func (b *fakeBook) Modify(_ context.Context, ext, _, _ string, price, qty decima
 	o := f.orders[ext]
 	next := *o
 	next.dc.Price, next.dc.Quantity, next.dc.LeavesQty, next.dc.EventType = price.String(), qty.String(), qty.Sub(d(o.dc.ExecutedQty)).String(), "MODIFIED"
+	if o.flag == OpenOnFill && qty.GreaterThan(d(o.dc.Quantity)) && f.balances[o.base].IsPositive() {
+		f.log = append(f.log, "coverage")
+		o.dc.EventType, o.dc.Text = "REJECTED", "Order flag does not match holdings"
+		f.send(o.dc)
+		return nil
+	}
 	a, newHold := next.hold()
 	_, oldHold := o.hold()
 	if newHold.Sub(oldHold).GreaterThan(f.freeLocked(a)) {
@@ -169,9 +204,14 @@ func (f *fakeExchange) fill(symbol string, side Side) {
 			continue
 		}
 		qty, price := d(o.dc.LeavesQty), d(o.dc.Price)
-		if side == Buy {
+		switch {
+		case o.flag == OpenOnFill: // the buyer takes YES; we hold NO for 1 - price
+			f.balances[o.no], f.balances[o.quote] = f.balances[o.no].Add(qty), f.balances[o.quote].Sub(qty.Mul(one.Sub(price)))
+		case o.flag == CloseOnFill: // each YES bought merges with a NO into 1
+			f.balances[o.no], f.balances[o.quote] = f.balances[o.no].Sub(qty), f.balances[o.quote].Add(qty.Mul(one.Sub(price)))
+		case side == Buy:
 			f.balances[o.base], f.balances[o.quote] = f.balances[o.base].Add(qty), f.balances[o.quote].Sub(qty.Mul(price))
-		} else {
+		default:
 			f.balances[o.base], f.balances[o.quote] = f.balances[o.base].Sub(qty), f.balances[o.quote].Add(qty.Mul(price))
 		}
 		o.dc.Status, o.dc.EventType, o.dc.ExecutedQty, o.dc.LeavesQty, o.dc.TradePrice = "FILLED", "TRADE", o.dc.Quantity, "0", o.dc.Price
@@ -214,13 +254,7 @@ func (f *fakeExchange) Balances(context.Context) (*tm.Balances, error) {
 	defer f.mu.Unlock()
 	b := &tm.Balances{}
 	for asset, total := range f.balances {
-		b.Balances = append(b.Balances, struct {
-			AssetID      tm.Str `json:"asset_id"`
-			Balance      string `json:"balance"`
-			Unsettled    string `json:"unsettled"`
-			OrderHold    string `json:"order_hold"`
-			TransferHold string `json:"transfer_hold"`
-		}{AssetID: tm.Str(asset), Balance: total.String(), OrderHold: total.Sub(f.freeLocked(asset)).String()})
+		b.Balances = append(b.Balances, tm.BalanceRow{AssetID: tm.Str(asset), Balance: total.String(), OrderHold: total.Sub(f.freeLocked(asset)).String()})
 	}
 	return b, nil
 }
@@ -403,7 +437,7 @@ func TestBooksShareOneBalance(t *testing.T) {
 	}
 	tick(desk, "ETH-USD", "2490")
 	waitFor(t, "ETH within its allocation", func() bool {
-		buy, _ := eth.book.Holds()
+		buy, _, _ := eth.book.Holds()
 		return settled(eth) && buy.LessThanOrEqual(d("50"))
 	})
 	if s := desk.Status(); len(s.Warnings) == 0 {
@@ -439,7 +473,7 @@ func TestSizesInQuoteFollowThePrice(t *testing.T) {
 		tick(desk, "BTC-USD", mid)
 		waitFor(t, "settled at "+mid, func() bool { return settled(e) && len(e.Status().Targets) > 0 })
 		time.Sleep(50 * time.Millisecond)
-		_, sell := e.book.Holds()
+		_, sell, _ := e.book.Holds()
 		if usd := sell.Mul(d(mid)); usd.GreaterThan(d("200")) {
 			t.Fatalf("asks hold $%s at %s, over the $200 cap", usd, mid)
 		}
@@ -458,13 +492,7 @@ func TestLedgerReserve(t *testing.T) {
 	l.Register(a, "btc", "usdc")
 	l.Register(b, "eth", "usdc")
 	bal := &tm.Balances{}
-	bal.Balances = append(bal.Balances, struct {
-		AssetID      tm.Str `json:"asset_id"`
-		Balance      string `json:"balance"`
-		Unsettled    string `json:"unsettled"`
-		OrderHold    string `json:"order_hold"`
-		TransferHold string `json:"transfer_hold"`
-	}{AssetID: "usdc", Balance: "1000", OrderHold: "100"}) // 100 held by an order that isn't ours
+	bal.Balances = append(bal.Balances, tm.BalanceRow{AssetID: "usdc", Balance: "1000", OrderHold: "100"}) // 100 held by an order that isn't ours
 	l.OnBalances(bal)
 	if !l.Free("usdc").Equal(d("900")) {
 		t.Fatalf("free %s", l.Free("usdc"))
@@ -574,4 +602,28 @@ func TestUnfundedProfitTakePullsTheOutermostQuote(t *testing.T) {
 	// That ask is canceled. (The ladder then places a new L2, which is fine: the take runs first
 	// on the next cycle and reserves the freed coins before the ladder can.)
 	waitFor(t, "the outermost ask pulled", func() bool { _, ok := e.book.Get(outer); return !ok })
+}
+
+// A fill's YES or NO shares sit in unsettled until the exchange settles them; the exchange lets a
+// CLOSE_ON_FILL hold them meanwhile, so the ledger counts them. (A drill found 50 NO unsettled
+// for minutes after an OPEN_ON_FILL fill: the quoter saw none and posted no CLOSE_ON_FILL bids.)
+// Unsettled quote still waits for settlement, as before.
+func TestLedgerCountsUnsettledShares(t *testing.T) {
+	l := NewLedger()
+	b := NewBook("cq", "1")
+	l.RegisterOutcome(b, "yes", "usdc", "no")
+	var bal tm.Balances
+	if err := json.Unmarshal([]byte(`{"balances": [
+		{"asset_id": "usdc", "balance": "5000", "unsettled": "-10.5", "order_hold": "0", "kind": "ASSET"},
+		{"asset_id": "no", "balance": "0", "unsettled": "50", "order_hold": "0", "kind": "POSITION"},
+		{"asset_id": "yes", "balance": "0", "unsettled": "0", "order_hold": "0", "kind": "POSITION"}]}`), &bal); err != nil {
+		t.Fatal(err)
+	}
+	l.OnBalances(&bal)
+	if n, ok := l.Balance("no"); !ok || !n.Equal(d("50")) {
+		t.Fatalf("NO held %s", n)
+	}
+	if !l.Budget(b, "no", decimal.Zero).Equal(d("50")) || !l.Free("usdc").Equal(d("4989.5")) {
+		t.Fatalf("NO budget %s, USDC free %s", l.Budget(b, "no", decimal.Zero), l.Free("usdc"))
+	}
 }

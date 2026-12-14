@@ -32,6 +32,8 @@ type Status struct {
 	// Blend is the reference's sources right now: each one's price, its part in the blend, and
 	// anything that looks like a corporate action. Set by the desk.
 	Blend *reference.BlendView `json:"blend,omitempty"`
+	// Outcome is a chain period's shares and limits; nil for a spot book.
+	Outcome *OutcomeStatus `json:"outcome,omitempty"`
 }
 
 type Price struct {
@@ -78,13 +80,16 @@ type BalanceStatus struct {
 	BudgetQuote decimal.Decimal `json:"budgetQuote"`
 	HeldBase    decimal.Decimal `json:"heldBase"`
 	HeldQuote   decimal.Decimal `json:"heldQuote"`
-	ReadAt      *time.Time      `json:"readAt"`
+	// HeldNo is an outcome book's NO shares held by its CLOSE_ON_FILL bids.
+	HeldNo decimal.Decimal `json:"heldNo"`
+	ReadAt *time.Time      `json:"readAt"`
 }
 
 type OrderStatus struct {
 	ExternalID   string           `json:"externalId"`
 	OrderID      string           `json:"orderId,omitempty"`
 	Side         Side             `json:"side"`
+	Flag         Flag             `json:"flag,omitempty"`
 	Level        int              `json:"level"` // -1 for a take
 	Take         bool             `json:"take,omitempty"`
 	Price        decimal.Decimal  `json:"price"`
@@ -161,7 +166,7 @@ func (e *Engine) Status() Status {
 	}
 	for _, o := range orders {
 		os := OrderStatus{
-			ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Level: o.Level, Take: o.Take,
+			ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Flag: o.Flag, Level: o.Level, Take: o.Take,
 			Price: o.Price, Qty: o.Qty, Leaves: o.Leaves, Executed: o.Executed,
 			PendingPrice: o.PendingPrice, PendingQty: o.PendingQty, Status: o.Status(),
 		}
@@ -169,13 +174,18 @@ func (e *Engine) Status() Status {
 			os.AgeMs = time.Since(o.SentAt).Milliseconds()
 		}
 		s.Orders = append(s.Orders, os)
-		if o.Side == Buy {
+		switch HoldLeg(o.Side, o.Flag) {
+		case LegQuote:
 			s.Balances.HeldQuote = s.Balances.HeldQuote.Add(o.Hold())
-		} else {
+		case LegBase:
 			s.Balances.HeldBase = s.Balances.HeldBase.Add(o.Hold())
+		case LegNo:
+			s.Balances.HeldNo = s.Balances.HeldNo.Add(o.Hold())
 		}
 	}
-	if mid := e.lastLadder.Mid; mid.IsPositive() {
+	if e.outcome != nil {
+		s.Outcome = e.outcome.status()
+	} else if mid := e.lastLadder.Mid; mid.IsPositive() {
 		if len(e.lastLadder.Bids) == 0 {
 			s.Warnings = append(s.Warnings, "no bids: "+e.emptySideReasonLocked(Buy, mid))
 		}
