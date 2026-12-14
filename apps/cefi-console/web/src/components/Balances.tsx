@@ -2,7 +2,7 @@ import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@ta
 import { ArrowDownToLine, ArrowUpFromLine, LoaderCircle } from "lucide-react";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import type { CefiBalance, CustodyMove } from "../../../shared/api.ts";
-import { isCustodyPending, isCustodySettled } from "../../../shared/api.ts";
+import { CEFI_USD, isCefiUsdListing, isCustodyPending, isCustodySettled } from "../../../shared/api.ts";
 import { isListed, useBalances, useCustody, useCustodyMove, useInstruments } from "../api.ts";
 import { bookFor, custodyAmount, floorDecimals, toRows, trimZeros, type AmountUnit, type AssetRow } from "../balances.ts";
 import { ago, price as fmtPrice, qty, usd } from "../format.ts";
@@ -118,6 +118,20 @@ function usdText(v: number | null): string {
   return v === null ? "—" : usd(v);
 }
 
+// Under the USD row: the other dollar stablecoins counted in it.
+function StablesNote({ row }: { row: AssetRow }) {
+  const others = row.stables?.filter((s) => s !== CEFI_USD) ?? [];
+  if (!others.length) return null;
+  return (
+    <div
+      className="truncate text-[10px] text-info"
+      title={`Every USD stablecoin in the wallet, on every chain, counted 1:1 as one balance: ${row.stables!.join(", ")}. CeFi holds them all as ${CEFI_USD}: allocating any of them bridges it to ${CEFI_USD} on Solana first.`}
+    >
+      + {others.join(", ")}
+    </div>
+  );
+}
+
 // Two lines in one cell: the figure you sort by on top, the quantity it comes from underneath.
 export function Stack({ top, bottom, topClass, strong }: { top: ReactNode; bottom: ReactNode; topClass?: string; strong?: boolean }) {
   return (
@@ -170,6 +184,7 @@ function AssetTable({ rows, onAction }: { rows: AssetRow[]; onAction: Action }) 
                 <div className="font-semibold text-ink">{c.getValue()}</div>
               )}
               <div className="num text-[10px] text-faint">{c.row.original.price !== null ? `$${fmtPrice(c.row.original.price, c.row.original.price >= 1 ? 2 : 6)}` : "no price"}</div>
+              <StablesNote row={c.row.original} />
             </div>
           );
         },
@@ -244,7 +259,13 @@ function AssetTable({ rows, onAction }: { rows: AssetRow[]; onAction: Action }) 
               <Button
                 size="xs"
                 disabled={!r.canAllocate || !(free > 0)}
-                title={r.canAllocate ? "Commit wallet funds to CeFi trading" : `${r.symbol} doesn't trade on CeFi`}
+                title={
+                  !r.canAllocate
+                    ? `${r.symbol} doesn't trade on CeFi`
+                    : r.stables && r.stables.length > 1
+                      ? `Commit any USD stablecoin (${r.stables.join(", ")}) to CeFi; it arrives as ${CEFI_USD}`
+                      : "Commit wallet funds to CeFi trading"
+                }
                 onClick={() => onAction("allocations", r)}
               >
                 <ArrowUpFromLine size={11} /> <span className="max-md:sr-only">Allocate</span>
@@ -294,7 +315,12 @@ function CustodyDialog({ kind, row, onClose }: { kind: "allocations" | "releases
   // A release can't take what open orders are holding on CeFi.
   const max = !w ? 0 : allocating ? Number(w.available) : Math.min(Number(w.allocated), Math.max(0, Number(row.cefi?.tradable ?? w.allocated)));
   const decimals = w?.decimals ?? 6;
-  const parsed = custodyAmount({ unit, input: amount, price: row.price, decimals, max, symbol: row.symbol });
+  // The USD row mixes stablecoins, so amounts are in the chosen listing's own token.
+  const token = w?.symbol ?? row.symbol;
+  const multi = new Set(choices.map((c) => c.symbol)).size > 1 || (row.stables?.length ?? 0) > 1;
+  // An allocation from anything but USDC on Solana bridges there first.
+  const bridges = allocating && !!w && !!row.stables && !isCefiUsdListing(w);
+  const parsed = custodyAmount({ unit, input: amount, price: row.price, decimals, max, symbol: token });
   const valid = !!w && parsed.ok;
   // Max is exact, so it switches to quantity rather than a rounded USD figure.
   const setMax = () => {
@@ -309,12 +335,12 @@ function CustodyDialog({ kind, row, onClose }: { kind: "allocations" | "releases
 
   return (
     <Modal
-      title={`${allocating ? "Allocate" : "Release"} ${row.symbol}`}
+      title={row.stables && row.stables.length > 1 ? `${allocating ? "Allocate" : "Release"} USD stablecoins` : `${allocating ? "Allocate" : "Release"} ${row.symbol}`}
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose}>Close</Button>
-          <Button tone="primary" disabled={!valid || move.isPending} onClick={() => parsed.ok && move.mutate({ kind, assetId, amount: parsed.qty, symbol: row.symbol }, { onSuccess: onClose })}>
+          <Button tone="primary" disabled={!valid || move.isPending} onClick={() => parsed.ok && move.mutate({ kind, assetId, amount: parsed.qty, symbol: token }, { onSuccess: onClose })}>
             {move.isPending ? "Sending…" : allocating ? "Allocate to CeFi" : "Release to wallet"}
           </Button>
         </>
@@ -325,7 +351,7 @@ function CustodyDialog({ kind, row, onClose }: { kind: "allocations" | "releases
           <select className={cx(selectClass, "h-8 w-full")} value={assetId} onChange={(e) => setAssetId(e.target.value)}>
             {choices.map((c) => (
               <option key={c.assetId} value={c.assetId}>
-                {c.chain ?? "wallet"} · {qty(allocating ? c.available : c.allocated, 6)} {allocating ? "free" : "allocated"}
+                {multi ? `${c.symbol} on ${c.chain ?? "wallet"}` : (c.chain ?? "wallet")} · {qty(allocating ? c.available : c.allocated, 6)} {allocating ? "free" : "allocated"}
               </option>
             ))}
           </select>
@@ -333,9 +359,9 @@ function CustodyDialog({ kind, row, onClose }: { kind: "allocations" | "releases
       )}
       <div>
         <div className="mb-1 flex items-center gap-2">
-          <span className="text-[11px] font-medium text-muted">{unit === "USD" ? "Amount (USD)" : `Quantity (${row.symbol})`}</span>
+          <span className="text-[11px] font-medium text-muted">{unit === "USD" ? "Amount (USD)" : `Quantity (${token})`}</span>
           <button type="button" className="text-[11px] text-info hover:underline" onClick={setMax} title="Fills in the exact quantity available">
-            Max {qty(max, 6)} {row.symbol}
+            Max {qty(max, 6)} {token}
             {row.price !== null ? ` (${usd(max * row.price)})` : ""}
           </button>
           <span className="ml-auto">
@@ -344,7 +370,7 @@ function CustodyDialog({ kind, row, onClose }: { kind: "allocations" | "releases
               onChange={(u) => (u === "USD" && row.price === null ? undefined : switchUnit(u))}
               options={[
                 { value: "USD", label: <span className={cx(row.price === null && "opacity-40")}>USD</span> },
-                { value: "QTY", label: row.symbol },
+                { value: "QTY", label: token },
               ]}
             />
           </span>
@@ -355,12 +381,18 @@ function CustodyDialog({ kind, row, onClose }: { kind: "allocations" | "releases
           onChange={(e) => setAmount(e.target.value)}
           placeholder={unit === "USD" ? "$0.00" : "0.00"}
           inputMode="decimal"
-          aria-label={unit === "USD" ? "Amount in USD" : `Quantity of ${row.symbol}`}
+          aria-label={unit === "USD" ? "Amount in USD" : `Quantity of ${token}`}
           autoFocus
         />
         {/* The other unit: the quantity a USD amount comes to, or the USD value of a quantity. */}
         <p className={cx("num mt-1 min-h-4 text-[11px]", parsed.ok ? "text-muted" : "text-accent")}>{parsed.describe}</p>
       </div>
+      {bridges && (
+        <p className="rounded bg-info-soft px-2 py-1.5 text-[11px] leading-relaxed text-info">
+          This {token} on {w!.chain ?? "the wallet"} is bridged to {CEFI_USD} on Solana as part of the allocation, and arrives on CeFi as {CEFI_USD}. The move shows as
+          bridging until the bridge is done.
+        </p>
+      )}
       <p className="text-[11px] leading-relaxed text-faint">
         {allocating
           ? "The tokens stay in your wallet but are committed to CeFi until released, and the same amount becomes tradable on the exchange. It takes a few seconds; the status shows under Moves."
@@ -377,7 +409,7 @@ function MoveStatus({ m }: { m: CustodyMove }) {
   const pending = isCustodyPending(m);
   const settled = isCustodySettled(m);
   const exchangeDone = m.exchange?.status === "COMPLETED";
-  const label = pending && settled ? (m.kind === "allocation" ? "credited" : "debited") : m.status;
+  const label = pending && settled ? (m.kind === "allocation" ? "credited" : "debited") : m.status === "funding" ? "bridging" : m.status;
   const elapsed = (to: number) => Math.max(0, Math.round((to - Date.parse(m.createdAt)) / 100) / 10);
   const title = [
     exchangeDone && m.exchange?.doneAt ? `Exchange transfer completed after ${elapsed(Date.parse(m.exchange.doneAt))}s` : m.exchange ? `Exchange transfer: ${m.exchange.status}` : undefined,
