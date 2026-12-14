@@ -43,7 +43,7 @@ func TestEnvExampleLoads(t *testing.T) {
 	saved["BTC-USDC"] = quoter.BookConfig{Params: p}
 	wide := quoter.DefaultChainParams()
 	wide.Spread = decimal.RequireFromString("0.05")
-	chains := map[string]quoter.ChainConfig{"BTC-UD5M": {Params: &wide}, "ETH-UD15M": {}}
+	chains := map[string]quoter.ChainConfig{"BTC-UD5M": {Params: &wide, Quoting: true}, "ETH-UD15M": {}}
 	if err := saveBooks(cfg.BooksFile, saved, chains, quoter.Settings{OrderRate: 40, OrderRatePerMin: 900}); err != nil {
 		t.Fatal(err)
 	}
@@ -54,8 +54,17 @@ func TestEnvExampleLoads(t *testing.T) {
 		t.Fatalf("%+v %v", books, err)
 	}
 	if !slices.Equal(slices.Sorted(maps.Keys(gotChains)), []string{"BTC-UD5M", "ETH-UD15M"}) ||
-		gotChains["BTC-UD5M"].Params == nil || !gotChains["BTC-UD5M"].Params.Spread.Equal(wide.Spread) || gotChains["ETH-UD15M"].Params != nil {
+		gotChains["BTC-UD5M"].Params == nil || !gotChains["BTC-UD5M"].Params.Spread.Equal(wide.Spread) || gotChains["ETH-UD15M"].Params != nil ||
+		!gotChains["BTC-UD5M"].Quoting || gotChains["ETH-UD15M"].Quoting {
 		t.Fatalf("chains %+v", gotChains)
+	}
+	// A chain saved before a setting existed gets that setting's default, not zero.
+	if err := os.WriteFile(cfg.BooksFile, []byte(`{"chains": {"BTC-UD5M": {"params": {"spread": "0.03"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, old, _, err := loadBooks(cfg.BooksFile, cfg.Params, &quoter.Settings{}); err != nil || old["BTC-UD5M"].Params == nil ||
+		!old["BTC-UD5M"].Params.Spread.Equal(decimal.RequireFromString("0.03")) || !old["BTC-UD5M"].Params.Size.Equal(quoter.DefaultChainParams().Size) {
+		t.Fatalf("old chain %+v %v", old["BTC-UD5M"].Params, err)
 	}
 	if settings.OrderRate != 40 || settings.OrderRatePerMin != 900 {
 		t.Fatalf("settings %+v", settings)

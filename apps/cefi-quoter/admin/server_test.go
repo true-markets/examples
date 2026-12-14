@@ -150,4 +150,27 @@ func TestAdminChainAPI(t *testing.T) {
 	if c, _ := desk.Chain("BTC-UD5M"); !c.Params.Spread.Equal(decimal.RequireFromString("0.03")) {
 		t.Fatalf("params not kept: %+v", c.Params)
 	}
+
+	// Start and stop quoting; a started chain can't be removed.
+	if code, body := do("POST", "/api/chains/BTC-UD5M/start", ""); code != 200 || !strings.Contains(body, `"quoting":true`) {
+		t.Fatalf("start: %d %s", code, body)
+	}
+	if c, _ := desk.Chain("BTC-UD5M"); !c.Quoting {
+		t.Fatal("chain not quoting after start")
+	}
+	if code, body := do("DELETE", "/api/chains/BTC-UD5M", ""); code != 409 || !strings.Contains(body, "stop BTC-UD5M") {
+		t.Fatalf("remove while quoting: %d %s", code, body)
+	}
+	if code, body := do("POST", "/api/chains/BTC-UD5M/stop", ""); code != 200 || !strings.Contains(body, `"quoting":false`) {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	if code, _ := do("POST", "/api/chains/ETH-UD5M/start", ""); code != 404 {
+		t.Fatalf("start an unfollowed chain: %d", code)
+	}
+	if code, body := do("DELETE", "/api/chains/BTC-UD5M", ""); code != 200 {
+		t.Fatalf("remove: %d %s", code, body)
+	}
+	if code, _ := do("DELETE", "/api/chains/BTC-UD5M", ""); code != 404 {
+		t.Fatalf("remove twice: %d", code)
+	}
 }

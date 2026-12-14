@@ -1,14 +1,14 @@
-import { Plus, Trash2 } from "lucide-react";
+import { Play, Plus, Square, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { QuoterDeskStatus, QuoterPeriod, QuoterPeriodPrice } from "../../../shared/api.ts";
-import { useAddQuoterChain, useRemoveQuoterChain } from "../api.ts";
+import type { QuoterDeskStatus, QuoterPeriod, QuoterPeriodPrice, QuoterStatus } from "../../../shared/api.ts";
+import { useAddQuoterChain, useQuoterChainControl, useRemoveQuoterChain } from "../api.ts";
 import { price as fmtPrice } from "../format.ts";
 import { Help } from "./help.tsx";
 import { Button, cx, Empty, inputClass, Panel } from "./ui.tsx";
 
 // The outcome chains the quoter follows. A chain (BTC-UD5M) lists one up/down market per period;
 // each is shown from its listing to its verdict, then drops off once it has paid out. Each is
-// priced, with the ladder the quoter would show; nothing is quoted on them yet.
+// priced, and once the chain is started each ACTIVE period is quoted by an engine of its own.
 
 // What's next for a period, as of now: its open, then its expiry, then nothing.
 export function periodTiming(p: Pick<QuoterPeriod, "openTime" | "expiryTime">, now: number): string {
@@ -30,6 +30,14 @@ export function priceLine(pr: QuoterPeriodPrice): string {
   return `fair ${pr.fair.toFixed(4)} · ${side(pr.bids)} / ${side(pr.asks)}`;
 }
 
+// What a period's engine is doing, as a line: its resting orders and shares, or why it isn't quoting.
+export function quoteLine(q: Pick<QuoterStatus, "state" | "reason" | "orders" | "outcome">): string {
+  const shares = q.outcome ? ` · net ${q.outcome.net} (YES ${q.outcome.yes}, NO ${q.outcome.no})` : "";
+  if (q.state !== "quoting") return `${q.reason ?? q.state}${shares}`;
+  const n = (side: "BUY" | "SELL") => q.orders.filter((o) => o.side === side).length;
+  return `quoting ${n("BUY")} bids / ${n("SELL")} asks${shares}`;
+}
+
 // The calibration score as shown: Brier over the notes scored, or nothing yet.
 export function brierLabel(brier: number | null | undefined, scored: number | undefined): string {
   if (brier == null || !scored) return "Brier —";
@@ -46,6 +54,7 @@ const stateTone: Record<string, string> = {
 export function ChainsPanel({ d }: { d: QuoterDeskStatus }) {
   const chains = d.chains ?? [];
   const remove = useRemoveQuoterChain();
+  const control = useQuoterChainControl();
   // The countdowns tick between status reads.
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -67,11 +76,23 @@ export function ChainsPanel({ d }: { d: QuoterDeskStatus }) {
                 >
                   {brierLabel(c.brier, c.scored)}
                 </span>
+                {d.mode === "live" && (
+                  <Button
+                    className="ml-auto"
+                    tone={c.quoting ? "ghost" : "primary"}
+                    size="xs"
+                    disabled={control.isPending}
+                    onClick={() => control.mutate({ chain: c.name, action: c.quoting ? "stop" : "start" })}
+                    title={c.quoting ? `Stop quoting ${c.name} and pull its quotes` : `Quote ${c.name}'s active periods`}
+                  >
+                    {c.quoting ? <Square size={12} /> : <Play size={12} />} {c.quoting ? "Stop" : "Start"}
+                  </Button>
+                )}
                 <Button
-                  className="ml-auto"
+                  className={d.mode === "live" ? undefined : "ml-auto"}
                   tone="ghost"
                   size="xs"
-                  disabled={remove.isPending}
+                  disabled={remove.isPending || c.quoting}
                   onClick={() => remove.mutate(c.name)}
                   title={`Stop following ${c.name}`}
                 >
@@ -106,6 +127,16 @@ export function ChainsPanel({ d }: { d: QuoterDeskStatus }) {
                       }
                     >
                       {priceLine(p.price)}
+                    </div>
+                  )}
+                  {p.quote && (
+                    <div
+                      className={cx("num text-[11px]", p.quote.state === "quoting" ? "text-buy" : "text-muted")}
+                      title={[p.quote.outcome?.bidNote && `Bids: ${p.quote.outcome.bidNote}`, p.quote.outcome?.askNote && `Asks: ${p.quote.outcome.askNote}`]
+                        .filter(Boolean)
+                        .join("\n") || undefined}
+                    >
+                      {quoteLine(p.quote)}
                     </div>
                   )}
                 </div>
@@ -146,7 +177,7 @@ function AddChain() {
         </Button>
       </div>
       <Help>
-        <p className="text-[11px] text-faint">Each period is picked up as the exchange lists it and priced against the exchange's index. Nothing is quoted on them yet.</p>
+        <p className="text-[11px] text-faint">Each period is picked up as the exchange lists it and priced against the exchange's index. A chain starts stopped: Start quotes its ACTIVE periods.</p>
       </Help>
     </form>
   );

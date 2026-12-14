@@ -30,7 +30,11 @@ type State struct {
 	ClientID    string               `json:"clientId"`
 	SavedAt     time.Time            `json:"savedAt"`
 	Books       map[string]BookState `json:"books"`
-	Journal     JournalState         `json:"journal"`
+	// Periods is each chain period's engine, by symbol: its PnL (which the max loss counts), fills
+	// and events. Its orders aren't restored: the engine reads back what's resting, cancels what it
+	// doesn't know, and takes its shares from the balances. A period gone by the next run is dropped.
+	Periods map[string]BookState `json:"periods,omitempty"`
+	Journal JournalState         `json:"journal"`
 }
 
 const stateVersion = 1
@@ -60,6 +64,7 @@ type OrderState struct {
 	ExternalID string          `json:"externalId"`
 	OrderID    string          `json:"orderId,omitempty"`
 	Side       Side            `json:"side"`
+	Flag       Flag            `json:"flag,omitempty"`
 	Level      int             `json:"level"`
 	TakeKind   TakeKind        `json:"takeKind,omitempty"`
 	Price      decimal.Decimal `json:"price"`
@@ -96,7 +101,7 @@ func (e *Engine) saveState() BookState {
 		if o.PendingPrice != nil {
 			price = *o.PendingPrice
 		}
-		s.Orders = append(s.Orders, OrderState{ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Level: o.Level, TakeKind: o.TakeKind, Price: price, Executed: o.Executed})
+		s.Orders = append(s.Orders, OrderState{ExternalID: o.ExternalID, OrderID: o.OrderID, Side: o.Side, Flag: o.Flag, Level: o.Level, TakeKind: o.TakeKind, Price: price, Executed: o.Executed})
 	}
 	return s
 }
@@ -193,6 +198,10 @@ func (d *Desk) State() State {
 	for sym, db := range d.books {
 		books[sym] = db
 	}
+	periods := map[string]*Engine{}
+	for _, e := range d.periodEnginesLocked() {
+		periods[e.market.Symbol] = e
+	}
 	// Saved books that couldn't be added this run (a reference that's gone, say) keep their state.
 	if d.saved != nil {
 		for sym, bs := range d.saved.Books {
@@ -202,6 +211,12 @@ func (d *Desk) State() State {
 	d.mu.Unlock()
 	for sym, db := range books {
 		s.Books[sym] = db.engine.saveState()
+	}
+	if len(periods) > 0 {
+		s.Periods = map[string]BookState{}
+		for sym, e := range periods {
+			s.Periods[sym] = e.saveState()
+		}
 	}
 	s.Journal = d.journal.Snapshot()
 	return s
@@ -324,7 +339,7 @@ func (d *Desk) RecoverMissedFills(ctx context.Context, h OrderHistory) []string 
 					price = v
 				}
 			}
-			w.e.applyRecoveredFill(Fill{OrderID: string(ro.ID), Side: o.Side, Qty: missed, Price: price, Level: o.Level, TakeKind: o.TakeKind, Time: time.Now()})
+			w.e.applyRecoveredFill(Fill{OrderID: string(ro.ID), Side: o.Side, Flag: o.Flag, Qty: missed, Price: price, Level: o.Level, TakeKind: o.TakeKind, Time: time.Now()})
 			out = append(out, fmt.Sprintf("%s: %s %s @ %s filled while the quoter was down; counted in the position", w.e.market.Symbol, o.Side, missed, price))
 		}
 	}

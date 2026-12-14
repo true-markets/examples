@@ -290,8 +290,9 @@ func (s *Session) parties() []Field {
 
 // NewOrder sends a limit NewOrderSingle (35=D) on symbol (as the exchange names it, e.g.
 // BTC-USDC). postOnly adds ExecInst 6 (Add Liquidity Only); ioc sends TimeInForce 3 (immediate or
-// cancel) instead of 1 (GTC), for a take.
-func (s *Session) NewOrder(clOrdID, symbol, side, price, qty string, postOnly, ioc bool) error {
+// cancel) instead of 1 (GTC), for a take. positionEffect is PositionEffect (77) for an outcome
+// order: O for OPEN_ON_FILL, C for CLOSE_ON_FILL, empty for a plain order.
+func (s *Session) NewOrder(clOrdID, symbol, side, price, qty string, postOnly, ioc bool, positionEffect string) error {
 	tif := "1" // GTC
 	if ioc {
 		tif, postOnly = "3", false
@@ -307,6 +308,9 @@ func (s *Session) NewOrder(clOrdID, symbol, side, price, qty string, postOnly, i
 	}
 	if postOnly {
 		fields = append(fields, Field{18, "6"})
+	}
+	if positionEffect != "" {
+		fields = append(fields, Field{77, positionEffect})
 	}
 	return s.send("D", append(fields, s.parties()...))
 }

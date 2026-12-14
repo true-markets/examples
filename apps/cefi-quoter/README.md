@@ -307,7 +307,37 @@ curl http://127.0.0.1:4860/api/chains/BTC-UD5M                                  
 curl -X PATCH http://127.0.0.1:4860/api/chains/BTC-UD5M/params -d '{"spread": "0.03"}'  # change a chain's pricing parameters
 ```
 
-Nothing is quoted on a chain yet. The chains followed are saved in `books.json` under `"chains"`, with their parameters, and come back on the next start, even if the chain is paused at the time. Paper mode has no outcome markets, so it follows no chain. Outcome markets are left out of the books on offer: a spot book's ladder means nothing on a market priced between 0 and 1.
+#### Quoting a chain
+
+A chain starts stopped. Started, each `ACTIVE` period gets an engine of its own (the same loop as a spot book's), fed the period's fair value in place of a reference price:
+
+```bash
+curl -X POST http://127.0.0.1:4860/api/chains/BTC-UD5M/start   # quote its ACTIVE periods
+curl -X POST http://127.0.0.1:4860/api/chains/BTC-UD5M/stop    # pull every quote
+```
+
+An outcome market trades YES shares, and holding NO is the other side. Each order carries the flag that fits what the period holds, so the quoter never holds both:
+
+| Holding | Bids | Asks |
+|---|---|---|
+| nothing | plain buys of YES (hold price × qty) | `OPEN_ON_FILL`: sell YES not held, a fill gives NO (hold (1 − price) × qty) |
+| YES | plain buys | plain sells, up to the YES held |
+| NO | `CLOSE_ON_FILL`: buy back against NO, up to the NO held (each pair merges into 1 USDC) | `OPEN_ON_FILL` |
+
+A side never trades past zero in one go; once the position reaches zero the next cycle's flag carries it on. YES and NO come from the balances, kept up by fills, and are re-read whenever the period has nothing resting. Over FIX the flag is `PositionEffect` (77): `O` or `C`.
+
+The ladder is the shadow ladder above, sized and limited per period:
+
+- `size` shares at each level, whole shares only.
+- **Skew**: the center moves `skew` away from the position at `maxPosition` (scaled in between), so holding YES lowers both sides.
+- **Max position**: YES − NO stays within ±`maxPosition`. **Chain cap**: the chain's live periods together stay within ±`chainMaxPosition`: they all bet on the same move.
+- **Max loss**: what the period would lose if it settled against the position, counting what it has made or lost already, stays under `maxLoss`. New shares count at fair value; the open position at its average cost, or at the worst cost if that isn't known.
+- **Expiry**: within `widenSecs` of expiry the spread widens in proportion (at half of it, twice as wide). Quotes come down `pullBufferSecs` before the settlement window opens, and stay down.
+- A plain bid and an `OPEN_ON_FILL` ask both hold USDC: with both quoting, each gets half the budget.
+
+Quotes also come down when the period can't be priced, or isn't `ACTIVE`. An engine stays until its period has paid out and its last order is gone. The panel shows each period's orders, its YES and NO, and why it isn't quoting, if it isn't. A period's PnL and fills are kept in the state file across restarts (its max loss counts them); its orders aren't: the engine reads back what's resting and cancels what it doesn't know. Fills on its orders while the quoter is down show up in its shares, not in its PnL.
+
+The chains followed are saved in `books.json` under `"chains"`, with their parameters and whether they're started, and come back on the next start, even if the chain is paused at the time. A chain must be stopped, with nothing resting, before it can be removed. Paper mode has no outcome markets, so it follows no chain. Outcome markets are left out of the books on offer: a spot book's ladder means nothing on a market priced between 0 and 1.
 
 ## Settings
 
@@ -383,7 +413,8 @@ curl -X POST http://127.0.0.1:4860/api/chains -d '{"chain": "BTC-UD5M"}'   # fol
 curl http://127.0.0.1:4860/api/chains/BTC-UD5M             # its periods priced, and the Brier score
 curl http://127.0.0.1:4860/api/chains/BTC-UD5M/params      # its pricing parameters, with the schema
 curl -X PATCH http://127.0.0.1:4860/api/chains/BTC-UD5M/params -d '{"spread": "0.03"}'
-curl -X DELETE http://127.0.0.1:4860/api/chains/BTC-UD5M  # stop following it
+curl -X POST http://127.0.0.1:4860/api/chains/BTC-UD5M/start  # quote its ACTIVE periods (stop pulls them)
+curl -X DELETE http://127.0.0.1:4860/api/chains/BTC-UD5M  # stop following it (stopped, nothing resting)
 ```
 
 With `ADMIN_TOKEN` set, add `-H "Authorization: Bearer $ADMIN_TOKEN"`, and give the console the same value as `QUOTER_TOKEN`. The schema comes from the `param` tags on the `Params` struct ([quoter/params.go](quoter/params.go)). Add a field there and it shows up on the Quoter screen with no console change.
@@ -401,7 +432,9 @@ reference/         reference prices: Coinbase, Hyperliquid and Kraken feeds, and
 quoter/
   desk.go          every book in the process: adds and removes them, routes feeds, reads balances
   chain.go         outcome chains: each period from its listing to its payout, priced and scored
-  updown.go        up/down fair value, volatility, the shadow ladder and the Brier score
+  updown.go        up/down fair value, volatility, the shadow ladder, the Brier score, and each
+                   period's flagged, limited ladder
+  period.go        one period's engine: fair value in, YES and NO held
   ledger.go        the balances every book shares, and Reserve
   ladder.go        reference price -> target bids and asks
   taker.go         when to cross the spread: the profit taker and takeout

@@ -199,7 +199,7 @@ func (d *Desk) Trades(limit int) TradesReport { return d.journal.Report(limit) }
 // Rejects is every book's kept rejects, newest first, at most limit.
 func (d *Desk) Rejects(limit int) []Reject {
 	out := []Reject{}
-	for _, e := range d.engines() {
+	for _, e := range d.allEngines() {
 		out = append(out, e.Rejects()...)
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
@@ -504,6 +504,30 @@ func (d *Desk) engines() []*Engine {
 	return out
 }
 
+// allEngines is every book's engine and every chain period's: everything that sends orders.
+func (d *Desk) allEngines() []*Engine {
+	out := d.engines()
+	d.mu.Lock()
+	out = append(out, d.periodEnginesLocked()...)
+	d.mu.Unlock()
+	return out
+}
+
+// engineFor is the engine quoting a symbol, a book or a chain period, or nil.
+func (d *Desk) engineFor(symbol string) *Engine {
+	if e := d.Engine(symbol); e != nil {
+		return e
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, e := range d.periodEnginesLocked() {
+		if e.market.Symbol == symbol {
+			return e
+		}
+	}
+	return nil
+}
+
 // UpdateParams changes one book's parameters and saves them.
 func (d *Desk) UpdateParams(symbol string, patch []byte) (Params, error) {
 	e := d.Engine(symbol)
@@ -549,9 +573,25 @@ func (d *Desk) UpdateSettings(patch []byte) (Settings, error) {
 }
 
 // SetEnabled starts or stops every book.
+// SetEnabled starts or stops every book. Stopping stops every chain too; starting leaves the
+// chains as they are, to be started one by one.
 func (d *Desk) SetEnabled(on bool) {
 	for _, e := range d.engines() {
 		e.SetEnabled(on)
+	}
+	if on {
+		return
+	}
+	d.mu.Lock()
+	var names []string
+	for name, c := range d.chains {
+		if c.quoting {
+			names = append(names, name)
+		}
+	}
+	d.mu.Unlock()
+	for _, name := range names {
+		_ = d.SetChainQuoting(name, false)
 	}
 }
 
@@ -581,6 +621,11 @@ func (d *Desk) Run(ctx context.Context) {
 	for _, db := range d.books {
 		d.startLocked(db)
 	}
+	for _, c := range d.chains { // periods given an engine before the desk ran
+		for _, db := range c.engines {
+			d.startLocked(db)
+		}
+	}
 	d.mu.Unlock()
 
 	tick := time.NewTicker(250 * time.Millisecond)
@@ -592,6 +637,7 @@ func (d *Desk) Run(ctx context.Context) {
 		d.maybeReadFeeRates(ctx)
 		d.maybeRefreshCatalog(ctx)
 		d.maybeReadPeriods(ctx)
+		d.driveChains(time.Now())
 		d.sampleCalibration(time.Now())
 		if time.Since(lastSave) >= stateEvery {
 			d.SaveState(false)
@@ -631,7 +677,8 @@ func (d *Desk) maybeReadBalances(ctx context.Context) {
 		return
 	}
 	d.ledger.OnBalances(b)
-	for _, e := range d.engines() {
+	for _, e := range d.allEngines() {
+		e.SyncShares()
 		e.Nudge()
 	}
 	if first {
@@ -668,7 +715,7 @@ func (d *Desk) maybeReadFees(ctx context.Context) {
 		return
 	}
 	for symbol, fees := range d.journal.ApplyFees(fills) {
-		if e := d.Engine(symbol); e != nil {
+		if e := d.engineFor(symbol); e != nil {
 			for _, f := range fees {
 				e.AddFee(f)
 			}
@@ -679,7 +726,7 @@ func (d *Desk) maybeReadFees(ctx context.Context) {
 // Shutdown stops every book and waits up to timeout for their cancels to be confirmed. It returns
 // how many orders are still resting.
 func (d *Desk) Shutdown(ctx context.Context, timeout time.Duration) int {
-	engines := d.engines()
+	engines := d.allEngines()
 	for _, e := range engines {
 		e.SetEnabled(false)
 	}
@@ -707,7 +754,7 @@ func (d *Desk) SetConn(name string, up bool, reason string) {
 	if name == ConnMarket && up {
 		d.readPeriodsSoon() // the period changes sent while it was down are gone
 	}
-	for _, e := range d.engines() {
+	for _, e := range d.allEngines() {
 		e.SetConn(name, up, reason)
 	}
 }
@@ -759,7 +806,7 @@ func (d *Desk) OnMarket(m tm.Message) {
 		if json.Unmarshal(m.Data, &dp) != nil {
 			return
 		}
-		e := d.Engine(dp.Symbol)
+		e := d.engineFor(dp.Symbol)
 		if e == nil || e.OnDepth(m.Update, dp, string(m.Seqnum)) {
 			return
 		}
@@ -778,7 +825,7 @@ func (d *Desk) OnMarket(m tm.Message) {
 	if json.Unmarshal(m.Data, &eb) != nil {
 		return
 	}
-	if e := d.Engine(eb.Symbol); e != nil {
+	if e := d.engineFor(eb.Symbol); e != nil {
 		e.OnEBBO(eb)
 	}
 }
@@ -906,7 +953,7 @@ func (d *Desk) BookStatus(symbol string) (Status, bool) {
 
 // OnCancelReject hands a FIX OrderCancelReject to every book; the one that sent it acts on it.
 func (d *Desk) OnCancelReject(clOrdID, origClOrdID, responseTo, text string) {
-	for _, e := range d.engines() {
+	for _, e := range d.allEngines() {
 		e.OnCancelReject(clOrdID, origClOrdID, responseTo, text)
 	}
 }

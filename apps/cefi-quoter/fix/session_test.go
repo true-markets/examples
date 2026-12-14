@@ -100,11 +100,11 @@ func TestSessionLogonOrdersAndResend(t *testing.T) {
 		t.Fatalf("signed %q, want %q", signer.signed[0], want)
 	}
 
-	if err := s.NewOrder("cqabc", "BTC-USDC", "BUY", "100.5", "0.01", true, false); err != nil {
+	if err := s.NewOrder("cqabc", "BTC-USDC", "BUY", "100.5", "0.01", true, false, "C"); err != nil {
 		t.Fatal(err)
 	}
 	d := <-got
-	if d.Type != "D" || d.Get(11) != "cqabc" || d.Get(54) != "1" || d.Get(44) != "100.5" || d.Get(38) != "0.01" || d.Get(18) != "6" || d.Get(448) != "42" || d.Get(452) != "3" || d.Get(34) != "2" {
+	if d.Type != "D" || d.Get(11) != "cqabc" || d.Get(54) != "1" || d.Get(44) != "100.5" || d.Get(38) != "0.01" || d.Get(18) != "6" || d.Get(448) != "42" || d.Get(452) != "3" || d.Get(34) != "2" || d.Get(77) != "C" {
 		t.Fatalf("NewOrderSingle: %s", d)
 	}
 	if err := s.Replace("cqdef", "cqabc", "101", "0.02"); err != nil {

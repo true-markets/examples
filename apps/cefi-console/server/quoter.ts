@@ -54,6 +54,11 @@ export class QuoterClient {
     return this.call("POST", "/api/chains", { chain });
   }
 
+  // Start or stop quoting a chain's periods.
+  chainControl(action: "start" | "stop", chain: string): Promise<unknown> {
+    return this.call("POST", `/api/chains/${encodeURIComponent(chain)}/${action}`);
+  }
+
   removeChain(chain: string): Promise<unknown> {
     return this.call("DELETE", `/api/chains/${encodeURIComponent(chain)}`);
   }

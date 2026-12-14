@@ -16,6 +16,8 @@ type Target struct {
 	// Setter: at this price the order would set the best bid or ask (strictly better than every
 	// other order on its side), so a fill is charged the setter fee. Only the first level is checked.
 	Setter bool `json:"setter,omitempty"`
+	// Flag is an outcome order's flag (see flagFor); empty for a plain order.
+	Flag Flag `json:"flag,omitempty"`
 }
 
 // OtherBest is the best price other people show on one side of the exchange's book, our own

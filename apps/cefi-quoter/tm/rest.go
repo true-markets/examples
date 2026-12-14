@@ -456,6 +456,8 @@ type NewOrder struct {
 	Qty          string
 	PostOnly     bool // ALO: rest only, never take
 	IOC          bool // immediate or cancel: take what's there now, cancel the rest
+	// Flag is an outcome order's flag, OPEN_ON_FILL or CLOSE_ON_FILL; empty for a plain order.
+	Flag string
 }
 
 // CreateOrder sends a limit order (GTC, or IOC for a take) and returns the exchange's order id.
@@ -472,6 +474,9 @@ func (c *REST) CreateOrder(ctx context.Context, o NewOrder) (string, error) {
 	if o.PostOnly && !o.IOC {
 		// Add Liquidity Only: the exchange rejects the order rather than let it take.
 		info["exec_inst_flags"] = []string{"ALO"}
+	}
+	if o.Flag != "" {
+		info["flags"] = []string{o.Flag}
 	}
 	var out struct {
 		ID   Str `json:"id"`

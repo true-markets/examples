@@ -139,7 +139,7 @@ func (d *Desk) maybeReadFeeRates(ctx context.Context) {
 	if changed {
 		d.log.Info("fee rates read", "makerBps", x.MakerBps, "takerBps", x.TakerBps, "setterBps", x.SetterBps, "setterFromMaker", x.SetterFromMaker)
 	}
-	for _, e := range d.engines() {
+	for _, e := range d.allEngines() {
 		e.SetExchangeFees(x)
 	}
 }

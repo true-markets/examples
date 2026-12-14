@@ -11,6 +11,7 @@ type Step struct {
 	Kind       Action
 	ExternalID string // modify and cancel
 	Side       Side
+	Flag       Flag // create: the outcome flag; a modify keeps the order's
 	Level      int
 	Price      decimal.Decimal // create and modify
 	Qty        decimal.Decimal // create: size; modify: the order's new TOTAL quantity
@@ -30,6 +31,8 @@ type PlanInput struct {
 	ThresholdBps float64
 	// CoolingDown reports a level that was just rejected, so we don't re-create it every cycle.
 	CoolingDown func(Side, int) bool
+	// Inc is the book's increments at a price; nil is the spot table (IncrementsFor).
+	Inc func(decimal.Decimal) Increments
 }
 
 // Plan works out the fewest requests that turn our orders into the targets.
@@ -57,6 +60,9 @@ type PlanInput struct {
 // rejected; clamping avoids the wasted round trip.
 func Plan(in PlanInput) []Step {
 	var steps []Step
+	if in.Inc == nil {
+		in.Inc = IncrementsFor
+	}
 	ceiling, floor := clampLimits(in)
 
 	for _, side := range []Side{Buy, Sell} {
@@ -97,16 +103,22 @@ func Plan(in PlanInput) []Step {
 		}
 
 		for _, t := range targets {
-			price, qty, ok := clampTarget(t, ceiling, floor)
+			price, qty, ok := clampTarget(in.Inc, t, ceiling, floor)
 			if !ok {
 				continue
 			}
 			o, exists := byLevel[t.Level]
+			if exists && o.Flag != t.Flag {
+				// A modify can't change the flag. Cancel now; the level comes back with the
+				// right flag on a later cycle, once the cancel has freed its hold.
+				cancel(o)
+				continue
+			}
 			if !exists {
 				if in.CoolingDown != nil && in.CoolingDown(side, t.Level) {
 					continue
 				}
-				steps = append(steps, Step{Kind: Create, Side: side, Level: t.Level, Price: price, Qty: qty, group: 3})
+				steps = append(steps, Step{Kind: Create, Side: side, Flag: t.Flag, Level: t.Level, Price: price, Qty: qty, group: 3})
 				continue
 			}
 			if o.InFlight != None {
@@ -125,16 +137,13 @@ func Plan(in PlanInput) []Step {
 			if move {
 				newPrice = price
 			}
-			newHold := qty
-			if side == Buy {
-				newHold = qty.Mul(newPrice)
-			}
+			newHold := holdPerShare(side, o.Flag, newPrice).Mul(qty)
 			group := 1
 			if newHold.GreaterThan(o.Hold()) {
 				group = 2
 			}
 			outward := (side == Buy && newPrice.LessThan(current)) || (side == Sell && newPrice.GreaterThan(current))
-			steps = append(steps, Step{Kind: Modify, ExternalID: o.ExternalID, Side: side, Level: t.Level, Price: newPrice, Qty: newTotal, group: group, outward: outward})
+			steps = append(steps, Step{Kind: Modify, ExternalID: o.ExternalID, Side: side, Flag: o.Flag, Level: t.Level, Price: newPrice, Qty: newTotal, group: group, outward: outward})
 		}
 	}
 
@@ -165,7 +174,7 @@ func clampLimits(in PlanInput) (ceiling, floor *decimal.Decimal) {
 	}
 	for _, o := range in.Orders {
 		p := o.EffectivePrice()
-		tick := IncrementsFor(p).Tick
+		tick := in.Inc(p).Tick
 		if o.Side == Sell {
 			ceiling = lower(ceiling, p.Sub(tick))
 		} else {
@@ -173,15 +182,15 @@ func clampLimits(in PlanInput) (ceiling, floor *decimal.Decimal) {
 		}
 	}
 	if in.BestAsk != nil {
-		ceiling = lower(ceiling, in.BestAsk.Sub(IncrementsFor(*in.BestAsk).Tick))
+		ceiling = lower(ceiling, in.BestAsk.Sub(in.Inc(*in.BestAsk).Tick))
 	}
 	if in.BestBid != nil {
-		floor = higher(floor, in.BestBid.Add(IncrementsFor(*in.BestBid).Tick))
+		floor = higher(floor, in.BestBid.Add(in.Inc(*in.BestBid).Tick))
 	}
 	return ceiling, floor
 }
 
-func clampTarget(t Target, ceiling, floor *decimal.Decimal) (decimal.Decimal, decimal.Decimal, bool) {
+func clampTarget(inc func(decimal.Decimal) Increments, t Target, ceiling, floor *decimal.Decimal) (decimal.Decimal, decimal.Decimal, bool) {
 	price := t.Price
 	if t.Side == Buy && ceiling != nil && price.GreaterThan(*ceiling) {
 		price = *ceiling
@@ -193,12 +202,7 @@ func clampTarget(t Target, ceiling, floor *decimal.Decimal) (decimal.Decimal, de
 		return price, t.Qty, true
 	}
 	// A clamped price has to land on a tick again, and the size has to meet the minimum there.
-	var qty decimal.Decimal
-	if t.Side == Buy {
-		price, qty = FormatBid(price, t.Qty)
-	} else {
-		price, qty = FormatAsk(price, t.Qty)
-	}
+	price, qty := formatWith(inc, t.Side, price, t.Qty)
 	return price, qty, price.IsPositive() && qty.IsPositive()
 }
 

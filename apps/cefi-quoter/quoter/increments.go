@@ -10,6 +10,15 @@ type Increments struct {
 	Tick        decimal.Decimal
 	Lot         decimal.Decimal
 	MinNotional decimal.Decimal
+	// PerShare: the minimum notional is checked against the quantity, not price × quantity. An
+	// outcome share pays at most 1, so the exchange measures every outcome order as qty × 1.
+	PerShare bool
+}
+
+// OutcomeIncrements are every outcome market's, at any price: the exchange's outcome schedule is
+// one tier with a 0.0001 tick and whole shares.
+func OutcomeIncrements(decimal.Decimal) Increments {
+	return Increments{Tick: outcomeTick, Lot: one, MinNotional: one, PerShare: true}
 }
 
 type bucket struct {
@@ -49,15 +58,22 @@ func IncrementsFor(price decimal.Decimal) Increments {
 // to the lot. Returns a zero size if what's left is under the minimum notional: a level that
 // can't meet the minimum is skipped rather than made bigger than its budget.
 func FormatBid(price, size decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
-	inc := IncrementsFor(price)
-	p := price.Div(inc.Tick).Floor().Mul(inc.Tick)
-	return p, formatSize(p, size, inc)
+	return formatWith(IncrementsFor, Buy, price, size)
 }
 
 // FormatAsk rounds an ask's price UP to the tick and its size DOWN to the lot.
 func FormatAsk(price, size decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
-	inc := IncrementsFor(price)
-	p := price.Div(inc.Tick).Ceil().Mul(inc.Tick)
+	return formatWith(IncrementsFor, Sell, price, size)
+}
+
+// formatWith rounds a price to the tick away from the other side (a bid down, an ask up) and a
+// size down to the lot, with a book's own increments.
+func formatWith(incFor func(decimal.Decimal) Increments, side Side, price, size decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
+	inc := incFor(price)
+	p := price.Div(inc.Tick).Floor().Mul(inc.Tick)
+	if side == Sell {
+		p = price.Div(inc.Tick).Ceil().Mul(inc.Tick)
+	}
 	return p, formatSize(p, size, inc)
 }
 
@@ -66,7 +82,11 @@ func formatSize(price, size decimal.Decimal, inc Increments) decimal.Decimal {
 		return decimal.Zero
 	}
 	s := size.Div(inc.Lot).Floor().Mul(inc.Lot)
-	if s.Mul(price).LessThan(inc.MinNotional) {
+	notional := s.Mul(price)
+	if inc.PerShare {
+		notional = s
+	}
+	if notional.LessThan(inc.MinNotional) {
 		return decimal.Zero
 	}
 	return s
