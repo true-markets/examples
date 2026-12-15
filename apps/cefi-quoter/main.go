@@ -273,6 +273,31 @@ func paperVenue(cfg Config, log *slog.Logger) (*venue, *paper.Exchange) {
 
 // --- live -----------------------------------------------------------------------------------
 
+// resolveClient picks the client to trade as: TM_CLIENT_ID, then the token's client_id claim,
+// then the client named by TM_CLIENT, then the key's first client. An HMAC key covers every
+// client of its organization, so it must name one.
+func resolveClient(ctx context.Context, cfg Config, key *tm.APIKey, tokens *tm.TokenSource, rest *tm.REST) (string, error) {
+	if cfg.ClientID != "" {
+		return cfg.ClientID, nil
+	}
+	if id, err := tokens.Claim(ctx, "client_id"); err != nil || id != "" {
+		return id, err
+	}
+	if key.HMAC() && cfg.Client == "" {
+		return "", errors.New("an HMAC key covers every client of its organization: set TM_CLIENT (the mnemonic) or TM_CLIENT_ID")
+	}
+	clients, err := rest.Clients(ctx, cfg.Client)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("listing clients: %w", err)
+	case len(clients) == 0 && cfg.Client != "":
+		return "", fmt.Errorf("this API key has no client %q", cfg.Client)
+	case len(clients) == 0:
+		return "", errors.New("this API key is not enabled for CeFi trading: its token has no client_id (set TM_CLIENT_ID if you know it)")
+	}
+	return string(clients[0].ID), nil
+}
+
 func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error) {
 	key, err := tm.LoadAPIKey(cfg.KeyPath)
 	if err != nil {
@@ -282,19 +307,11 @@ func liveVenue(ctx context.Context, cfg Config, log *slog.Logger) (*venue, error
 	tokens := tm.NewTokenSource(key, hosts.Auth)
 	rest := tm.NewREST(hosts.CeFi, tokens)
 
-	clientID := cfg.ClientID
-	if clientID == "" {
-		if clientID, err = tokens.Claim(ctx, "client_id"); err != nil {
-			return nil, err
-		}
+	clientID, err := resolveClient(ctx, cfg, key, tokens, rest)
+	if err != nil {
+		return nil, err
 	}
-	if clientID == "" {
-		clients, err := rest.Clients(ctx)
-		if err != nil || len(clients) == 0 {
-			return nil, errors.New("this API key is not enabled for CeFi trading: its token has no client_id (set TM_CLIENT_ID if you know it)")
-		}
-		clientID = string(clients[0].ID)
-	}
+	rest.SetClient(clientID)
 	orgID := cfg.OrganizationID
 	if orgID == "" {
 		orgID, _ = tokens.Claim(ctx, "organization_id")
