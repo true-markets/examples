@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -25,10 +26,18 @@ import (
 // APIKey is the JSON file app.truemarkets.co downloads when you create an API key:
 // { "key_id": "...", "private_key": { "kty": "EC", "crv": "P-256", "d": "...", ... } }.
 // The same key signs REST token requests, WebSocket subscriptions and the FIX Logon.
+//
+// An HMAC key is the same file with { "key_id": "...", "hmac_secret": "..." }: an operator key
+// from the exchange's api_keys table. It covers every client of its organization, so the quoter
+// signs each REST request itself and names its client (TM_CLIENT or TM_CLIENT_ID).
 type APIKey struct {
 	KeyID string
 	priv  *ecdsa.PrivateKey
+	hmac  []byte
 }
+
+// HMAC reports whether this is an HMAC key rather than an ES256 one.
+func (k *APIKey) HMAC() bool { return k.hmac != nil }
 
 // LoadAPIKey reads a key file, or a folder holding exactly one .json key file.
 func LoadAPIKey(path string) (*APIKey, error) {
@@ -42,6 +51,7 @@ func LoadAPIKey(path string) (*APIKey, error) {
 	}
 	var parsed struct {
 		KeyID      string `json:"key_id"`
+		HMACSecret string `json:"hmac_secret"`
 		PrivateKey struct {
 			Kty string `json:"kty"`
 			Crv string `json:"crv"`
@@ -52,8 +62,11 @@ func LoadAPIKey(path string) (*APIKey, error) {
 		return nil, fmt.Errorf("%s is not JSON: %w", file, err)
 	}
 	jwk := parsed.PrivateKey
+	if parsed.KeyID != "" && parsed.HMACSecret != "" && jwk.D == "" {
+		return &APIKey{KeyID: parsed.KeyID, hmac: []byte(parsed.HMACSecret)}, nil
+	}
 	if parsed.KeyID == "" || jwk.Kty != "EC" || jwk.Crv != "P-256" || jwk.D == "" {
-		return nil, fmt.Errorf("%s is not a True Markets API key file (expected key_id and a P-256 private_key)", file)
+		return nil, fmt.Errorf("%s is not a True Markets API key file (expected key_id and a P-256 private_key, or key_id and hmac_secret)", file)
 	}
 	d, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(jwk.D, "="))
 	if err != nil {
@@ -86,8 +99,14 @@ func findKeyFile(path string) (string, error) {
 }
 
 // Sign returns an ES256 signature the way True Markets wants it everywhere: SHA-256, ECDSA P-256,
-// the raw 64-byte r || s (not DER), base64url without padding.
+// the raw 64-byte r || s (not DER), base64url without padding. An HMAC key signs with
+// HMAC-SHA256 instead, base64 with padding, which is what the gateways check for those keys.
 func (k *APIKey) Sign(message string) string {
+	if k.hmac != nil {
+		mac := hmac.New(sha256.New, k.hmac)
+		mac.Write([]byte(message))
+		return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	}
 	digest := sha256.Sum256([]byte(message))
 	r, s, err := ecdsa.Sign(rand.Reader, k.priv, digest[:])
 	if err != nil {
@@ -121,8 +140,12 @@ func NewTokenSource(key *APIKey, authBase string) *TokenSource {
 
 const remintBefore = 2 * time.Minute
 
-// Token returns a valid access token, minting one if needed.
+// Token returns a valid access token, minting one if needed. An HMAC key has no tokens: it
+// returns "", and REST signs each request instead.
 func (t *TokenSource) Token(ctx context.Context) (string, error) {
+	if t.key.HMAC() {
+		return "", nil
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.token != "" && time.Until(t.expires) > remintBefore {
@@ -168,6 +191,9 @@ func (t *TokenSource) Token(ctx context.Context) (string, error) {
 // Claim reads a claim from the access token. Claims sit at the top level or under "tm",
 // depending on the key type.
 func (t *TokenSource) Claim(ctx context.Context, name string) (string, error) {
+	if t.key.HMAC() {
+		return "", nil
+	}
 	tok, err := t.Token(ctx)
 	if err != nil {
 		return "", err

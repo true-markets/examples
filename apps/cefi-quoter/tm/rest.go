@@ -138,16 +138,26 @@ type REST struct {
 
 	mu          sync.Mutex
 	pausedUntil time.Time
+	clientID    string // named on reads when the key is an HMAC key, which binds no client
 }
 
 func NewREST(base string, tokens *TokenSource) *REST {
 	return &REST{base: base, tokens: tokens, http: &http.Client{Timeout: 10 * time.Second}}
 }
 
+// SetClient names the client an HMAC key acts for. GETs and DELETEs carry it as client_id in
+// the query; order bodies already carry it.
+func (c *REST) SetClient(id string) {
+	c.mu.Lock()
+	c.clientID = id
+	c.mu.Unlock()
+}
+
 // do sends one request. out may be nil.
 func (c *REST) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	c.mu.Lock()
 	wait := time.Until(c.pausedUntil)
+	clientID := c.clientID
 	c.mu.Unlock()
 	if wait > 0 {
 		return ErrRateLimited
@@ -156,25 +166,47 @@ func (c *REST) do(ctx context.Context, method, path string, query url.Values, bo
 	if err != nil {
 		return err
 	}
-	u := c.base + path
-	if len(query) > 0 {
-		u += "?" + query.Encode()
+	key := c.tokens.key
+	if key.HMAC() && clientID != "" && (method == http.MethodGet || method == http.MethodDelete) {
+		q := url.Values{}
+		for k, v := range query {
+			q[k] = v
+		}
+		q.Set("client_id", clientID)
+		query = q
 	}
+	u := c.base + path
+	rawQuery := ""
+	if len(query) > 0 {
+		rawQuery = query.Encode()
+		u += "?" + rawQuery
+	}
+	var raw []byte
 	var reader io.Reader
 	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
+		if raw, err = json.Marshal(body); err != nil {
 			return err
 		}
-		reader = bytes.NewReader(b)
+		reader = bytes.NewReader(raw)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u, reader)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("authorization", "Bearer "+token)
 	// CeFi REST rejects a request without a fresh timestamp, as a replay guard.
-	req.Header.Set("x-truex-auth-timestamp", UnixSeconds())
+	ts := UnixSeconds()
+	req.Header.Set("x-truex-auth-timestamp", ts)
+	if key.HMAC() {
+		// The signature covers timestamp + METHOD + path[?query] + body, exactly as sent.
+		msg := ts + method + req.URL.Path
+		if rawQuery != "" {
+			msg += "?" + rawQuery
+		}
+		req.Header.Set("x-truex-auth-token", key.KeyID)
+		req.Header.Set("x-truex-auth-signature", key.Sign(msg+string(raw)))
+	} else {
+		req.Header.Set("authorization", "Bearer "+token)
+	}
 	if body != nil {
 		req.Header.Set("content-type", "application/json")
 	}
@@ -302,13 +334,18 @@ func (c *REST) Assets(ctx context.Context) ([]Asset, error) {
 
 // Clients lists the CeFi clients this key can trade. Used to find the client id when the token
 // doesn't carry one.
-func (c *REST) Clients(ctx context.Context) ([]struct {
+// Clients lists the clients the key can act for, or only the one with this mnemonic.
+func (c *REST) Clients(ctx context.Context, mnemonic string) ([]struct {
 	ID Str `json:"id"`
 }, error) {
 	var p page[struct {
 		ID Str `json:"id"`
 	}]
-	err := c.do(ctx, http.MethodGet, "/clients", nil, nil, &p)
+	var q url.Values
+	if mnemonic != "" {
+		q = url.Values{"mnemonic": {mnemonic}}
+	}
+	err := c.do(ctx, http.MethodGet, "/clients", q, nil, &p)
 	return p.Data, err
 }
 

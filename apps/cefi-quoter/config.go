@@ -20,6 +20,7 @@ type Config struct {
 	KeyPath        string
 	Environment    string // production or uat
 	ClientID       string // optional; read from the token otherwise
+	Client         string // optional client mnemonic, resolved at start-up; an HMAC key needs it or ClientID
 	OrganizationID string // optional; organization keys only
 	BooksFile      string // which books to quote and their settings; the management API keeps it
 	StateFile      string // position, PnL, activity and trades, carried across restarts
@@ -101,6 +102,7 @@ func loadConfig() (Config, error) {
 		KeyPath:         get("TM_API_KEY_PATH", ".secrets"),
 		Environment:     get("TM_ENV", "production"),
 		ClientID:        get("TM_CLIENT_ID", ""),
+		Client:          get("TM_CLIENT", ""),
 		OrganizationID:  get("TM_ORGANIZATION_ID", ""),
 		BooksFile:       get("QUOTER_BOOKS_FILE", "books.json"),
 		AutoStart:       getBool("QUOTER_AUTOSTART", false),

@@ -59,6 +59,8 @@ A **Trading | Quoter** switch appears in the header. The Quoter screen has:
 
 1. Create an API key at [app.truemarkets.co](https://app.truemarkets.co) (Settings, API keys) on an account enabled for CeFi trading. The browser downloads a JSON file with `key_id` and a P-256 `private_key`.
 2. Move it into `.secrets/` (gitignored). With a key there, the quoter runs live.
+
+   An operator HMAC key works too: a file with `key_id` and `hmac_secret`. It covers every client of its organization, so set `TM_CLIENT` to the client's mnemonic (or `TM_CLIENT_ID`). The quoter then signs each REST request instead of minting tokens.
 3. Allocate the funds you want quoted to CeFi. The console's Balances panel does this.
 4. Set `TM_ENV` (`uat` or `production`).
 5. Start it and add books on the Quoter screen. The list is every active instrument on the exchange, re-read every 5 minutes, so a book the exchange lists later shows up without a restart (adding one by symbol through the API reads the list again right away). Give each book a `quoteSize` that clears the exchange's $1 minimum at its price (the screen warns when it doesn't), and when several books share a quote asset, a `maxQuoteAlloc` each (see below).
