@@ -55,8 +55,11 @@ type Order struct {
 	SentAt   time.Time
 
 	// FIX only: every replace gets a new ClOrdID chained to the previous one. clOrdID is the
-	// head of that chain (what the next replace or cancel must point at).
-	clOrdID string
+	// head of that chain (what the next replace or cancel must point at). replacing is the
+	// ClOrdID of the replace in flight, if any: the head moves to it when it is sent, so if it
+	// turns out the exchange never took it, the head has to walk back past it.
+	clOrdID   string
+	replacing string
 }
 
 // EffectivePrice is the price the order rests at, or will once its modify lands.
@@ -328,7 +331,7 @@ func (b *Book) BeginModify(externalID string, price, qty decimal.Decimal) (newCl
 	b.chain[newClOrdID] = externalID
 	b.chainPrev[newClOrdID] = origClOrdID
 	// FIX chains each replace off the last one not rejected, so the head moves now, not on the ack.
-	o.clOrdID = newClOrdID
+	o.clOrdID, o.replacing = newClOrdID, newClOrdID
 	return newClOrdID, origClOrdID, true
 }
 
@@ -359,6 +362,8 @@ func (b *Book) SendFailed(externalID string, action Action) {
 	case Create:
 		b.removeLocked(o)
 	case Modify:
+		// The replace never reached the exchange, so its ClOrdID must not name the order.
+		b.dropReplaceLocked(o)
 		b.clearModifyLocked(o)
 		o.InFlight = None
 	case Cancel:
@@ -509,6 +514,17 @@ func (b *Book) walkBackLocked(o *Order) {
 
 func (b *Book) clearModifyLocked(o *Order) {
 	o.PendingPrice, o.PendingQty = nil, nil
+	o.replacing = ""
+}
+
+// dropReplaceLocked marks the replace in flight as one the exchange never applied and walks the
+// chain head back past it. Call it before clearModifyLocked, which forgets which replace that was.
+func (b *Book) dropReplaceLocked(o *Order) {
+	if o.replacing == "" {
+		return
+	}
+	b.deadLinks[o.replacing] = true
+	b.walkBackLocked(o)
 }
 
 func (b *Book) findLocked(externalID, orderID string) *Order {
@@ -680,8 +696,14 @@ func (b *Book) Resync(active []tm.RestOrder, graceFor time.Duration) (fills []Fi
 			o.Leaves = v
 		}
 		// A request older than the grace period that the exchange's state doesn't show pending is
-		// treated as answered; the order is as the exchange says.
+		// treated as answered; the order is as the exchange says. A modify whose order still
+		// rests on its old terms never took effect: over FIX the exchange doesn't know its replace
+		// ClOrdID, so the chain head walks back to the last one it took. Left on the dead
+		// ClOrdID, the next replace or cancel would come back "Unknown order".
 		if o.InFlight != None && time.Since(o.SentAt) > graceFor {
+			if o.InFlight == Modify && onOldTerms(o, price, qty) {
+				b.dropReplaceLocked(o)
+			}
 			o.InFlight = None
 			b.clearModifyLocked(o)
 		}
@@ -710,6 +732,15 @@ func (b *Book) Resync(active []tm.RestOrder, graceFor time.Duration) (fills []Fi
 		}
 	}
 	return fills, orphans
+}
+
+// onOldTerms reports whether the exchange's terms for an order (price and total quantity) are
+// still the ones we had confirmed before its modify. A modify always changes one of them
+// (BeginModify sends none that changes nothing), so this means the modify didn't land.
+func onOldTerms(o *Order, price, qty string) bool {
+	p, perr := decimal.NewFromString(price)
+	q, qerr := decimal.NewFromString(qty)
+	return perr == nil && qerr == nil && p.Equal(o.Price) && q.Equal(o.Qty)
 }
 
 func firstDecimal(values ...string) decimal.Decimal {
