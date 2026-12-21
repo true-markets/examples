@@ -391,3 +391,64 @@ func TestBookAbandonAllLeavesTakes(t *testing.T) {
 		t.Fatalf("lost %d after resync", b.LostCount())
 	}
 }
+
+// restOrder is an order as GET /orders/active shows it.
+func restOrder(id, externalID, instrumentID, price, qty string) tm.RestOrder {
+	var r tm.RestOrder
+	r.ID, r.ExternalID, r.Status = tm.Str(id), externalID, "ACTIVE"
+	r.OrderInfo.InstrumentID, r.OrderInfo.Price, r.OrderInfo.Qty = tm.Str(instrumentID), price, qty
+	r.LeavesQty, r.ExecutedQty = qty, "0"
+	return r
+}
+
+// A replace that gets no answer is settled by a resync. The order still rests on its old terms, so
+// the exchange never took the replace: the next replace must point at the ClOrdID it did take, not
+// the dead one (which the exchange answers with "Unknown order").
+func TestBookResyncWalksBackAReplaceThatNeverLanded(t *testing.T) {
+	b := NewBook("cq", "7")
+	o := b.BeginCreate(Buy, 0, d("100"), d("1"))
+	b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, OrderID: "55", InstrumentID: "7", EventType: "NEW", Price: "100", Quantity: "1", LeavesQty: "1", ExecutedQty: "0"})
+	cl1, _, _ := b.BeginModify(o.ExternalID, d("101"), d("1"))
+	b.ApplyDropCopy(tm.DropCopy{ExternalID: cl1, OrderID: "55", InstrumentID: "7", EventType: "MODIFIED", Price: "101", Quantity: "1", LeavesQty: "1", ExecutedQty: "0"})
+
+	cl2, orig2, _ := b.BeginModify(o.ExternalID, d("102"), d("1"))
+	if orig2 != cl1 {
+		t.Fatalf("replace points at %s, want %s", orig2, cl1)
+	}
+	// No drop copy for cl2. The resync finds the order resting at 101: cl2 never landed.
+	b.Resync([]tm.RestOrder{restOrder("55", o.ExternalID, "7", "101", "1")}, 0)
+	got, _ := b.Get(o.ExternalID)
+	if got.InFlight != None || got.PendingPrice != nil || !got.Price.Equal(d("101")) {
+		t.Fatalf("after resync: %+v", got)
+	}
+	_, orig3, ok := b.BeginModify(o.ExternalID, d("103"), d("1"))
+	if !ok || orig3 != cl1 {
+		t.Fatalf("next replace points at %s, want %s (not the dead %s)", orig3, cl1, cl2)
+	}
+}
+
+// The same, but the replace did land and only its drop copy went missing: the head stays on it.
+func TestBookResyncKeepsAReplaceThatLanded(t *testing.T) {
+	b := NewBook("cq", "7")
+	o := b.BeginCreate(Sell, 0, d("100"), d("1"))
+	b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, OrderID: "55", InstrumentID: "7", EventType: "NEW", Price: "100", Quantity: "1", LeavesQty: "1", ExecutedQty: "0"})
+	cl1, _, _ := b.BeginModify(o.ExternalID, d("101"), d("2"))
+	b.Resync([]tm.RestOrder{restOrder("55", o.ExternalID, "7", "101", "2")}, 0)
+	_, orig, ok := b.BeginCancel(o.ExternalID)
+	if !ok || orig != cl1 {
+		t.Fatalf("cancel points at %s, want %s", orig, cl1)
+	}
+}
+
+// A replace that never left (the FIX session was down) can't name the order either.
+func TestBookSendFailedWalksBackTheReplace(t *testing.T) {
+	b := NewBook("cq", "7")
+	o := b.BeginCreate(Buy, 0, d("100"), d("1"))
+	b.ApplyDropCopy(tm.DropCopy{ExternalID: o.ExternalID, InstrumentID: "7", EventType: "NEW", LeavesQty: "1", ExecutedQty: "0"})
+	b.BeginModify(o.ExternalID, d("101"), d("1"))
+	b.SendFailed(o.ExternalID, Modify)
+	_, orig, ok := b.BeginModify(o.ExternalID, d("102"), d("1"))
+	if !ok || orig != o.ExternalID {
+		t.Fatalf("replace points at %s, want the root %s", orig, o.ExternalID)
+	}
+}
