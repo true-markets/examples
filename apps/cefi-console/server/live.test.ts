@@ -167,6 +167,35 @@ describe("LiveBackend requests", () => {
     expect(post.body).toEqual({ asset_id: "u1", amount: "10" });
     expect(post.headers["x-truex-auth-timestamp"]).toBeUndefined();
   });
+  it("signs and executes an allocation that has to bridge (a stablecoin off Solana) at once", async () => {
+    const { file } = keyFile();
+    const live = new LiveBackend({ port: 0, mode: "live", environment: "production", keyFile: file });
+    const base = { id: "a2", asset_id: "usdt-eth", asset_symbol: "USDT", amount: "250", created_at: "x", updated_at: "x" };
+    respond = (c) =>
+      c.url.pathname.endsWith("/custody/allocations/a2/execute")
+        ? { id: "a2", status: "funding", updated_at: "y" }
+        : { ...base, status: "funding", payloads: [{ payload: "p1" }, { payload: "p2" }] };
+    const move = await live.allocate("usdt-eth", "250");
+    expect(move).toMatchObject({ id: "a2", kind: "allocation", status: "funding", symbol: "USDT", amount: "250", updatedAt: "y" });
+    const exec = calls.at(-1)!;
+    const body = exec.body as { auth_type: string; signatures: string[] };
+    expect(exec.method).toBe("POST");
+    expect(exec.url.pathname).toBe("/v1/gateway/custody/allocations/a2/execute");
+    expect(body.auth_type).toBe("api_key");
+    expect(body.signatures).toHaveLength(2);
+    // Each a wallet stamp: base64url JSON with the key's public half and a signature.
+    expect(JSON.parse(Buffer.from(body.signatures[0]!, "base64url").toString())).toMatchObject({ scheme: "SIGNATURE_SCHEME_TK_API_P256" });
+  });
+
+  it("says so when an allocation that has to bridge can't be signed", async () => {
+    const { file } = keyFile();
+    const live = new LiveBackend({ port: 0, mode: "live", environment: "production", keyFile: file });
+    respond = (c) =>
+      c.url.pathname.endsWith("/execute")
+        ? { __status: 400, code: "bad_signature", message: "nope" }
+        : { id: "a3", status: "funding", asset_id: "u", asset_symbol: "USDG", amount: "5", created_at: "x", updated_at: "x", payloads: [{ payload: "p" }] };
+    await expect(live.allocate("u", "5")).rejects.toThrow(/needs a bridge/);
+  });
 });
 
 describe("WebSocket signing", () => {

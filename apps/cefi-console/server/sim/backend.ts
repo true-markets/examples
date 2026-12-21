@@ -15,6 +15,7 @@ import type {
   Session,
   WalletBalance,
 } from "../../shared/api.ts";
+import { CEFI_USD, isCefiUsdListing, isUsdStable } from "../../shared/api.ts";
 import { fromDropcopy, fromGateway } from "../../shared/orders.ts";
 import type { SubscribeRequest } from "../../shared/wire.ts";
 import type { Backend, Feed, FeedHandlers } from "../backend.ts";
@@ -47,10 +48,13 @@ export class SimBackend implements Backend {
     this.wallet = [
       row("USDC", "USD Coin", "solana", 18_500, 0, true, usdc),
       row("USDC", "USD Coin", "base", 6_000, 25_000, true, usdc),
+      // Other dollar stablecoins: allocating them bridges to USDC on Solana first.
+      row("USDT", "Tether USD", "ethereum", 4_200, 0, true),
+      row("USDG", "Global Dollar", "robinhood", 1_250, 0, true),
       ...exchange.instruments.map((i, n) => row(i.base, `${i.base} (tokenized)`, "base", [1.5, 12, 40][n] ?? 5, [4, 60, 120][n] ?? 10, false)),
     ];
     // What is allocated starts out credited to CeFi.
-    for (const w of this.wallet) exchange.cefi.set(w.symbol, (exchange.cefi.get(w.symbol) ?? 0) + w.allocated);
+    for (const w of this.wallet) exchange.cefi.set(cefiSymbol(w), (exchange.cefi.get(cefiSymbol(w)) ?? 0) + w.allocated);
   }
 
   async session(): Promise<Session> {
@@ -236,6 +240,8 @@ export class SimBackend implements Backend {
       if (m.kind === "release" && m.status === "debiting" && m.exchange?.status !== "COMPLETED") pendingReleases.set(m.symbol, (pendingReleases.get(m.symbol) ?? 0) + Number(m.amount));
     }
     const symbols = [...new Set(this.wallet.map((w) => w.symbol))];
+    // CeFi holds every dollar stablecoin as USDC.
+    const cefiSymbols = [...new Set(this.wallet.map(cefiSymbol))];
     // Price each asset like the portfolio does: stablecoins at 1, the rest at the book's fair value.
     const prices: Balances["prices"] = {};
     for (const symbol of symbols) {
@@ -261,7 +267,7 @@ export class SimBackend implements Backend {
           decimals: w.stable ? 6 : 8,
         }),
       ),
-      cefi: symbols.map((symbol) => {
+      cefi: cefiSymbols.map((symbol) => {
         const balance = ex.cefi.get(symbol) ?? 0;
         const orderHold = holds.get(symbol) ?? 0;
         const transferHold = pendingReleases.get(symbol) ?? 0;
@@ -278,7 +284,7 @@ export class SimBackend implements Backend {
       }),
       feesHold: "0",
       unsettledFees: "0",
-      cefiSymbols: symbols,
+      cefiSymbols,
     };
   }
 
@@ -296,16 +302,28 @@ export class SimBackend implements Backend {
     // The amount is committed in the wallet straight away, and reaches CeFi once credited.
     w.free -= amt;
     w.allocated += amt;
-    const move = this.newMove("allocation", w, amount, "allocating");
+    // A dollar stablecoin anywhere but USDC on Solana bridges there first (the gateway's funding
+    // stage, signed at once by the live backend), and is then allocated from USDC on Solana.
+    const target = isUsdStable(w) && !isCefiUsdListing(w) ? this.wallet.find(isCefiUsdListing) : undefined;
+    const bridge = target ? 2_500 : 0;
+    const move = this.newMove("allocation", w, amount, target ? "funding" : "allocating");
     move.allocatedTotal = String(w.allocated);
+    if (target) {
+      this.later(bridge, () => {
+        w.allocated -= amt;
+        target.allocated += amt;
+        move.allocatedTotal = String(target.allocated);
+        this.update(move, "allocating");
+      });
+    }
     // Like the real thing: the exchange transfer finishes in well under a second, and the gateway
     // marks the allocation completed a good while later.
-    this.later(300, () => {
-      this.exchange.cefi.set(w.symbol, (this.exchange.cefi.get(w.symbol) ?? 0) + amt);
+    this.later(bridge + 300, () => {
+      this.exchange.cefi.set(cefiSymbol(w), (this.exchange.cefi.get(cefiSymbol(w)) ?? 0) + amt);
       move.exchange = { ...move.exchange!, status: "COMPLETED", doneAt: new Date().toISOString() };
     });
-    this.later(700, () => this.update(move, "crediting"));
-    this.later(6_000, () => this.update(move, "completed"));
+    this.later(bridge + 700, () => this.update(move, "crediting"));
+    this.later(bridge + 6_000, () => this.update(move, "completed"));
     return { ...move };
   }
 
@@ -316,13 +334,13 @@ export class SimBackend implements Backend {
       throw new TmError("a release for this asset is already in progress", 409);
     }
     if (amt > w.allocated) throw new TmError(`only ${w.allocated} ${w.symbol} is allocated from this wallet`, 422);
-    const cefi = (await this.balances()).cefi.find((c) => c.symbol === w.symbol);
+    const cefi = (await this.balances()).cefi.find((c) => c.symbol === cefiSymbol(w));
     if (amt > Number(cefi?.tradable ?? 0)) {
       throw new TmError(`only ${Number(cefi?.tradable ?? 0).toFixed(4)} ${w.symbol} is free on CeFi; cancel orders holding it first`, 422);
     }
     const move = this.newMove("release", w, amount, "debiting");
     this.later(300, () => {
-      this.exchange.cefi.set(w.symbol, (this.exchange.cefi.get(w.symbol) ?? 0) - amt);
+      this.exchange.cefi.set(cefiSymbol(w), (this.exchange.cefi.get(cefiSymbol(w)) ?? 0) - amt);
       move.exchange = { ...move.exchange!, status: "COMPLETED", doneAt: new Date().toISOString() };
     });
     this.later(6_000, () => {
@@ -392,6 +410,11 @@ export class SimBackend implements Backend {
 
 function row(symbol: string, name: string, chain: string, free: number, allocated: number, stable: boolean, economicAssetId = randomUUID()): SimWalletRow {
   return { assetId: randomUUID(), economicAssetId, symbol, name, chain, free, allocated, stable };
+}
+
+// What CeFi holds a wallet asset as: USDC for every dollar stablecoin.
+function cefiSymbol(w: SimWalletRow): string {
+  return isUsdStable(w) ? CEFI_USD : w.symbol;
 }
 
 function positive(amount: string): number {

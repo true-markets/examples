@@ -1,4 +1,5 @@
 import type { Balances, CefiBalance, WalletBalance } from "../../shared/api.ts";
+import { CEFI_USD, isUsdStable } from "../../shared/api.ts";
 
 // One row per asset, across every chain it sits on and CeFi.
 export interface AssetRow {
@@ -13,6 +14,9 @@ export interface AssetRow {
   cefi?: CefiBalance;
   wallets: WalletBalance[];
   canAllocate: boolean;
+  // The USD row only: every dollar stablecoin in the wallet (USDC, USDT, USDG, …) on every chain,
+  // counted 1:1 as one balance, since allocating any of them lands on CeFi as USDC.
+  stables?: string[];
 }
 
 export function toRows(data: Balances | undefined): AssetRow[] {
@@ -36,14 +40,33 @@ export function toRows(data: Balances | undefined): AssetRow[] {
     }
     return r;
   };
+  // Other dollar stablecoins folded into the USD row, and what each is worth.
+  const folded = new Map<string, number>();
   for (const w of data.wallet) {
-    const r = get(w.symbol);
+    const usd = isUsdStable(w);
+    const r = get(usd ? CEFI_USD : w.symbol);
     r.wallets.push(w);
     // GET /balances reports a wallet's total net of what is allocated, so add it back.
-    r.wallet += Number(w.total) + Number(w.allocated);
+    const held = Number(w.total) + Number(w.allocated);
+    r.wallet += held;
     r.allocated += Number(w.allocated);
+    if (usd) {
+      r.stables = r.stables ?? [];
+      if (!r.stables.includes(w.symbol)) r.stables.push(w.symbol);
+      if (w.symbol !== CEFI_USD) folded.set(w.symbol, (folded.get(w.symbol) ?? 0) + held);
+    }
   }
   for (const c of data.cefi) get(c.symbol).cefi = c;
+  // The USD row's value takes in the other stablecoins: the portfolio's figure for each, or else
+  // its quantity at its price (a dollar without one).
+  const usdRow = by.get(CEFI_USD);
+  if (usdRow && folded.size) {
+    usdRow.price ??= 1;
+    let value = usdRow.valueUsd ?? 0;
+    for (const [symbol, held] of folded) value += data.prices[symbol]?.valueUsd ?? held * (data.prices[symbol]?.price ?? 1);
+    usdRow.valueUsd = value;
+    usdRow.stables!.sort((a, b) => (a === CEFI_USD ? -1 : b === CEFI_USD ? 1 : a.localeCompare(b)));
+  }
   for (const r of by.values()) r.allocatedPct = r.wallet > 0 ? r.allocated / r.wallet : null;
   return [...by.values()];
 }
