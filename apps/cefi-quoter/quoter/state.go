@@ -45,6 +45,9 @@ type BookState struct {
 	Stats    Stats         `json:"stats"`
 	Events   []Event       `json:"events"`
 	Orders   []OrderState  `json:"orders"` // resting when the state was saved
+	// TopUpStranded is base bought on DeFi that may not be on CeFi yet, a buy under way included:
+	// after a restart nobody follows that one, and the book mustn't buy it again.
+	TopUpStranded decimal.Decimal `json:"topUpStranded"`
 }
 
 type PositionState struct {
@@ -91,6 +94,11 @@ func (e *Engine) saveState() BookState {
 		Stats:    e.stats,
 		Events:   append([]Event{}, e.events[max(0, len(e.events)-savedEvents):]...),
 		Orders:   []OrderState{},
+
+		TopUpStranded: e.topUp.stranded,
+	}
+	if cur := e.topUp.current; cur != nil && cur.Kind != ArbDefiSellKind {
+		s.TopUpStranded = s.TopUpStranded.Add(cur.Qty)
 	}
 	for _, o := range orders {
 		price := o.Price
@@ -108,6 +116,7 @@ func (e *Engine) restoreState(s BookState, savedAt time.Time) {
 	p := s.Position
 	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote}
 	e.stats = s.Stats
+	e.topUp.stranded = s.TopUpStranded
 	if !s.Since.IsZero() {
 		e.since = s.Since
 	}

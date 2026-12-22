@@ -75,7 +75,7 @@ type Engine struct {
 	venue  Venue
 	ledger *Ledger
 	pacer  *Pacer // shared by every book; nil sends unpaced
-	// defi buys the base asset back on DeFi when the book has sold it down (topup.go); nil
+	// defi refills the base asset from DeFi when CeFi runs low on it (topup.go); nil
 	// without one. defiBudget is the DeFi quote limit every book shares.
 	defi       DefiVenue
 	defiBudget *DefiBudget
@@ -573,6 +573,7 @@ func (e *Engine) ladderLocked(p Params) Ladder {
 	e.budgetQuote = e.ledger.Budget(e.book, e.market.QuoteAssetID, p.MaxQuoteAlloc).Mul(feeHeadroom)
 	e.budgetBase = e.ledger.Budget(e.book, e.market.BaseAssetID, p.MaxBaseAlloc)
 	orders := e.book.Snapshot()
+	floor, thin := e.refillAskLocked(p)
 	return BuildLadder(LadderInput{
 		Reference:   e.ref.Mid,
 		Params:      p,
@@ -582,6 +583,8 @@ func (e *Engine) ladderLocked(p Params) Ladder {
 		Fees:        e.feesLocked(p).FeeRates,
 		OtherBid:    e.otherBestLocked(Buy, orders),
 		OtherAsk:    e.otherBestLocked(Sell, orders),
+		AskFloor:    floor,
+		ThinAsks:    thin,
 	})
 }
 
@@ -999,6 +1002,7 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	// what it bought until the next balance read: it can land unsettled.
 	if f.Side == Buy {
 		debit(e.market.QuoteAssetID, f.Qty.Mul(f.Price))
+		e.topUp.readAfter = time.Now() // inventory reads low until balances show it
 	} else {
 		debit(e.market.BaseAssetID, f.Qty)
 	}

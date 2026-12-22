@@ -39,6 +39,11 @@ type LadderInput struct {
 	Fees        FeeRates        // what a fill pays: see fees.go
 	OtherBid    OtherBest       // the best bid and ask without ours, for the setter check
 	OtherAsk    OtherBest
+	// AskFloor is the least the first ask may be priced at, zero for none: what it costs to replace
+	// what the ask sells (see topup.go). The levels behind it keep their distance from it.
+	AskFloor decimal.Decimal
+	// ThinAsks caps each ask at half the budget, to make the last of the inventory go further.
+	ThinAsks bool
 }
 
 // Ladder is the target book for one cycle.
@@ -49,7 +54,10 @@ type Ladder struct {
 	Asks    []Target
 }
 
-var tenK = decimal.NewFromInt(10_000)
+var (
+	tenK = decimal.NewFromInt(10_000)
+	two  = decimal.NewFromInt(2)
+)
 
 // BuildLadder turns the reference price into a ladder of bids and asks.
 //
@@ -59,7 +67,9 @@ var tenK = decimal.NewFromInt(10_000)
 //     quoteSize × levelSizeMult^i. Spread is the edge after the fee.
 //  3. Setter: when a setter fill pays less than a maker fill (a setter rebate), the first level
 //     may move in by up to the difference to set the best price. See setterPrice.
-//  4. Caps, inside out, so the inner levels get funded first: stop a side when its position
+//  4. Replacement cost: with the DeFi top-up on and inventory down, the asks move out to where a
+//     sale pays for the refill (AskFloor), and shrink as it runs low (ThinAsks).
+//  5. Caps, inside out, so the inner levels get funded first: stop a side when its position
 //     limit or its budget runs out.
 func BuildLadder(in LadderInput) Ladder {
 	p := in.Params
@@ -84,7 +94,17 @@ func BuildLadder(in LadderInput) Ladder {
 	}
 
 	out.Bids = buildSide(Buy, out.Mid, p, in.Fees, in.OtherBid, buyRoom, in.BudgetQuote)
-	out.Asks = buildSide(Sell, out.Mid, p, in.Fees, in.OtherAsk, sellRoom, in.BudgetBase)
+	askMid := out.Mid
+	if in.AskFloor.IsPositive() {
+		// The mid the first ask would need to land on the floor, so every level and the setter
+		// check move with it.
+		askMid = decimal.Max(askMid, in.AskFloor.Div(priceAt(Sell, one, p.SpreadBps+in.Fees.MakerBps)))
+	}
+	if in.ThinAsks {
+		p.QuoteSize = decimal.Min(p.QuoteSize, decimal.Max(in.BudgetBase.Div(two), MinSize(askMid)))
+		p.LevelSizeMult = min(p.LevelSizeMult, 1)
+	}
+	out.Asks = buildSide(Sell, askMid, p, in.Fees, in.OtherAsk, sellRoom, in.BudgetBase)
 	return out
 }
 

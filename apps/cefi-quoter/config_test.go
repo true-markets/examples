@@ -107,6 +107,15 @@ func TestEnvExampleLoads(t *testing.T) {
 		t.Fatalf("arb check default %d", cfg.Params.ArbCheckSecs)
 	}
 
+	// The old top-up rules are dropped with a warning, and top-ups buy nothing until told how much
+	// inventory is full.
+	if err := os.WriteFile(cfg.BooksFile, []byte(`{"books": {"BTC-USDC": {"params": {"topUp": true, "topUpMinEdgeBps": 100, "topUpRefCheckBps": 50, "topUpBelowAvgSale": true}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if books, warnings, err := loadBooks(cfg.BooksFile, cfg.Params, &quoter.Settings{}); err != nil || len(warnings) != 3 || !books[0].Params.TopUp || !books[0].Params.TopUpInventory.IsZero() {
+		t.Fatalf("old top-up settings: %+v %q %v", books, warnings, err)
+	}
+
 	// QUOTER_SYMBOL from the single-book version gets a pointer to the books file.
 	t.Setenv("QUOTER_SYMBOL", "BTC-USDC")
 	if _, err := loadConfig(); err == nil {

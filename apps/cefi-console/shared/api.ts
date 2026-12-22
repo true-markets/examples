@@ -549,7 +549,8 @@ export interface QuoterTopUpCheck {
   qty: string;
   price: string;
   cefiAsk: string;
-  edgeBps: number | null;
+  edgeBps: number | null; // under the CeFi ask
+  askBps?: number | null; // a top-up's: the ask that pays for it, over the reference
   bought: boolean;
   decision: string;
 }
@@ -558,10 +559,12 @@ export interface QuoterTopUpView {
   enabled: boolean;
   available: boolean;
   listing?: { assetId: string; symbol: string; chain: string; decimals: number };
-  shortPct: number | null; // of the max position change
+  gonePct: number | null; // of the full inventory
   triggerPct: number;
   targetPct: number;
-  askOverRefBps: number | null; // the free pre-check
+  inventory: string; // of the base asset, on CeFi
+  full: string;
+  askFloor?: string; // the replacement cost price the first ask is held to now
   blocker: string; // why no quote goes out now; empty means one would
   nextCheckAt?: string;
   current?: QuoterTopUp;
@@ -742,13 +745,13 @@ export interface QuoterBookSummary {
   arb?: QuoterArbView;
 }
 
-// A book's DeFi top-up for the desk's quoting table: how short against the trigger (both % of the
-// max position change), the edge a buy needs under the CeFi ask, what it's doing now, and the last quote.
+// A book's DeFi top-up for the desk's quoting table: how much inventory is gone against the trigger
+// (both % of the full inventory), the most the ask that pays for it may sit over the reference, what it's doing now, and the last quote.
 export interface QuoterTopUpSummary {
   enabled: boolean;
-  shortPct: number | null;
+  gonePct: number | null;
   triggerPct: number;
-  minEdgeBps: number;
+  maxPremiumBps: number;
   blocker: string;
   nextCheckAt?: string;
   current?: QuoterTopUp;

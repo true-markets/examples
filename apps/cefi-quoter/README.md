@@ -106,7 +106,7 @@ Each book runs its own loop. Every cycle, which runs on each reference tick, dro
 
 1. **Fair value.** The book's reference mid ([reference/](reference/)). A market maker needs a price from somewhere deeper than the book it quotes into; [Reference prices](#reference-prices) says where each book's comes from.
 2. **Skew.** Holding inventory shifts the mid toward getting flat: long means a lower mid, so the asks fill more readily than the bids. Scaled by `position / MAX_POSITION`, up to `SKEW_BPS`.
-3. **Ladder.** Level *i* sits `SPREAD_BPS × LEVEL_SPREAD_MULT^i` from the mid, sized `QUOTE_SIZE × LEVEL_SIZE_MULT^i`, rounded to the exchange's tick and lot. Sizes are capped inside out by the max position change and the budget, so the inner levels get funded first ([quoter/ladder.go](quoter/ladder.go)).
+3. **Ladder.** Level *i* sits `SPREAD_BPS × LEVEL_SPREAD_MULT^i` from the mid, sized `QUOTE_SIZE × LEVEL_SIZE_MULT^i`, rounded to the exchange's tick and lot. With the [DeFi top-up](#defi-top-up-refilling-from-defi) on and inventory down, the asks move out to pay for a refill. Sizes are capped inside out by the max position change and the budget, so the inner levels get funded first ([quoter/ladder.go](quoter/ladder.go)).
 4. **Plan.** Compare the ladder with the orders resting and work out the fewest requests that close the gap ([quoter/plan.go](quoter/plan.go)). That is the part worth reading closely, and the next section explains it.
 5. **Reserve and send**, one request at a time. Before a new order or a modify goes out, it takes its funds from the shared ledger, so a book never sends an order another book has already spent the money for ([Many books, one balance](#many-books-one-balance)).
 
@@ -163,22 +163,30 @@ In paper mode the exchange's best bid and offer are the reference's, with its si
 
 Left out of the port: the momentum taker (retired in the Python quoter: it made 1–3 bps gross against 6–10 bps of taker cost), takes against our own ladder's targets, mark-out learning and the regime gates.
 
-### DeFi top-up: buying the asset back on DeFi
+### DeFi top-up: refilling from DeFi
 
-A book that keeps selling on CeFi runs out of the base asset: its position reaches the max position change short, and its asks stop. When the same asset is cheaper on DeFi than on the CeFi book, the quoter can buy it there and keep selling here ([quoter/topup.go](quoter/topup.go)). Off by default; turn on **DeFi top-up** in a book's parameters (`TOPUP=true` for new books).
+A book can only show asks while the account has the base asset on CeFi. When that runs low, or out, the quoter buys more on DeFi and allocates it to CeFi, so it keeps quoting both sides ([quoter/topup.go](quoter/topup.go)). Off by default; turn on **DeFi top-up** in a book's parameters (`TOPUP=true` for new books) and set **Full inventory** (`TOPUP_INVENTORY`), how much counts as fully stocked. It buys nothing until that's set.
 
-DeFi quotes are scarce. The gateway gets them from aggregators (0x, Kyber) whose rate limit **every True Markets user shares**, so a quote this quoter takes is one a customer can't. A top-up only asks for one when it's likely to buy:
+What the position sold at or cost doesn't matter. Say a book sold its AMZN at $120 and the price is now $150. The $30 is already missed whether it refills or not, and refusing to buy over $120 only leaves it with no asks for as long as the rally lasts. What matters is whether the refill can be sold for more than it costs:
 
-1. **Short enough.** The position is at least `TOPUP_TRIGGER_PCT` (80%) of the max position change short. Checked every second, for free.
-2. **A free pre-check.** The CeFi best ask, or the price the short was sold at on average, sits at least `TOPUP_REF_CHECK_BPS` (50) over the reference price. DeFi usually trades close to the reference, so with both near it DeFi can't be much cheaper than either.
-3. **Not too often.** At least `TOPUP_CHECK_SECS` (30) since this book's last quote, and room in the quote budget every book shares: `DEFI_QUOTES_PER_MIN` (4), changed live in **Quoter settings**. A 429 from the gateway stops every book's top-ups for a minute, doubling up to 10 minutes if it keeps happening.
-4. **One quote,** for enough to bring the position back to `TOPUP_TARGET_PCT` (30%) short, capped by `TOPUP_MAX_SIZE` and by the free USDC. That USDC is set aside from every book until a balance read shows it spent, because the gateway may take it from CeFi to pay.
-5. **Buy only with the edge.** The DeFi price after its fee has to be at least `TOPUP_MIN_EDGE_BPS` (100) under the CeFi best ask, or that far under what the short was sold at on average while no higher than the CeFi ask (it takes the short's profit at no worse a price than CeFi's), and with `TOPUP_BELOW_AVG_SALE`, under what the short was sold at. Otherwise the quote is never executed, which costs nothing.
-6. **Settle and allocate.** It follows the DeFi order until it settles on chain and counts it as a fill on the book: the position, the PnL and the trade journal, where it shows as kind `defi top-up` with liquidity `DEFI`. A top-up refills inventory rather than taking a view on fair value, so the journal measures it against the CeFi best ask it was bought under (Fair reads `ASK`): its edge is what it saved over buying on the CeFi book. It gets no mark-outs and stays out of every edge and mark-out average; the Trades summary shows what top-ups saved, after their fee, as **Top-up saved**. Its price is the venue's before the fee, and the gateway's fee goes on the trade and into the book's fees, as an exchange fee does. Then it allocates what it bought to CeFi, follows the allocation, and reads balances at once so the asks can use it.
+- **The asks pay for it.** From the top-up target down, the first ask sits no lower than what DeFi charges for a replacement, after its fee, plus the maker fee and `TOPUP_MIN_PROFIT_BPS` (20). With the reference at $150 and DeFi at $150.30 all in, that's an ask of $150.60 before any maker fee. The levels behind it keep their distance. Between quotes the DeFi price is taken as the reference plus the last quote's premium.
+- **It only buys if that ask is worth showing.** When it would sit more than `TOPUP_MAX_PREMIUM_BPS` (50) over the reference, DeFi is too dear and it doesn't buy. Replacement cost never pushes an ask past this either.
+- **The asks thin out.** From the trigger down, each ask is at most half of what's left, down to the exchange's $1 minimum, so there's something to show while a refill settles. A fast run of fills can still empty the book before it does.
 
-One top-up runs at a time per book. A stage that fails stops there and says why in the book's events: after a failed allocation the asset is in the wallet, and the console's Balances panel allocates it. A top-up in progress isn't carried across a restart; check the Balances panel after stopping the quoter mid top-up. The Quoter screen shows each book's top-up (how short it is against the trigger, the pre-check, the last quote and what it decided). The DeFi orders, with transaction links, are in the console's Orders and Fills. The Activity bar shows the DeFi quotes used.
+> [!WARNING]
+> A refill is inventory bought at today's price. If the price falls before the asks fill, it sells for less than it cost. `TOPUP_INVENTORY` bounds what top-ups buy up to (the bids can add to it, up to the max position change), so set it to what you're willing to hold. The DeFi price can also be over the best ask on CeFi: the refill then waits for the market to come to its ask.
 
-Live, top-ups use the gateway with the same API key, which needs a wallet. In paper mode they run against a simulated DeFi venue priced at the reference moved by `PAPER_DEFI_GAP_BPS`. Paper's CeFi book *is* the reference market, so to watch a top-up set `PAPER_DEFI_GAP_BPS=-150` (DeFi 1.5% cheaper) and the book's top-up pre-check to 0.
+DeFi quotes are scarce. The gateway gets them from aggregators (0x, Kyber) whose rate limit **every True Markets user shares**, so a quote this quoter takes is one a customer can't. A top-up goes like this:
+
+1. **Low enough.** At least `TOPUP_TRIGGER_PCT` (80%) of the full inventory is gone, by the account's CeFi balance, whatever the position says. Checked every second, for free.
+2. **Not too often.** At least `TOPUP_CHECK_SECS` (30) since this book's last quote, and room in the quote budget every book shares: `DEFI_QUOTES_PER_MIN` (4), changed live in **Quoter settings**. A 429 from the gateway stops every book's top-ups for a minute, doubling up to 10 minutes if it keeps happening.
+3. **One quote,** for enough that only `TOPUP_TARGET_PCT` (30%) is gone, capped by `TOPUP_MAX_SIZE`, the room under the max position change and the free USDC. That USDC is set aside from every book until a balance read shows it spent, because the gateway may take it from CeFi to pay.
+4. **Buy only if the ask that pays for it is within the premium.** Otherwise the quote is never executed, which costs nothing.
+5. **Settle and allocate.** It follows the DeFi order until it settles on chain and counts it as a fill on the book: the position, the PnL and the trade journal, where it shows as kind `defi top-up` with liquidity `DEFI`. A top-up refills inventory rather than taking a view on fair value, so the journal measures it against the CeFi best ask it was bought under (Fair reads `ASK`): its edge is what it saved over buying on the CeFi book, negative if DeFi was dearer. Bought with no CeFi ask showing, it's left unmeasured. It gets no mark-outs and stays out of every edge and mark-out average; the Trades summary shows what top-ups saved, after their fee, as **Top-up saved**. Its price is the venue's before the fee, and the gateway's fee goes on the trade and into the book's fees, as an exchange fee does. Then it allocates what it bought to CeFi, follows the allocation, and reads balances at once so the asks can use it.
+
+One top-up runs at a time per book. A stage that fails stops there and says why in the book's events: after a failed allocation the asset is in the wallet, and the console's Balances panel allocates it. CeFi still looks empty until then, so the book buys no more until the asset arrives or you press **Check now**. A top-up in progress isn't followed across a restart, but it holds back further buying the same way; check the Balances panel after stopping the quoter mid top-up. The Quoter screen shows each book's top-up (how much inventory is gone against the trigger, the price the asks are held to, the last quote and what it decided). The DeFi orders, with transaction links, are in the console's Orders and Fills. The Activity bar shows the DeFi quotes used.
+
+Live, top-ups use the gateway with the same API key, which needs a wallet. In paper mode they run against a simulated DeFi venue priced at the reference moved by `PAPER_DEFI_GAP_BPS`. Set a book's full inventory above what the paper account holds to watch one; `PAPER_DEFI_GAP_BPS=100` makes DeFi too dear to buy.
 
 ### DeFi arb: trading a CeFi quote that's away from DeFi
 
@@ -199,7 +207,7 @@ The position ends where it started, so the max position change doesn't hold it b
 
    An allocation the exchange rejects is tried once more a minute later. The exchange refuses a deposit that would leave CeFi's balance above what custody has allocated, and CeFi's balance moves with every fill while custody catches up only as trades settle, so a deposit made in that gap can be refused though nothing is wrong. A second rejection is final: the event says the asset is in the wallet, to allocate from the console's Balances panel.
 
-**Check now** on the DeFi top-up or DeFi arb card (`POST /api/books/{symbol}/check-now/topup` or `/check-now/arb`) asks for a DeFi quote on the book's next step without waiting for the free pre-check against the reference, the arb's linger or the check interval. The quote still decides: it trades only if the DeFi price clears the edge after fees, the same as any check, and the card's Last quote and the events say what came of it. The arb takes whichever side it can size that sits further past the reference. A top-up still needs the position short of its trigger, since that's what sizes it. When it can't ask now (the feature off, the book stopped, something in progress, nothing to size, or no DeFi quote left in the budget) the request is refused with the reason.
+**Check now** on the DeFi top-up or DeFi arb card (`POST /api/books/{symbol}/check-now/topup` or `/check-now/arb`) asks for a DeFi quote on the book's next step without waiting for the arb's free pre-check and linger, or the check interval. The quote still decides: it trades only if the DeFi price pays after fees, the same as any check, and the card's Last quote and the events say what came of it. The arb takes whichever side it can size that sits further past the reference. A top-up still needs inventory down to its trigger, since that's what sizes it. When it can't ask now (the feature off, the book stopped, something in progress, nothing to size, or no DeFi quote left in the budget) the request is refused with the reason.
 
 The reference guard still applies: a quote past `REF_GUARD_BPS` stops the book, and the arb with it, since a quote that far from the reference more likely means the reference is wrong. The Quoter screen shows each book's arb next to its top-up: the bid over and the ask under the reference against the threshold, how long the nearer one has stood, what it would trade, its last quote and a DeFi leg under way. The console's Quoting table has a DeFi arb column for every book. The trades themselves are in Trades, and each step is in the book's events.
 
@@ -361,14 +369,14 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `MAKER_FEE_BPS` | 0 | Maker fee, until the exchange's is read or when overriding. Every level's spread is counted after it |
 | `TAKER_FEE_BPS` | 0 | Taker fee, likewise. Every take edge is counted after it |
 | `SETTER_FEE_BPS` | 0 | Setter fee, likewise. Negative is a rebate, which lets the first level sit tighter to set the best price |
-| `TOPUP` | false | Buy the base asset back on DeFi when the book has sold it down ([DeFi top-up](#defi-top-up-buying-the-asset-back-on-defi)) |
-| `TOPUP_TRIGGER_PCT` | 80 | Start checking DeFi once the position is this short, as a % of the max position change |
-| `TOPUP_TARGET_PCT` | 30 | Buy back until the position is only this short |
-| `TOPUP_MIN_EDGE_BPS` | 100 | How far under the CeFi best ask, or under the short's average sale price, the DeFi price must be, after its fee, to buy |
-| `TOPUP_REF_CHECK_BPS` | 50 | Free pre-check: skip the DeFi quote unless the CeFi ask is this far over the reference. 0 turns it off |
+| `TOPUP` | false | Buy more of the base asset on DeFi when CeFi is low on it or out of it ([DeFi top-up](#defi-top-up-refilling-from-defi)) |
+| `TOPUP_INVENTORY` | 0 | How much of the base asset on CeFi counts as fully stocked, in `SIZE_UNIT`. 0 buys nothing |
+| `TOPUP_TRIGGER_PCT` | 80 | Top up once this % of the full inventory is gone |
+| `TOPUP_TARGET_PCT` | 30 | Buy until only this % is gone |
+| `TOPUP_MIN_PROFIT_BPS` | 20 | How far over the DeFi replacement cost the asks sit, after fees, from the target down |
+| `TOPUP_MAX_PREMIUM_BPS` | 50 | Don't buy when the ask that pays for it would sit further than this over the reference |
 | `TOPUP_CHECK_SECS` | 30 | Least time between two top-up DeFi quotes for a book (at least 5 while top-ups are on) |
 | `TOPUP_MAX_SIZE` | 0 | Largest single top-up, in `SIZE_UNIT`; 0 means only the target limits it |
-| `TOPUP_BELOW_AVG_SALE` | false | Only buy back below the average price the short was sold at |
 | `ARB` | false | Sell into a CeFi bid over the DeFi price and buy it back on DeFi ([DeFi arb](#defi-arb-selling-into-a-cefi-bid-over-defi)) |
 | `ARB_MAX_USD` | 100 | Most one arb trades, in the quote currency |
 | `ARB_MIN_EDGE_BPS` | 30 | Least edge an arb keeps after the CeFi taker fee and the DeFi fee |
@@ -432,7 +440,7 @@ quoter/
   ledger.go        the balances every book shares, and Reserve
   ladder.go        reference price -> target bids and asks
   taker.go         when to cross the spread: the profit taker and takeout
-  topup.go         buying the base asset back on DeFi when a book has sold it down
+  topup.go         refilling the base asset from DeFi when it runs low
   defi.go          the DeFi venue (the gateway) and the DeFi quote budget every book shares
   plan.go          targets + resting orders -> creates, modifies, cancels, in a safe order
   orders.go        our orders, moved only by the drop copy

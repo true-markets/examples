@@ -2493,21 +2493,20 @@ function priceDigits(s: QuoterStatus): number {
   return p && dot >= 0 ? Math.min(6, Math.max(2, p.length - dot - 1)) : 2;
 }
 
-// Where the book stands against the top-up, laid out like a Taking side: how short it is against
-// the trigger (the bar), the free pre-check, what a quote now would ask for, the last DeFi quote's
-// edge against what it needs, and one status line.
+// Where the book stands against the top-up, laid out like a Taking side: how much of its full
+// inventory is gone against the trigger (the bar), what's left, the price its asks are held to, what
+// a quote now would ask for, the last DeFi quote and the ask that would pay for it, and one status line.
 function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const base = s.market.baseSymbol;
-  const short = v.shortPct;
-  const fill = short === null || v.triggerPct <= 0 ? 0 : Math.max(0, Math.min(1, short / v.triggerPct));
+  const gone = v.gonePct;
+  const fill = gone === null || v.triggerPct <= 0 ? 0 : Math.max(0, Math.min(1, gone / v.triggerPct));
   const ready = v.enabled && !v.blocker;
-  const minEdge = Number(s.params.topUpMinEdgeBps ?? 0);
-  const refCheck = Number(s.params.topUpRefCheckBps ?? 0);
+  const maxPremium = Number(s.params.topUpMaxPremiumBps ?? 0);
   const digits = priceDigits(s);
   const current = v.current?.kind ? undefined : v.current; // an arb's buy-back shows on the arb's card
   return (
     <Card
-      title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>}
+      title={<span title="Buys more of the base asset on DeFi when CeFi is low on it or out of it, then allocates it to CeFi. The asks are priced to pay for it">DeFi top-up</span>}
       plain
       action={
         <span className="flex items-center gap-2">
@@ -2521,7 +2520,7 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
       ) : (
         <div className="num text-xs">
           <div className="flex items-baseline gap-2 whitespace-nowrap">
-            <span className="text-muted">Short</span>
+            <span className="text-muted">Gone</span>
             <span
               className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")}
               title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}
@@ -2529,7 +2528,7 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
               {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
             </span>
             <span className="ml-auto">
-              {short === null ? "—" : `${Math.max(0, short).toFixed(0)}%`}{" "}
+              {gone === null ? "—" : `${gone.toFixed(0)}%`}{" "}
               <span className="text-faint">
                 / {v.triggerPct}% → {v.targetPct}%
               </span>
@@ -2537,15 +2536,18 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
           </div>
           <span
             className="mt-1 mb-1.5 block h-1.5 overflow-hidden rounded-full bg-raised"
-            title={`top-up starts at ${v.triggerPct}% of the max position change short and buys back to ${v.targetPct}%`}
+            title={`top-up starts once ${v.triggerPct}% of the full inventory is gone and buys until only ${v.targetPct}% is`}
           >
             <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
           </span>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
-            <Row label="Ask over ref" title="The free pre-check: how far the CeFi best ask sits over the reference price. DeFi usually trades near the reference, so a quote is only asked for when this clears the pre-check">
-              {bps(v.askOverRefBps)} <span className="text-faint">/ {refCheck ? `${refCheck} bps` : "off"}</span>
+            <Row label="On CeFi" title="How much of the base asset the account has on CeFi, against the full inventory">
+              {fmtQty(v.inventory, 6)} <span className="text-faint">/ {Number(v.full) > 0 ? fmtQty(v.full, 6) : "not set"}</span>
             </Row>
-            <Row label="Would buy" title="What a DeFi quote now would ask for: enough to bring the position back to the target, at the reference price">
+            <Row label="Asks from" title="What DeFi charges to replace what an ask sells, plus the maker fee and the refill profit. The first ask is held to at least this once inventory is down to the top-up target">
+              {v.askFloor ? fmtPrice(Number(v.askFloor), digits) : <span className="text-faint">the usual spread</span>}
+            </Row>
+            <Row label="Would buy" title="What a DeFi quote now would ask for: enough to refill to the target, at the reference price">
               {v.plan ? (
                 <>
                   {fmtQty(v.plan.qty, 6)} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
@@ -2561,10 +2563,10 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
               {v.last ? (
                 <>
                   {Number(v.last.price) > 0 ? fmtPrice(Number(v.last.price), digits) : <span className="text-faint">failed</span>}{" "}
-                  {v.last.edgeBps !== null && (
-                    <>
-                      {bps(v.last.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
-                    </>
+                  {v.last.askBps != null && (
+                    <span title="How far over the reference the ask that pays for it would sit, against the max ask premium">
+                      ask {bps(v.last.askBps, 0)} <span className="text-faint">/ {maxPremium} bps</span>
+                    </span>
                   )}
                 </>
               ) : (

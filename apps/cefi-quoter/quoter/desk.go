@@ -78,7 +78,7 @@ type DeskConfig struct {
 	// Save stores the books and the quoter-wide settings after any change, so they come back on
 	// the next start. Optional.
 	Save func(map[string]BookConfig, Settings) error
-	// Defi buys a book's base asset back on DeFi when it has sold it down (see topup.go).
+	// Defi refills a book's base asset from DeFi when CeFi runs low on it (see topup.go).
 	// Optional: without it, top-ups say they have no DeFi venue. DefiQuotesPerMin limits DeFi
 	// quotes across every book.
 	Defi             DefiVenue

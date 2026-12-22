@@ -122,15 +122,15 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
   };
 }
 
-// A book's DeFi top-up for the quoting table: a bar of how short it is (0 to 1 of the max position
-// change) with the trigger marked, and one short line of what it's doing.
+// A book's DeFi top-up for the quoting table: a bar of how much of its full inventory is gone (0 to 1)
+// with the trigger marked, and one short line of what it's doing.
 //   off      top-ups are off for the book
-//   below    not short enough to start
+//   below    enough inventory left
 //   checking past the trigger: asking DeFi on its interval, or held back (the tooltip says why)
 //   active   a buy under way
 export interface TopUpGauge {
   state: "off" | "below" | "checking" | "active";
-  short: number; // 0..1
+  gone: number; // 0..1
   trigger: number; // 0..1
   text: string;
   title: string;
@@ -141,31 +141,32 @@ export interface TopUpGauge {
 const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
 
 export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge {
-  const short = Math.max(0, Math.min(1, (t.shortPct ?? 0) / 100));
+  const gone = Math.max(0, Math.min(1, (t.gonePct ?? 0) / 100));
   const trigger = Math.max(0, Math.min(1, t.triggerPct / 100));
-  const shortText = t.shortPct === null ? "not short" : `${Math.round(t.shortPct)}% short, trigger ${t.triggerPct}%`;
-  const lines = [shortText];
+  const goneText = t.gonePct === null ? "inventory not known" : `${Math.round(t.gonePct)}% of the full inventory gone, trigger ${t.triggerPct}%`;
+  const lines = [goneText];
   if (t.blocker) lines.push(t.blocker);
   if (t.last) {
     const ago = Math.max(0, Math.round((now - Date.parse(t.last.time)) / 1000));
     lines.push(`Last quote ${ago}s ago: ${t.last.decision}`);
   }
   const title = lines.join("\n");
-  if (!t.enabled) return { state: "off", short, trigger, text: "off", title: "DeFi top-up is off for this book", rank: undefined };
+  if (!t.enabled) return { state: "off", gone, trigger, text: "off", title: "DeFi top-up is off for this book", rank: undefined };
   if (t.current && stageVerb[t.current.stage]) {
     const qty = Number(t.current.qty);
-    return { state: "active", short, trigger, text: `${stageVerb[t.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 2 };
+    return { state: "active", gone, trigger, text: `${stageVerb[t.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 2 };
   }
-  if (t.shortPct === null || t.shortPct < t.triggerPct) return { state: "below", short, trigger, text: "not short enough", title, rank: short - trigger };
+  if (t.gonePct === null) return { state: "below", gone, trigger, text: t.blocker || "inventory not known", title, rank: gone - trigger };
+  if (t.gonePct < t.triggerPct) return { state: "below", gone, trigger, text: "stocked", title, rank: gone - trigger };
   const next = t.nextCheckAt ? Math.ceil((Date.parse(t.nextCheckAt) - now) / 1000) : null;
-  const edge = t.last?.edgeBps;
+  const ask = t.last?.askBps;
   let text: string;
-  if (edge !== null && edge !== undefined) {
-    text = `${edge < 0 ? "−" : ""}${Math.abs(Math.round(edge))} / ${t.minEdgeBps} bps${next !== null && next > 0 ? ` · ${next}s` : ""}`;
+  if (ask !== null && ask !== undefined) {
+    text = `ask ${ask < 0 ? "−" : "+"}${Math.abs(Math.round(ask))} / ${t.maxPremiumBps} bps${next !== null && next > 0 ? ` · ${next}s` : ""}`;
   } else {
     text = t.blocker || "checking";
   }
-  return { state: "checking", short, trigger, text, title, rank: 1 + (short - trigger) };
+  return { state: "checking", gone, trigger, text, title, rank: 1 + (gone - trigger) };
 }
 
 // A book's DeFi arb for the quoting table, on the side nearer an arb: a bar of how far the CeFi bid

@@ -46,6 +46,7 @@ type Ledger struct {
 type ledgerAsset struct {
 	spendable decimal.Decimal
 	foreign   decimal.Decimal
+	arriving  decimal.Decimal // bought but not settled at the last read: owned, not spendable yet
 	fetched   bool
 	// settled is what the last read showed the account owning, order holds aside: balance, less
 	// transfer holds and anything leaving at settlement. A read that changes it is news.
@@ -157,6 +158,7 @@ func (l *Ledger) OnBalances(b *tm.Balances) {
 		}
 		la.spendable = spendable
 		la.foreign = decimal.Max(dec(a.OrderHold).Sub(l.oursLocked(id)), decimal.Zero)
+		la.arriving = decimal.Max(dec(a.Unsettled), decimal.Zero)
 		la.fetched = true
 		la.settled = dec(a.Balance).Sub(dec(a.TransferHold)).Add(decimal.Min(dec(a.Unsettled), decimal.Zero))
 		if la.heldBack.IsPositive() && !la.settled.Equal(la.heldBackBasis) {
@@ -292,6 +294,19 @@ func (l *Ledger) Free(assetID string) decimal.Decimal {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return decimal.Max(l.freeLocked(assetID), decimal.Zero)
+}
+
+// Inventory is how much of the asset the account has on the exchange, whatever holds it: what's
+// spendable as of now plus what's bought and still settling. Unlike Free it doesn't drop when an
+// order takes a hold or the exchange refuses one, only when the asset is sold or moved out.
+func (l *Ledger) Inventory(assetID string) decimal.Decimal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	la := l.assets[assetID]
+	if la == nil {
+		return decimal.Zero
+	}
+	return decimal.Max(la.spendable.Add(la.arriving), decimal.Zero)
 }
 
 // Budget is the most this book's orders on the asset may hold in total: what they hold now plus

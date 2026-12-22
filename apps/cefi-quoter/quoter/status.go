@@ -141,6 +141,16 @@ func (e *Engine) Status() Status {
 	if e.params.ModifyThresholdBps > e.params.SpreadBps {
 		s.Warnings = append(s.Warnings, "the modify threshold is wider than the spread, so an order can lag its target by more than the spread and sit on the wrong side of the mid; lower modifyThresholdBps or widen spreadBps")
 	}
+	if e.params.TopUp && e.defi != nil {
+		full, limit := e.params.TopUpInventory, e.params.MaxPosition
+		sold := full.Mul(decimal.NewFromFloat(e.params.TopUpTriggerPct / 100))
+		switch {
+		case !full.IsPositive():
+			s.Warnings = append(s.Warnings, "the DeFi top-up is on but buys nothing until topUpInventory says how much inventory is full")
+		case limit.IsPositive() && sold.GreaterThan(limit):
+			s.Warnings = append(s.Warnings, fmt.Sprintf("the asks stop at the max position change before a full inventory runs down to the top-up trigger; raise maxPosition to at least %s or lower topUpInventory", sold))
+		}
+	}
 	p := e.pos
 	s.Position = PositionStatus{Qty: p.qty, AvgCost: p.avgCost, RealizedPnl: p.realized, Fees: p.fees, VolumeBase: p.volBase, VolumeQuote: p.volQuote, Since: e.since}
 	if e.ref != nil && !p.qty.IsZero() {
@@ -313,17 +323,18 @@ type Summary struct {
 	Arb *ArbView `json:"arb,omitempty"`
 }
 
-// TopUpSummary is a book's DeFi top-up in brief: how short it is against the trigger, what it's
-// doing now, and its last quote against the edge it needs. The book's own screen has the rest.
+// TopUpSummary is a book's DeFi top-up in brief: how much of its inventory is gone against the
+// trigger, what it's doing now, and its last quote's ask against the most allowed. The book's own screen has the rest.
 type TopUpSummary struct {
-	Enabled     bool        `json:"enabled"`
-	ShortPct    *float64    `json:"shortPct"`
-	TriggerPct  float64     `json:"triggerPct"`
-	MinEdgeBps  float64     `json:"minEdgeBps"`
-	Blocker     string      `json:"blocker"`
-	NextCheckAt *time.Time  `json:"nextCheckAt,omitempty"`
-	Current     *TopUp      `json:"current,omitempty"`
-	Last        *TopUpCheck `json:"last,omitempty"`
+	Enabled    bool     `json:"enabled"`
+	GonePct    *float64 `json:"gonePct"`
+	TriggerPct float64  `json:"triggerPct"`
+	// MaxPremiumBps is the furthest over the reference the ask that pays for a top-up may be.
+	MaxPremiumBps float64     `json:"maxPremiumBps"`
+	Blocker       string      `json:"blocker"`
+	NextCheckAt   *time.Time  `json:"nextCheckAt,omitempty"`
+	Current       *TopUp      `json:"current,omitempty"`
+	Last          *TopUpCheck `json:"last,omitempty"`
 }
 
 func (e *Engine) Summary() Summary {
@@ -343,7 +354,7 @@ func (e *Engine) Summary() Summary {
 	}
 	if t := s.TopUp; t != nil && t.Available {
 		out.TopUp = &TopUpSummary{
-			Enabled: t.Enabled, ShortPct: t.ShortPct, TriggerPct: t.TriggerPct, MinEdgeBps: s.Params.TopUpMinEdgeBps,
+			Enabled: t.Enabled, GonePct: t.GonePct, TriggerPct: t.TriggerPct, MaxPremiumBps: s.Params.TopUpMaxPremiumBps,
 			Blocker: t.Blocker, NextCheckAt: t.NextCheckAt, Current: t.Current, Last: t.Last,
 		}
 	}

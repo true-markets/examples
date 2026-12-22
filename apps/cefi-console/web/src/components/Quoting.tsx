@@ -28,8 +28,8 @@ const TAKE_TITLE =
   "A full half in colour would take now; amber is close; off is a taker that's switched off";
 
 const TOPUP_TITLE =
-  "DeFi top-up: the bar is how far short the book is, as a share of its max position change, with the trigger marked. Past the trigger it asks DeFi on its interval " +
-  "and shows the last quote's edge under the CeFi ask against what a buy needs, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
+  "DeFi top-up: the bar is how much of the book's full inventory is gone from CeFi, with the trigger marked. Past the trigger it asks DeFi on its interval " +
+  "and shows how far over the reference the ask that pays for the last quote would sit, against the most allowed, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
 const ARB_TITLE =
   "DeFi arb, on whichever side is nearer: the bar is how far the CeFi best bid sits over the reference, or the best ask under it, against the threshold (the arb edge plus the " +
   "CeFi taker fee and the DeFi fee). Past it, the price has to stand the linger, then a DeFi quote is asked for on the check interval. Grey is below the threshold, amber waiting, " +
@@ -430,7 +430,7 @@ function TopUp({ r }: { r: QuotingRow }) {
   return (
     <span className="flex w-full min-w-0 items-center gap-1.5" title={g.title}>
       <span className="relative h-2 w-14 shrink-0 overflow-hidden rounded-full bg-raised">
-        <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.short * 100}%` }} />
+        <span className={cx("absolute inset-y-0 left-0", fill)} style={{ width: `${g.gone * 100}%` }} />
         <span className="absolute -inset-y-px w-px bg-muted" style={{ left: `${g.trigger * 100}%` }} />
       </span>
       <span className={cx("num min-w-0 truncate text-[11px]", g.state === "active" ? "text-buy" : g.state === "below" ? "text-faint" : "text-ink")}>{g.text}</span>
