@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, Columns3, RotateCcw } from "lucide-react";
 import { useState } from "react";
 import type { QuoterBookSummary, QuoterDeskStatus, QuoterExchangeFees, QuoterFeeRates, QuoterParams, QuoterParamSpec } from "../../../shared/api.ts";
 import { useAllQuoterParams, useBulkUpdateQuoterParams } from "../api.ts";
-import { applyOp, opAllowed, paramSections, type BulkOp } from "../bulk-params.ts";
+import { applyOp, oddBooks, opAllowed, paramSections, type BulkOp } from "../bulk-params.ts";
 import { quoteUnit } from "../format.ts";
 import { useShowHelp } from "./help.tsx";
 import { HelpTip } from "./HelpTip.tsx";
@@ -144,6 +144,22 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
     if (feeGroup && folded.includes(feeGroup)) setFolded(folded.filter((g) => g !== feeGroup));
   };
 
+  // Which books stand out from the rest in each column, edits included.
+  const odd = new Map(
+    editable.map((s) => [
+      s.key,
+      oddBooks(
+        books
+          .filter((b) => current[b.market.symbol])
+          .map((b) => ({ book: b.market.symbol, value: valueOf(b.market.symbol, s.key), unit: unitFor(s, b, current[b.market.symbol]) })),
+      ),
+    ]),
+  );
+  const oddTitle = (key: string) => {
+    const usual = odd.get(key)?.usual;
+    return usual === undefined ? "no value most books share" : `most books: ${usual === "true" ? "on" : usual === "false" ? "off" : usual}`;
+  };
+
   // One section's table: the tick column, the books, and the section's shown parameters.
   const table = (shown: QuoterParamSpec[]) => (
     <table className="num w-max min-w-full border-separate border-spacing-0 text-xs">
@@ -207,6 +223,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
         {books.map((b) => {
           const sym = b.market.symbol;
           const loaded = !!current[sym];
+          const oddHere = shown.filter((s) => odd.get(s.key)?.books.has(sym));
           return (
             <tr key={sym} className={cx(!isOn(sym) && "opacity-60")}>
               <td className="border-b border-line/60 px-2 py-1">
@@ -215,14 +232,20 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
               <td className="border-b border-line/60 px-2 py-1 font-medium whitespace-nowrap">
                 {sym}
                 {!b.enabled && <span className="ml-1.5 text-[10px] font-normal text-faint">stopped</span>}
+                {oddHere.length > 0 && (
+                  <span className="ml-1.5 text-[10px] font-normal text-info" title={`Differs from most books: ${oddHere.map((s) => s.label).join(", ")}`}>
+                    {oddHere.length} differ{oddHere.length === 1 ? "s" : ""}
+                  </span>
+                )}
               </td>
               {shown.map((s) => {
                 const changed = draft[sym]?.[s.key] !== undefined;
+                const isOdd = !!odd.get(s.key)?.books.has(sym);
                 const err = errorOf(sym, s.key);
                 const unit = unitFor(s, b, current[sym]);
                 const fee = loaded ? feeCheck(sym, s.key) : undefined;
                 return (
-                  <td key={s.key} className="border-b border-line/60 px-2 py-1 text-right">
+                  <td key={s.key} title={isOdd ? oddTitle(s.key) : undefined} className={cx("border-b border-line/60 px-2 py-1 text-right", isOdd && "bg-info-soft")}>
                     {!loaded ? (
                       <span className="text-faint">…</span>
                     ) : s.type === "boolean" ? (
@@ -250,10 +273,10 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                           onChange={(e) => setCell(sym, s.key, e.target.value)}
                           inputMode="decimal"
                           aria-label={`${s.label} for ${sym}`}
-                          title={[changed ? `was ${curStr(sym, s.key)}` : "", unit, err ?? "", fee ? feeTitle(fee) : ""].filter(Boolean).join(" · ")}
+                          title={[changed ? `was ${curStr(sym, s.key)}` : "", unit, isOdd ? oddTitle(s.key) : "", err ?? "", fee ? feeTitle(fee) : ""].filter(Boolean).join(" · ")}
                           className={cx(
                             "num h-6 w-20 rounded border bg-raised px-1.5 text-right text-xs outline-none focus:border-info",
-                            err ? "border-sell bg-sell-soft text-sell" : changed ? "border-accent bg-accent-soft text-accent" : "border-line",
+                            err ? "border-sell bg-sell-soft text-sell" : changed ? "border-accent bg-accent-soft text-accent" : isOdd ? "border-info" : "border-line",
                             !err && !changed && fee && (fee.match ? "text-buy" : "text-sell"),
                           )}
                         />
@@ -323,6 +346,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
             const keys = new Set(sec.specs.map((sp) => sp.key));
             const secChanges = changes.filter((c) => keys.has(c.key));
             const secInvalid = invalid.filter((c) => keys.has(c.key)).length;
+            const secOdd = shown.reduce((n, sp) => n + (odd.get(sp.key)?.books.size ?? 0), 0);
             const hasFees = sec.specs.some((sp) => sp.key in FEE_RATE);
             return (
               // As wide as its table, so the sticky name can slide along it when the table scrolls sideways.
@@ -343,6 +367,11 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                   <span className="text-faint">
                     {shown.length === sec.specs.length ? sec.specs.length : `${shown.length} of ${sec.specs.length}`} parameter{sec.specs.length === 1 ? "" : "s"}
                   </span>
+                  {secOdd > 0 && (
+                    <span className="text-info" title="Values that differ from what most books use">
+                      · {secOdd} differ{secOdd === 1 ? "s" : ""}
+                    </span>
+                  )}
                   {secChanges.length > 0 && <span className="text-accent">· {secChanges.length} changed</span>}
                   {secInvalid > 0 && <span className="text-sell">· {secInvalid} to fix</span>}
                   </span>
@@ -367,7 +396,7 @@ export function BulkParams({ d }: { d: QuoterDeskStatus }) {
                 {invalid.length > 0 && <span className="text-sell"> · {invalid.length} to fix</span>}
               </span>
             ) : (
-              <span>Edit a cell, or use the top row on the ticked books: = sets the value, + adds to each book's own, × scales it.</span>
+              <span>Edit a cell, or use the top row on the ticked books: = sets the value, + adds to each book's own, × scales it. Blue cells differ from most books.</span>
             )}
           </div>
         )}
