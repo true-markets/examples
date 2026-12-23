@@ -34,6 +34,8 @@ type Status struct {
 	// Blend is the reference's sources right now: each one's price, its part in the blend, and
 	// anything that looks like a corporate action. Set by the desk.
 	Blend *reference.BlendView `json:"blend,omitempty"`
+	// Token is what the token's contract says one is worth in shares, for a token that has one.
+	Token *TokenView `json:"token,omitempty"`
 }
 
 type Price struct {

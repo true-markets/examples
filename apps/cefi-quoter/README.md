@@ -268,6 +268,15 @@ Every source quotes something slightly different. A perp tracks the share price.
 - each source's **multiplier** turns its price into the price of one share (1 unless it quotes something else; a token worth 1/10 of a share has 10);
 - the book's **token multiplier** turns the price of a share into the price of one token of the book you quote.
 
+**Robinhood tokens say what theirs is.** Their contracts follow [ERC-8056](https://eips.ethereum.org/EIPS/eip-8056): a dividend is reinvested, and a split applied, by raising `uiMultiplier()`, the shares one token stands for. On December 22, 2026 a SPY token was worth 1.003985 shares, so a book taking it for one share priced it 40 bps too low. With **auto** on (`"autoTokenMultiplier": true`), a book follows the contract ([quoter/tokenmult.go](quoter/tokenmult.go)):
+
+- It's read once a minute from `ROBINHOOD_RPC_URL`, all books in one request, and a change the contract has scheduled takes effect at its time. Each change goes in the book's events.
+- A book still on a multiplier of 1 follows it unless you turn auto off, including books saved before this existed. One you set to something else is left alone, with a warning when the contract disagrees.
+- The book doesn't quote until the multiplier has been read once. After that it keeps the last one if reads fail, across restarts too, and warns once it's 10 minutes old.
+- A change of more than 5% is a split rather than a dividend, and the sources may not reflect it yet, so the book stops pricing. Check the sources, then save the book's reference to accept it.
+
+Coinbase's tokens and crypto are unaffected.
+
 A multiplier that should be set but isn't shows up as a source sitting a fixed ratio from the others, so the blend looks for exactly that. A ratio near a split ratio (2, 3, 4, 10, 1/2, …) is flagged as a **likely split**. Anything else out of line is flagged as a **likely multiplier**. Each flag comes with the multiplier that would line the source up. A smaller gap that's held (25 bps or more) is noted as **drift**: normal for a perp's funding premium, but if it lasts for days it's more likely dividends accruing in a token's multiplier.
 
 The **reference guard** (`REF_GUARD_BPS`, 500 by default) catches what the sources can't: the book you're quoting into trading far through the blend. That covers a bid well above it or an ask well below, as when your token takes a split or multiplier your sources haven't. Someone crossing that far is more likely right about the price than handing out money, so the book stops quoting until the gap closes or you fix the reference.
@@ -357,6 +366,7 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `MAX_BASE_ALLOC` | 0 | Most of the base asset this book's asks may hold, in `SIZE_UNIT`; 0 means any free balance |
 | `REF_STALE_MS` | 3000 | Leave a reference source out after this long silent; pull quotes when every source is |
 | `REF_GUARD_BPS` | 500 | **Reference guard**: stop quoting while other people's orders on the book sit this far past the reference (a bid this far above it, an ask this far below). 0 turns it off |
+| `ROBINHOOD_RPC_URL` | Robinhood Chain's public endpoint | Where Robinhood tokens' share multipliers are read from (see "Multipliers and corporate actions"). `off` doesn't read them, and token multipliers stay as set |
 | `BAND_REJECT_LIMIT` | 0 | **Band reject limit**: stop the book and pull its quotes after this many orders are rejected for the exchange's price band within a minute. 0 turns it off |
 | `MIN_REQUOTE_MS` | 100 | Smallest gap between rounds of order changes |
 | `PROFIT_TAKER` | true | Cross to close inventory when the book pays at least the (scaled) take edge, never below cost |

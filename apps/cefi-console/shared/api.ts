@@ -363,6 +363,21 @@ export interface QuoterBlend {
   weighting?: "fixed" | "depth";
   maxDeviationBps?: number; // a source further than this from the others is left out
   tokenMultiplier?: string; // shares per token of the book; 1 if left out
+  // Take tokenMultiplier from the token's contract. Left out, the quoter does if it's still 1.
+  autoTokenMultiplier?: boolean;
+  tokenMultiplierAt?: string; // when tokenMultiplier was read from the contract
+}
+
+// What a token's contract says one token is worth in shares, for a token that has one.
+export interface QuoterToken {
+  chain: string;
+  address: string;
+  auto: boolean; // the book follows it
+  onChain: string | null; // null until it's been read
+  readAt: string | null;
+  changedAt?: string;
+  next?: string; // a change scheduled for nextAt
+  nextAt?: string;
 }
 
 export interface QuoterCorporateAction {
@@ -414,6 +429,7 @@ export interface QuoterReferencePreview {
   bookMid: string | null;
   bookGapBps: number | null;
   tokenMultiplier: string | null; // what would line the blend up with the book's own mid
+  token?: QuoterToken;
   warnings: string[];
 }
 
@@ -487,6 +503,7 @@ export interface QuoterStatus {
   topUp?: QuoterTopUpView | null;
   // Selling into a CeFi bid over DeFi and buying back there. Older quoters don't send it.
   arb?: QuoterArbView | null;
+  token?: QuoterToken;
   blend?: QuoterBlendView;
 }
 

@@ -142,6 +142,11 @@ func run() error {
 	dc.Subscribe = ticker.Add
 	dc.Suggest = reference.Suggest
 	dc.OnReference = v.onTick
+	if url := cfg.RobinhoodRPC; url != "off" {
+		dc.ReadTokenMultipliers = func(ctx context.Context, addresses []string) (map[string]reference.TokenMultiplier, error) {
+			return reference.ReadTokenMultipliers(ctx, url, addresses)
+		}
+	}
 	// Tokenized stocks price off Hyperliquid, not Coinbase. The public asset catalog says which
 	// listings are stocks. Paper mode uses production's catalog.
 	catalogURL := tm.Environments["production"].Catalog
@@ -407,6 +412,9 @@ func stockReferences(ctx context.Context, catalogURL string, listings []quoter.L
 			continue
 		}
 		out[i].Stock, out[i].Underlying = true, ""
+		if s.Chain == "robinhood" && s.Address != "" {
+			out[i].Token = &quoter.TokenContract{Chain: s.Chain, Address: s.Address}
+		}
 		if ticker, ok := s.Ticker(); ok {
 			out[i].Reference = reference.Hyperliquid(reference.StockDex + ":" + ticker)
 			out[i].Underlying = ticker

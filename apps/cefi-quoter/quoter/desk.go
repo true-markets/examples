@@ -32,6 +32,14 @@ type Listing struct {
 	// a crypto asset (BTC). Stock says which.
 	Underlying string `json:"underlying,omitempty"`
 	Stock      bool   `json:"stock,omitempty"`
+	// Token is the contract that says how many shares one token is worth, if there is one.
+	Token *TokenContract `json:"token,omitempty"`
+}
+
+// TokenContract is where a base asset lives on its chain.
+type TokenContract struct {
+	Chain   string `json:"chain"`
+	Address string `json:"address"`
 }
 
 // BookConfig is what's saved for each book: enough to add it again on the next start.
@@ -66,6 +74,10 @@ type DeskConfig struct {
 	Subscribe func(ref string)
 	// Suggest lists the reference sources for an underlying. Optional.
 	Suggest func(ctx context.Context, underlying string, stock bool) []reference.Source
+	// ReadTokenMultipliers reads how many shares each token contract says one token is worth, by
+	// address (see tokenmult.go). It may return some along with an error. Optional: without it,
+	// every book's token multiplier is as set.
+	ReadTokenMultipliers func(ctx context.Context, addresses []string) (map[string]reference.TokenMultiplier, error)
 	// OnAdd subscribes the venue's feeds for a new book (its EBBO and DEPTH). Optional.
 	OnAdd func(Market)
 	// ResyncDepth asks the market feed for a fresh DEPTH snapshot of one book, after an update was
@@ -119,15 +131,18 @@ type Desk struct {
 	catalogDue  time.Time         // when the catalog is next re-read; only the desk loop touches it
 	started     time.Time
 
+	tokenKick chan struct{} // asks runTokenMultipliers for a read now
+
 	mu           sync.Mutex
 	ctx          context.Context
 	books        map[string]*deskBook // by symbol
 	byInstrument map[string]*Engine
 	conns        map[string]*ConnState
-	latest       map[string]reference.Tick // every reference source's last tick
-	checked      map[string]time.Time      // sources found to exist, and when
-	saved        *State                    // the last run's state, for books still to be added
-	lastState    []byte                    // the state last written, to skip unchanged writes
+	latest       map[string]reference.Tick            // every reference source's last tick
+	checked      map[string]time.Time                 // sources found to exist, and when
+	tokens       map[string]reference.TokenMultiplier // each token contract's multiplier, by address
+	saved        *State                               // the last run's state, for books still to be added
+	lastState    []byte                               // the state last written, to skip unchanged writes
 }
 
 type deskBook struct {
@@ -147,8 +162,11 @@ type deskBook struct {
 	autoAt     time.Time
 	autoDirty  bool
 	autoLogged map[string]decimal.Decimal
-	cancel     context.CancelFunc
-	done       chan struct{}
+	// tokenAccepted: a person has just saved this reference, so a big change in the token's
+	// multiplier is theirs to have checked.
+	tokenAccepted bool
+	cancel        context.CancelFunc
+	done          chan struct{}
 }
 
 func NewDesk(cfg DeskConfig) *Desk {
@@ -168,6 +186,8 @@ func NewDesk(cfg DeskConfig) *Desk {
 		conns:        map[string]*ConnState{},
 		latest:       map[string]reference.Tick{},
 		checked:      map[string]time.Time{},
+		tokens:       map[string]reference.TokenMultiplier{},
+		tokenKick:    make(chan struct{}, 1),
 	}
 	d.setCatalog(cfg.Catalog)
 	d.catalogDue = time.Now().Add(catalogEvery)
@@ -258,6 +278,7 @@ func (d *Desk) Add(ctx context.Context, symbol string, blend *reference.BlendCon
 	if d.cfg.OnAdd != nil {
 		d.cfg.OnAdd(market)
 	}
+	d.kickTokens()
 	d.log.Info("book added", "book", symbol, "reference", cfg.Describe(), "enabled", enabled)
 	d.save()
 	return market, nil
@@ -334,7 +355,17 @@ func (d *Desk) SetBlend(ctx context.Context, symbol string, blend reference.Blen
 		d.mu.Unlock()
 		return Market{}, fmt.Errorf("%s isn't added", symbol)
 	}
+	// A client that doesn't know about auto sends the multiplier back as it was: keep following.
+	if cfg.AutoTokenMultiplier == nil && cfg.TokenMultiplier.Equal(db.blend.TokenMultiplier) {
+		cfg.AutoTokenMultiplier = db.blend.AutoTokenMultiplier
+	}
+	if cfg.TokenMultiplier.Equal(db.blend.TokenMultiplier) {
+		cfg.TokenMultiplierAt = db.blend.TokenMultiplierAt
+	} else {
+		cfg.TokenMultiplierAt = nil
+	}
 	db.blend = cfg
+	db.tokenAccepted = true
 	db.flagged = map[string]string{}
 	db.since = time.Now()
 	db.autoAt, db.autoLogged = db.since, nil
@@ -345,6 +376,7 @@ func (d *Desk) SetBlend(ctx context.Context, symbol string, blend reference.Blen
 	e.eventLocked("reference", "reference set to "+cfg.Describe())
 	m := e.market
 	e.mu.Unlock()
+	d.kickTokens()
 	d.log.Info("reference changed", "book", symbol, "reference", cfg.Describe())
 	d.reprice(symbol, false)
 	d.save()
@@ -365,7 +397,9 @@ type Preview struct {
 	BookGapBps *float64 `json:"bookGapBps"`
 	// TokenMultiplier is what the token multiplier would be for the blend to match the book's mid.
 	TokenMultiplier *decimal.Decimal `json:"tokenMultiplier"`
-	Warnings        []string         `json:"warnings"`
+	// Token is what the token's contract says, for a token that has one.
+	Token    *TokenView `json:"token,omitempty"`
+	Warnings []string   `json:"warnings"`
 }
 
 // Preview evaluates a reference config for a book. Its sources are checked and subscribed, so a
@@ -381,6 +415,7 @@ func (d *Desk) Preview(ctx context.Context, symbol string, blend reference.Blend
 		return Preview{}, err
 	}
 	d.subscribe(cfg)
+	token, tokenWarn := d.previewToken(ctx, symbol, &cfg)
 	maxAge := time.Duration(d.cfg.Defaults.RefStaleMs) * time.Millisecond
 	d.mu.Lock()
 	latest := d.latestLocked(cfg)
@@ -389,7 +424,10 @@ func (d *Desk) Preview(ctx context.Context, symbol string, blend reference.Blend
 	if db != nil {
 		maxAge = time.Duration(db.engine.Params().RefStaleMs) * time.Millisecond
 	}
-	pv := Preview{Symbol: symbol, Blend: reference.Evaluate(cfg, latest, time.Now(), maxAge), Warnings: []string{}}
+	pv := Preview{Symbol: symbol, Blend: reference.Evaluate(cfg, latest, time.Now(), maxAge), Token: token, Warnings: []string{}}
+	if tokenWarn != "" {
+		pv.Warnings = append(pv.Warnings, tokenWarn)
+	}
 	if db != nil {
 		e := db.engine
 		e.mu.Lock()
@@ -573,6 +611,7 @@ func (d *Desk) Run(ctx context.Context) {
 	}
 	d.mu.Unlock()
 
+	go d.runTokenMultipliers(ctx)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	lastSave, lastBooksSave := time.Now(), time.Now()
@@ -769,23 +808,27 @@ func (d *Desk) OnTick(t reference.Tick) {
 // reprice works out one book's blended reference from its sources' latest ticks, and hands it to
 // the book: a price, or why there isn't one.
 func (d *Desk) reprice(symbol string, heartbeat bool) {
+	now, tok := time.Now(), d.tokenOf(symbol)
 	d.mu.Lock()
 	db := d.books[symbol]
 	if db == nil {
 		d.mu.Unlock()
 		return
 	}
+	tokenProblem, news := d.followTokenLocked(db, tok, now)
 	cfg, latest, e, since := db.blend, d.latestLocked(db.blend), db.engine, db.since
 	d.mu.Unlock()
-	now := time.Now()
 	view := reference.Evaluate(cfg, latest, now, time.Duration(e.Params().RefStaleMs)*time.Millisecond)
 	if wait := warmingUp(view, since, now); wait != "" {
 		view.Mid, view.Problem = nil, wait
 	}
+	if tokenProblem != "" {
+		view.Mid, view.Problem = nil, tokenProblem
+	}
 
 	d.mu.Lock()
 	db.view = view
-	news := d.autoAdjustLocked(db, cfg, view, since, now)
+	news = append(news, d.autoAdjustLocked(db, cfg, view, since, now)...)
 	for _, s := range view.Sources {
 		mark := s.State
 		if s.Action != nil && s.Action.Kind != "drift" {
@@ -862,12 +905,16 @@ func (d *Desk) BookStatus(symbol string) (Status, bool) {
 	}
 	s := db.engine.Status()
 	d.mu.Lock()
-	v := db.view
+	v, blend := db.view, db.blend
 	d.mu.Unlock()
 	if v.Sources == nil {
-		v = reference.Evaluate(db.blend, nil, time.Now(), time.Second)
+		v = reference.Evaluate(blend, nil, time.Now(), time.Second)
 	}
 	s.Blend = &v
+	var warn string
+	if s.Token, warn = d.tokenView(blend, d.tokenOf(symbol), time.Now()); warn != "" {
+		s.Warnings = append(s.Warnings, warn)
+	}
 	return s, true
 }
 
@@ -1105,6 +1152,9 @@ func (d *Desk) setCatalog(listings []Listing) {
 	next := make(map[string]Listing, len(listings))
 	list := make([]Listing, 0, len(listings))
 	for _, l := range listings {
+		if l.Token == nil {
+			l.Token = d.catalog[l.Symbol].Token // the asset catalog may just have been out of reach
+		}
 		next[l.Symbol] = l
 		list = append(list, l)
 		d.names[l.BaseAssetID] = l.BaseSymbol
@@ -1195,7 +1245,7 @@ func (d *Desk) autoAdjustLocked(db *deskBook, cfg reference.BlendConfig, view re
 	if !moved {
 		return nil
 	}
-	db.blend, db.autoDirty = next, true
+	db.blend.Sources, db.autoDirty = next.Sources, true // the token multiplier may have moved meanwhile
 	if db.autoLogged == nil {
 		db.autoLogged = map[string]decimal.Decimal{}
 	}

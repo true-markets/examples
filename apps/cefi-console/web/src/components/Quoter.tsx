@@ -66,7 +66,7 @@ import {
   useSetQuoterReference,
   useUpdateQuoterParams,
 } from "../api.ts";
-import { describeBlend, describeSource, ReferenceEditor } from "./ReferenceEditor.tsx";
+import { describeBlend, describeSource, describeToken, ReferenceEditor } from "./ReferenceEditor.tsx";
 import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@tanstack/react-table";
 import { DataTable, type ColMeta } from "../table/DataTable.tsx";
 import { useUi } from "../ui-state.tsx";
@@ -2375,7 +2375,12 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
             )}
           </div>
         ))}
-        {v && Number(v.tokenMultiplier) !== 1 && <div className="text-[11px] text-faint">× token multiplier {v.tokenMultiplier}</div>}
+        {v && (s.token || Number(v.tokenMultiplier) !== 1) && (
+          <div className="text-[11px] text-faint" title={s.token && describeToken(s.token)}>
+            × token multiplier {Number(Number(v.tokenMultiplier).toFixed(6))}
+            {s.token?.auto && " auto"}
+          </div>
+        )}
         {v?.problem && <div className="text-[11px] text-danger">{v.problem}</div>}
         {flagged.map((x) => (
           <div key={x.ref} className="text-[11px] text-accent">

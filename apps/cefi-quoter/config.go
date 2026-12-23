@@ -11,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/true-markets/examples/apps/cefi-quoter/paper"
 	"github.com/true-markets/examples/apps/cefi-quoter/quoter"
+	"github.com/true-markets/examples/apps/cefi-quoter/reference"
 )
 
 // Config is everything set at start-up. It comes from the environment, and from a .env file next
@@ -33,6 +34,9 @@ type Config struct {
 	// DefiQuotesPerMin is the most DeFi quotes the top-ups may ask for in any minute, across
 	// every book. The gateway's DeFi quotes share one rate limit with every True Markets user.
 	DefiQuotesPerMin int
+
+	// RobinhoodRPC is where Robinhood tokens' share multipliers are read from; "off" doesn't.
+	RobinhoodRPC string
 
 	AdminAddr  string
 	AdminToken string
@@ -124,6 +128,7 @@ func loadConfig() (Config, error) {
 		PaperStuckBidBps: getFloat("PAPER_STUCK_BID_BPS", 0),
 		PaperStuckAskBps: getFloat("PAPER_STUCK_ASK_BPS", 0),
 		PaperStuckUSD:    getDec("PAPER_STUCK_USD", "200"),
+		RobinhoodRPC:     get("ROBINHOOD_RPC_URL", reference.RobinhoodRPC),
 		AdminAddr:        get("ADMIN_ADDR", "127.0.0.1:4860"),
 		AdminToken:       get("ADMIN_TOKEN", ""),
 		LogLevel:         get("LOG_LEVEL", "info"),
