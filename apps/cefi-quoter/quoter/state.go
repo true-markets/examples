@@ -57,6 +57,7 @@ type PositionState struct {
 	Fees        decimal.Decimal `json:"fees"`
 	VolumeBase  decimal.Decimal `json:"volumeBase"`
 	VolumeQuote decimal.Decimal `json:"volumeQuote"`
+	Sides       *sideTotals     `json:"sides,omitempty"` // what was bought and sold, for the VWAPs
 }
 
 // OrderState is an order that was resting, and how much of it had filled.
@@ -88,9 +89,14 @@ func (e *Engine) saveState() BookState {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := e.pos
+	var sides *sideTotals
+	if p.sides != nil {
+		c := *p.sides // the live one keeps moving
+		sides = &c
+	}
 	s := BookState{
 		Since:    e.since,
-		Position: PositionState{Qty: p.qty, AvgCost: p.avgCost, RealizedPnl: p.realized, Fees: p.fees, VolumeBase: p.volBase, VolumeQuote: p.volQuote},
+		Position: PositionState{Qty: p.qty, AvgCost: p.avgCost, RealizedPnl: p.realized, Fees: p.fees, VolumeBase: p.volBase, VolumeQuote: p.volQuote, Sides: sides},
 		Stats:    e.stats,
 		Events:   append([]Event{}, e.events[max(0, len(e.events)-savedEvents):]...),
 		Orders:   []OrderState{},
@@ -114,7 +120,7 @@ func (e *Engine) restoreState(s BookState, savedAt time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := s.Position
-	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote}
+	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote, sides: e.restoredSides(p, s.Since)}
 	e.stats = s.Stats
 	e.topUp.stranded = s.TopUpStranded
 	if !s.Since.IsZero() {
@@ -183,10 +189,17 @@ func (e *Engine) ResetPosition(parts ResetParts) {
 	e.mu.Lock()
 	was := e.pos.qty
 	if parts.Position {
+		if e.pos.sides != nil {
+			e.pos.sides.dropHeld(e.pos.qty, e.pos.avgCost)
+		}
 		e.pos.qty, e.pos.avgCost = decimal.Zero, decimal.Zero
 	}
 	if parts.PnL {
 		e.pos.realized, e.pos.fees, e.pos.volBase, e.pos.volQuote = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+		// What's still held counts as bought (or sold) at its cost, so the VWAPs go on adding up
+		// to the PnL.
+		e.pos.sides = &sideTotals{}
+		e.pos.sides.addHeld(e.pos.qty, e.pos.avgCost)
 		e.since = time.Now()
 	}
 	if parts.Activity {

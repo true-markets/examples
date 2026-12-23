@@ -59,6 +59,10 @@ type PositionStatus struct {
 	Limit       *PositionLimit  `json:"limit"`
 	VolumeBase  decimal.Decimal `json:"volumeBase"`
 	VolumeQuote decimal.Decimal `json:"volumeQuote"`
+	// Vwap is the average buy and sell price after fees since Since, DeFi buys included; nil when
+	// it isn't known (a state file from before it was kept). Vwap24h is the same over the last day.
+	Vwap    *Vwap `json:"vwap"`
+	Vwap24h *Vwap `json:"vwap24h"`
 	// Since is when the position started counting: the book's first start, or its last reset.
 	// It carries across restarts.
 	Since time.Time `json:"since"`
@@ -153,6 +157,7 @@ func (e *Engine) Status() Status {
 	}
 	p := e.pos
 	s.Position = PositionStatus{Qty: p.qty, AvgCost: p.avgCost, RealizedPnl: p.realized, Fees: p.fees, VolumeBase: p.volBase, VolumeQuote: p.volQuote, Since: e.since}
+	s.Position.Vwap, s.Position.Vwap24h = e.vwapsLocked(time.Now())
 	if e.ref != nil && !p.qty.IsZero() {
 		s.Position.UnrealizedPnl = e.ref.Mid.Sub(p.avgCost).Mul(p.qty)
 	}

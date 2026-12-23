@@ -1,4 +1,4 @@
-import type { QuoterDeskStatus } from "../../shared/api.ts";
+import type { QuoterDeskStatus, QuoterVwap } from "../../shared/api.ts";
 
 // What makes up the quoter's open PnL, one row per book. A book's open PnL is its own position
 // (its fills since it started or was last reset) marked to its reference mid:
@@ -156,4 +156,13 @@ export function openPnl(d: QuoterDeskStatus): OpenPnl {
     return { quote: t.quote, open, realized, fees, net: realized + open - (fees ?? 0) };
   });
   return { rows, totals };
+}
+
+// How far a book's average sale is above its average buy, in the quote currency per unit and in
+// bps of the buy; null until it has done both.
+export function vwapGap(v: QuoterVwap): { usd: number; bps: number } | null {
+  const buy = Number(v.buy?.price);
+  const sell = Number(v.sell?.price);
+  if (!(buy > 0) || !(sell > 0)) return null;
+  return { usd: sell - buy, bps: ((sell - buy) / buy) * 10_000 };
 }

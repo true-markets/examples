@@ -27,7 +27,7 @@ import { Help, ShowHelp } from "./help.tsx";
 import { OpenPnlView } from "./OpenPnl.tsx";
 import { QuotingView } from "./Quoting.tsx";
 import { InventoryBar } from "./InventoryBar.tsx";
-import { unwind } from "../open-pnl.ts";
+import { unwind, vwapGap } from "../open-pnl.ts";
 import { DrawerSetting, PhoneScreen, usePhone, usePhonePane } from "./Phone.tsx";
 import type {
   QuoterBookSummary,
@@ -48,6 +48,7 @@ import type {
   QuoterParams,
   QuoterStatus,
   QuoterTarget,
+  QuoterVwap,
 } from "../../../shared/api.ts";
 import {
   useAddQuoterBook,
@@ -72,7 +73,7 @@ import { useUi } from "../ui-state.tsx";
 import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
-import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
+import { ago, decimalsOf, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
 import { kindFacets, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
@@ -1267,7 +1268,7 @@ function PositionCard({ s }: { s: QuoterStatus }) {
         </span>
       }
     >
-      {/* Six rows at most, like the cards beside it, so it fits their height without scrolling. */}
+      {/* What matters most first: a short card scrolls. */}
       <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost`}>
         {signed(p.qty, 6)} {base}
         {Number(p.qty) !== 0 && <span className="text-faint"> @ {fmtPrice(p.avgCost)}</span>}
@@ -1291,6 +1292,8 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           {signedUsd(netPnl(p))}
         </Row>
       )}
+      {p.vwap !== undefined && <VwapRow label="VWAP" v={p.vwap} s={s} />}
+      {p.vwap24h && <VwapRow label="VWAP 24h" v={p.vwap24h} s={s} />}
       {p.exit && (
         <Row label="Exit PnL" title={exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null)}>
           {signedUsd(Number(p.exit.pnl))}
@@ -1312,6 +1315,35 @@ function PositionCard({ s }: { s: QuoterStatus }) {
         {fmtUsd(Number(p.volumeQuote))}
       </Row>
     </Card>
+  );
+}
+
+// What the book bought and sold at on average, after fees, and the gap between: green when it sold
+// above what it paid.
+function VwapRow({ label, v, s }: { label: string; v: QuoterVwap | null; s: QuoterStatus }) {
+  const units = useUnits();
+  const base = s.market.baseSymbol;
+  // One decimal past the book's own prices.
+  const decimals = Math.max(2, ...[s.bestBid, s.bestAsk].map((p) => decimalsOf(p ?? "") + 1));
+  if (!v)
+    return (
+      <Row label={label} title="Not known: the quoter's saved state doesn't go back to every fill counted here. Reset the PnL to start it again">
+        <span className="text-faint">—</span>
+      </Row>
+    );
+  const gap = vwapGap(v);
+  const from = new Date(v.since).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const side = (name: string, x: QuoterVwap["buy"]) => (x ? `${name} ${fmtQty(x.qty)} ${base} at ${fmtPrice(x.price, decimals)}` : `nothing ${name}`);
+  return (
+    <Row label={label} title={`Average buy / sell price after fees, DeFi top-ups included, since ${from}: ${side("bought", v.buy)}, ${side("sold", v.sell)}`}>
+      {v.buy ? fmtPrice(v.buy.price, decimals) : "—"} <span className="text-faint">/</span> {v.sell ? fmtPrice(v.sell.price, decimals) : "—"}
+      {gap && (
+        <span className={cx("ml-1.5", gap.usd > 0 ? "text-buy" : gap.usd < 0 ? "text-sell" : "text-faint")}>
+          {gap.usd > 0 ? "+" : gap.usd < 0 ? "−" : ""}
+          {units === "bps" ? `${Math.abs(gap.bps).toFixed(1)} bps` : smallUsd(gap.usd)}
+        </span>
+      )}
+    </Row>
   );
 }
 

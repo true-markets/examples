@@ -735,7 +735,7 @@ func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	}
 	f := Fill{ExternalID: cur.OrderID, Side: side, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now(), Fee: &fee}
 	e.pos.apply(side, f.Qty, f.Price)
-	e.pos.fees = e.pos.fees.Add(fee)
+	e.pos.addFee(side, fee)
 	e.stats.Fills++
 	switch {
 	case e.journal == nil:

@@ -417,6 +417,13 @@ export interface QuoterReferencePreview {
   warnings: string[];
 }
 
+// Average prices after the fees known so far, counted from `since`; a side with no fills is null.
+export interface QuoterVwap {
+  buy: { qty: string; price: string } | null;
+  sell: { qty: string; price: string } | null;
+  since: string;
+}
+
 // GET /api/books/{symbol}: one book in full.
 export interface QuoterStatus {
   market: QuoterMarket;
@@ -442,6 +449,11 @@ export interface QuoterStatus {
     limit?: QuoterPositionLimit | null;
     volumeBase: string;
     volumeQuote: string;
+    // Average buy and sell prices after fees since `since`, DeFi buys included; null when the quoter
+    // can't tell (state saved before it kept them). vwap24h is the same over the last day. Older
+    // quoters send neither.
+    vwap?: QuoterVwap | null;
+    vwap24h?: QuoterVwap | null;
     since: string;
   };
   // Free is shared by every book on the asset; budget and held are this book's.

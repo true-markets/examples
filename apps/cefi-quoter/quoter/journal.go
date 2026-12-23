@@ -300,15 +300,16 @@ func (j *Journal) ApplyFees(fills []tm.TradeFill) map[string][]FeeAt {
 		fee := t.Notional.Mul(r.bps).Div(tenK)
 		bps := r.bps.InexactFloat64()
 		t.Fee, t.FeeBps, t.Liquidity = &fee, &bps, r.liq
-		added[t.Symbol] = append(added[t.Symbol], FeeAt{Fee: fee, At: t.Time})
+		added[t.Symbol] = append(added[t.Symbol], FeeAt{Side: t.Side, Fee: fee, At: t.Time})
 	}
 	return added
 }
 
-// FeeAt is one fill's fee, and when the fill happened.
+// FeeAt is one fill's fee, which side it was on, and when it happened.
 type FeeAt struct {
-	Fee decimal.Decimal
-	At  time.Time
+	Side Side
+	Fee  decimal.Decimal
+	At   time.Time
 }
 
 // Snapshot copies the journal for the state file.

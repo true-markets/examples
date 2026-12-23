@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterDeskStatus } from "../../shared/api.ts";
-import { openPnl, unwind } from "./open-pnl.ts";
+import { openPnl, unwind, vwapGap } from "./open-pnl.ts";
 
 const book = (base: string, position: string, extra: Record<string, unknown> = {}) => ({
   market: { symbol: `${base}-USDC`, baseSymbol: base, quoteSymbol: "USDC", baseAssetId: base.toLowerCase(), quoteAssetId: "usdc" },
@@ -104,5 +104,17 @@ describe("openPnl", () => {
     expect(u.unwindUsd).toBeCloseTo(-1, 9);
     expect(u.unwindBps).toBeCloseTo(-50, 9);
     expect(unwind(1, null, 100, 1)).toEqual({ unwindUsd: null, unwindBps: null });
+  });
+});
+
+describe("vwapGap", () => {
+  const side = (price: string) => ({ qty: "1", price });
+  it("is the average sale over the average buy", () => {
+    const g = vwapGap({ buy: side("150.3"), sell: side("132.63"), since: "" })!;
+    expect(g.usd).toBeCloseTo(-17.67);
+    expect(g.bps).toBeCloseTo(-1175.6, 1);
+  });
+  it("needs both sides", () => {
+    expect(vwapGap({ buy: side("150"), sell: null, since: "" })).toBeNull();
   });
 });

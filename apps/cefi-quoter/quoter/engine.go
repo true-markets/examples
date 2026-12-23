@@ -188,6 +188,7 @@ func NewEngine(market Market, params Params, venue Venue, ledger *Ledger, tx Tra
 		enabled:  enabled,
 		started:  time.Now(),
 		since:    time.Now(),
+		pos:      position{sides: &sideTotals{}},
 		conns:    map[string]*ConnState{},
 		cooldown: map[string]time.Time{},
 	}
@@ -277,7 +278,7 @@ func (e *Engine) OnDepth(update string, d tm.Depth, seqnum string) bool {
 func (e *Engine) AddFee(f FeeAt) {
 	e.mu.Lock()
 	if !f.At.Before(e.since) {
-		e.pos.fees = e.pos.fees.Add(f.Fee)
+		e.pos.addFee(f.Side, f.Fee)
 	}
 	e.mu.Unlock()
 }
@@ -950,6 +951,14 @@ type position struct {
 	fees     decimal.Decimal // in quote: what the exchange charged for the fills counted here
 	volBase  decimal.Decimal
 	volQuote decimal.Decimal
+	sides    *sideTotals // bought and sold apart, for the VWAPs; nil when an old state file didn't say
+}
+
+func (p *position) addFee(side Side, fee decimal.Decimal) {
+	p.fees = p.fees.Add(fee)
+	if p.sides != nil {
+		p.sides.addFee(side, fee)
+	}
 }
 
 func (p *position) apply(side Side, qty, price decimal.Decimal) {
@@ -959,6 +968,9 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 	}
 	p.volBase = p.volBase.Add(qty)
 	p.volQuote = p.volQuote.Add(qty.Mul(price))
+	if p.sides != nil {
+		p.sides.add(side, qty, qty.Mul(price))
+	}
 	switch {
 	case p.qty.IsZero() || p.qty.Sign() == signed.Sign():
 		// Adding to the position: blend the cost.

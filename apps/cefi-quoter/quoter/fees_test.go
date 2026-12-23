@@ -91,8 +91,8 @@ func TestFeeFromBeforeAResetIsLeftOut(t *testing.T) {
 	if err := desk.ResetPosition("BTC-USDC", ResetAll); err != nil {
 		t.Fatal(err)
 	}
-	e.AddFee(FeeAt{Fee: d("1"), At: before})
-	e.AddFee(FeeAt{Fee: d("0.5"), At: time.Now()})
+	e.AddFee(FeeAt{Side: Buy, Fee: d("1"), At: before})
+	e.AddFee(FeeAt{Side: Buy, Fee: d("0.5"), At: time.Now()})
 	if !e.Status().Position.Fees.Equal(d("0.5")) {
 		t.Fatalf("fees %s", e.Status().Position.Fees)
 	}
