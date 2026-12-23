@@ -1028,7 +1028,7 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	}
 	name := levelName(f.Level)
 	if topUp {
-		name = "CeFi top-up"
+		name = "top-up on CeFi"
 	}
 	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, name))
 	e.log.Info("fill", "side", f.Side, "qty", f.Qty, "price", f.Price, "level", f.Level, "position", e.pos.qty)

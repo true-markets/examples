@@ -186,5 +186,5 @@ export const VWAP_UNKNOWN = "Not known: the quoter's saved state doesn't go back
 export function vwapTitle(v: QuoterVwap, base: string, decimals: number): string {
   const from = new Date(v.since).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const side = (name: string, x: QuoterVwap["buy"]) => (x ? `${name} ${fmtQty(x.qty)} ${base} at ${fmtPrice(x.price, decimals)}` : `nothing ${name}`);
-  return `Average buy / sell price after fees, DeFi top-ups included, since ${from}: ${side("bought", v.buy)}, ${side("sold", v.sell)}`;
+  return `Average buy / sell price after fees, top-ups included, since ${from}: ${side("bought", v.buy)}, ${side("sold", v.sell)}`;
 }

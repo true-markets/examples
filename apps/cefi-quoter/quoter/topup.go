@@ -11,7 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// DeFi top-up: buying more of the base asset on DeFi when CeFi is running out of it.
+// Top-up: buying more of the base asset, on DeFi or from the CeFi asks (topUpBook), when CeFi is running out of it.
 //
 // A book can only show asks while the account has the base asset on CeFi. When that runs low, the
 // quoter buys more on DeFi and allocates it to CeFi, so both sides keep quoting. It has to pay for
@@ -452,7 +452,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	plan, _, blocker := planTopUp(in)
 	if blocker != "" || (!force && time.Since(st.lastQuote) < time.Duration(e.params.TopUpCheckSecs)*time.Second) {
 		if force {
-			e.eventLocked("info", "DeFi top-up: check now didn't ask for a quote: "+blocker)
+			e.eventLocked("info", "Top-up: check now didn't ask for a quote: "+blocker)
 		}
 		e.mu.Unlock()
 		return
@@ -486,7 +486,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 			why += "; " + offer.Blocker
 		}
 		if force {
-			e.eventLocked("info", "DeFi top-up: check now didn't buy: "+why)
+			e.eventLocked("info", "Top-up: check now didn't buy: "+why)
 		}
 		e.mu.Unlock()
 		return
@@ -520,7 +520,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 			d := e.defiBudget.Limited()
 			e.eventLocked("warn", fmt.Sprintf("DeFi quote rate limited (%v); every book's top-ups wait %s", err, d))
 		} else {
-			e.eventLocked("warn", "DeFi top-up: "+check.Decision)
+			e.eventLocked("warn", "Top-up: "+check.Decision)
 		}
 		if fromBook && offer.Blocker == "" {
 			e.judgeCefiLocked(check, offer)
@@ -557,7 +557,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	if reason != "" {
 		e.releaseAsideLocked()
 		check.Decision = reason
-		e.eventLocked("info", "DeFi top-up: not buying: "+reason)
+		e.eventLocked("info", "Top-up: not buying: "+reason)
 		e.mu.Unlock()
 		return
 	}
@@ -581,7 +581,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 		return
 	}
 	e.stats.TopUps++
-	e.eventLocked("take", fmt.Sprintf("DeFi top-up: buying %s %s for %s %s on %s; an ask %.0f bps over the reference pays for it",
+	e.eventLocked("take", fmt.Sprintf("Top-up: buying %s %s for %s %s on DeFi (%s); an ask %.0f bps over the reference pays for it",
 		cur.Qty.StringFixed(6), e.market.BaseSymbol, cur.Spend.StringFixed(2), QuoteUnit(e.market.QuoteSymbol), chainName(listing), *askBps))
 }
 
@@ -678,7 +678,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 	}
 	cur.AllocationID, cur.checkedAt = a.ID, time.Now()
 	cur.allocListing, cur.allocAmount = listing, amount
-	e.eventLocked("info", fmt.Sprintf("DeFi %s: %s at %s; allocating the %s to CeFi", cur.label(), did, cur.Price.StringFixed(4), asset))
+	e.eventLocked("info", fmt.Sprintf("%s: %s at %s; allocating the %s to CeFi", cur.title(), did, cur.Price.StringFixed(4), asset))
 	if a.Done() {
 		e.allocationDoneLocked(cur, a)
 	}
@@ -742,7 +742,7 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 		// the fills have settled.
 		if a.Status == "rejected" && !cur.allocRetried && cur.allocListing.AssetID != "" {
 			cur.allocRetried, cur.AllocationID, cur.retryAt = true, "", time.Now().Add(allocRetryWait)
-			e.eventLocked("warn", fmt.Sprintf("DeFi %s: allocation %s; trying the %s again in %s, once recent CeFi fills have settled", cur.label(), why, asset, allocRetryWait))
+			e.eventLocked("warn", fmt.Sprintf("%s: allocation %s; trying the %s again in %s, once recent CeFi fills have settled", cur.title(), why, asset, allocRetryWait))
 			return
 		}
 		e.strandLocked(cur)
@@ -773,7 +773,7 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 	if cur.Kind == ArbDefiBuyKind {
 		edge = fmt.Sprintf("%.0f bps under the CeFi bid it sold at, after fees", cur.EdgeBps)
 	}
-	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s, %s, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), edge))
+	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s on DeFi, %s, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), edge))
 }
 
 // applyTopUpFillLocked counts a settled top-up on the book like a fill: position, PnL and the trade
@@ -803,13 +803,16 @@ func (t *TopUp) label() string {
 	return "top-up"
 }
 
-// name is the label with where it trades, for the events.
+// name is what the events call it.
 func (t *TopUp) name() string {
-	if t.Kind == string(CefiTopUp) {
-		return "CeFi top-up"
+	if t.isArb() {
+		return "DeFi arb"
 	}
-	return "DeFi " + t.label()
+	return "top-up"
 }
+
+// title is the name at the start of an event.
+func (t *TopUp) title() string { return strings.Replace(t.name(), "top-up", "Top-up", 1) }
 
 func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	fee := cur.Fee
@@ -833,7 +836,7 @@ func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	}
 	e.topUp.releaseAt = time.Now()
 	e.ledger.MarkDirty()
-	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (DeFi %s, fee %s %s)", side, f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
+	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s on DeFi, fee %s %s)", side, f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
 }
 
 func (e *Engine) releaseAsideLocked() {
@@ -862,7 +865,7 @@ func (e *Engine) finishTopUpLocked(cur *TopUp, stage, result string) {
 	if stage == StageFailed {
 		kind = "warn"
 	}
-	e.eventLocked(kind, cur.name()+" "+stage+": "+result)
+	e.eventLocked(kind, cur.title()+" "+stage+": "+result)
 }
 
 // topUpViewLocked is the book's top-up for the management screen.
@@ -980,6 +983,6 @@ func (e *Engine) CheckDefiNow(what string) error {
 	} else {
 		e.topUp.force = true
 	}
-	e.eventLocked("info", "DeFi "+map[string]string{"arb": "arb", "topup": "top-up"}[what]+": check now asked for")
+	e.eventLocked("info", map[string]string{"arb": "DeFi arb", "topup": "Top-up"}[what]+": check now asked for")
 	return nil
 }

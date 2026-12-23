@@ -152,7 +152,7 @@ func (e *Engine) Status() Status {
 		sold := full.Mul(decimal.NewFromFloat(e.params.TopUpTriggerPct / 100))
 		switch {
 		case !full.IsPositive():
-			s.Warnings = append(s.Warnings, "the DeFi top-up is on but buys nothing until topUpInventory says how much inventory is full")
+			s.Warnings = append(s.Warnings, "the top-up is on but buys nothing until topUpInventory says how much inventory is full")
 		case limit.IsPositive() && sold.GreaterThan(limit):
 			s.Warnings = append(s.Warnings, fmt.Sprintf("the asks stop at the max position change before a full inventory runs down to the top-up trigger; raise maxPosition to at least %s or lower topUpInventory", sold))
 		}
@@ -326,14 +326,14 @@ type Summary struct {
 	SkewMaxBps float64          `json:"skewMaxBps"`
 	Quotes     []OrderStatus    `json:"quotes"`
 	Taking     *TakeView        `json:"taking"`
-	// TopUp is where the book's DeFi top-up stands, for the desk's quoting table: nil without a
+	// TopUp is where the book's top-up stands, for the desk's quoting table: nil without a
 	// DeFi venue, unless topUpBook lets it buy on CeFi.
 	TopUp *TopUpSummary `json:"topUp,omitempty"`
 	// Arb is where the book's DeFi arb stands, for the same table: nil without a DeFi venue.
 	Arb *ArbView `json:"arb,omitempty"`
 }
 
-// TopUpSummary is a book's DeFi top-up in brief: how much of its inventory is gone against the
+// TopUpSummary is a book's top-up in brief: how much of its inventory is gone against the
 // trigger, what it's doing now, and its last quote's ask against the most allowed. The book's own screen has the rest.
 type TopUpSummary struct {
 	Enabled    bool     `json:"enabled"`

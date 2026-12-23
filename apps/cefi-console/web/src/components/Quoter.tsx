@@ -75,7 +75,7 @@ import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
 import { ago, compact, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
-import { kindFacets, matchesKind } from "../trade-kinds.ts";
+import { kindFacets, kindName, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
 
@@ -1001,7 +1001,7 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
         <CardPair
           id="defi"
           cards={[
-            ...(s.topUp ? [{ key: "topup", label: "DeFi top-up", node: <TopUpCard s={s} v={s.topUp} /> }] : []),
+            ...(s.topUp ? [{ key: "topup", label: "Top-up", node: <TopUpCard s={s} v={s.topUp} /> }] : []),
             ...(s.arb ? [{ key: "arb", label: "DeFi arb", node: <ArbCard s={s} v={s.arb} /> }] : []),
           ]}
         />
@@ -2527,7 +2527,7 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
   );
 }
 
-// ---------- DeFi top-up ----------
+// ---------- top-up ----------
 
 // Decimals for a computed DeFi price: the book's own tick, read off its best ask (or the reference),
 // so 663.766955989 shows as 663.767 next to an ask of 671.983.
@@ -2555,7 +2555,7 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const current = v.current?.kind?.startsWith("arb") ? undefined : v.current; // an arb's buy-back shows on the arb's card
   return (
     <Card
-      title={<span title="Buys more of the base asset on DeFi when CeFi is low on it or out of it, then allocates it to CeFi. With Also top up on CeFi on, it buys from the CeFi asks instead when they are cheaper. The asks are priced to pay for it">DeFi top-up</span>}
+      title={<span title="Buys more of the base asset on DeFi when CeFi is low on it or out of it, then allocates it to CeFi. With Also top up on CeFi on, it buys from the CeFi asks instead when they are cheaper. The asks are priced to pay for it">Top-up</span>}
       plain
       action={
         <span className="flex items-center gap-2">
@@ -2572,7 +2572,7 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
             <span className="text-muted">Gone</span>
             <span
               className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")}
-              title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}
+              title={v.enabled ? undefined : "off: turn on Top-up in the parameters"}
             >
               {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
             </span>
@@ -2776,7 +2776,6 @@ function ArbGap({ v, ready, need, digits }: { v: QuoterArbView; ready: boolean; 
 // If it can't ask now (off, something in progress, nothing to size), the toast says why.
 function CheckNow({ symbol, what, enabled }: { symbol: string; what: "arb" | "topup"; enabled: boolean }) {
   const check = useCheckDefiNow();
-  const name = what === "arb" ? "arb" : "top-up";
   return (
     <Button
       size="xs"
@@ -2785,8 +2784,10 @@ function CheckNow({ symbol, what, enabled }: { symbol: string; what: "arb" | "to
       onClick={() => check.mutate({ symbol, what })}
       title={
         enabled
-          ? `Ask for a DeFi ${name} quote now, without waiting for the pre-check${what === "arb" ? ", the linger" : ""} or the check interval. It still trades only if the quote clears the edge after fees`
-          : `DeFi ${name} is off: turn it on in the parameters first`
+          ? what === "arb"
+            ? "Ask for a DeFi arb quote now, without waiting for the pre-check, the linger or the check interval. It still trades only if the quote clears the edge after fees"
+            : "Price a top-up now, without waiting for the check interval. It still buys only past the trigger, and within the max ask premium"
+          : `${what === "arb" ? "DeFi arb" : "Top-up"} is off: turn it on in the parameters first`
       }
     >
       Check now
@@ -3212,7 +3213,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           timeMs: Date.parse(t.time),
           symbol: t.symbol,
           side: t.side,
-          kind: t.kind,
+          kind: kindName(t.kind),
           level: t.level,
           qty: Number(t.qty),
           price: Number(t.price),
@@ -3273,7 +3274,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         size: 96,
         // maker takes every level; maker L0, L1... one each.
         filterFn: (row, _id, v: string[] | undefined) => matchesKind(row.original, v),
-        meta: { label: "Kind", title: "maker (with its ladder level), profit take or takeout", filter: { kind: "multi" } } satisfies ColMeta,
+        meta: { label: "Kind", title: "maker (with its ladder level), profit take, takeout, or a top-up with where it bought", filter: { kind: "multi" } } satisfies ColMeta,
         cell: (c) => {
           const t = c.row.original;
           return <span className={t.kind === "maker" ? "text-muted" : "text-accent"}>{t.kind === "maker" ? `maker L${t.level}` : t.kind}</span>;
@@ -3319,8 +3320,8 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
                 className="text-faint"
                 title={
                   c.row.original.benchmark === "defi"
-                    ? "The DeFi price, fee included, this CeFi top-up beat: its edge is what it saved over buying there"
-                    : "The CeFi best ask this DeFi top-up was bought under: its edge is what it saved over buying there"
+                    ? "The DeFi price, fee included, this top-up on CeFi beat: its edge is what it saved over buying there"
+                    : "The CeFi best ask this top-up on DeFi was bought under: its edge is what it saved over buying there"
                 }
               >
                 <span className="mr-1 text-[10px] tracking-wider uppercase">{c.row.original.benchmark === "defi" ? "defi" : "ask"}</span>

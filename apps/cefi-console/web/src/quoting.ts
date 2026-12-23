@@ -122,7 +122,7 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
   };
 }
 
-// A book's DeFi top-up for the quoting table: a bar of how much of its full inventory is gone (0 to 1)
+// A book's top-up for the quoting table: a bar of how much of its full inventory is gone (0 to 1)
 // with the trigger marked, and one short line of what it's doing.
 //   off      top-ups are off for the book
 //   below    enough inventory left
@@ -151,7 +151,7 @@ export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge 
     lines.push(`Last quote ${ago}s ago: ${t.last.decision}`);
   }
   const title = lines.join("\n");
-  if (!t.enabled) return { state: "off", gone, trigger, text: "off", title: "DeFi top-up is off for this book", rank: undefined };
+  if (!t.enabled) return { state: "off", gone, trigger, text: "off", title: "Top-up is off for this book", rank: undefined };
   if (t.current && stageVerb[t.current.stage]) {
     const qty = Number(t.current.qty);
     return { state: "active", gone, trigger, text: `${stageVerb[t.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 2 };

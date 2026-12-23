@@ -28,7 +28,7 @@ const TAKE_TITLE =
   "A full half in colour would take now; amber is close; off is a taker that's switched off";
 
 const TOPUP_TITLE =
-  "DeFi top-up: the bar is how much of the book's full inventory is gone from CeFi, with the trigger marked. Past the trigger it asks DeFi on its interval " +
+  "Top-up: the bar is how much of the book's full inventory is gone from CeFi, with the trigger marked. Past the trigger it asks DeFi on its interval " +
   "and shows how far over the reference the ask that pays for the last quote would sit, against the most allowed, and when it checks next. Grey is below the trigger, amber checking, green buying. Sorts by how close to a buy";
 const ARB_TITLE =
   "DeFi arb, on whichever side is nearer: the bar is how far the CeFi best bid sits over the reference, or the best ask under it, against the threshold (the arb edge plus the " +
@@ -207,7 +207,7 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           header: "Top-up",
           size: 170,
           sortUndefined: "last",
-          meta: { label: "DeFi top-up", title: TOPUP_TITLE } satisfies ColMeta,
+          meta: { label: "Top-up", title: TOPUP_TITLE } satisfies ColMeta,
           cell: (c) => <TopUp r={c.row.original} />,
         }),
         col.accessor((r) => r.arb?.rank, {

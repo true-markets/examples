@@ -67,7 +67,7 @@ var (
 //     quoteSize × levelSizeMult^i. Spread is the edge after the fee.
 //  3. Setter: when a setter fill pays less than a maker fill (a setter rebate), the first level
 //     may move in by up to the difference to set the best price. See setterPrice.
-//  4. Replacement cost: with the DeFi top-up on and inventory down, the asks move out to where a
+//  4. Replacement cost: with the top-up on and inventory down, the asks move out to where a
 //     sale pays for the refill (AskFloor), and shrink as it runs low (ThinAsks).
 //  5. Caps, inside out, so the inner levels get funded first: stop a side when its position
 //     limit or its budget runs out.

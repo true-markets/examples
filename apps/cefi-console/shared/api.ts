@@ -787,12 +787,12 @@ export interface QuoterBookSummary {
   skewMaxBps?: number;
   quotes?: QuoterOrder[];
   taking?: QuoterTakeView | null;
-  // The book's DeFi top-up in brief; absent without a DeFi venue, or from an older quoter.
+  // The book's top-up in brief; absent without a DeFi venue, or from an older quoter.
   topUp?: QuoterTopUpSummary;
   arb?: QuoterArbView;
 }
 
-// A book's DeFi top-up for the desk's quoting table: how much inventory is gone against the trigger
+// A book's top-up for the desk's quoting table: how much inventory is gone against the trigger
 // (both % of the full inventory), the most the ask that pays for it may sit over the reference, what it's doing now, and the last quote.
 export interface QuoterTopUpSummary {
   enabled: boolean;

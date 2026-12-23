@@ -304,7 +304,7 @@ func TestParamsMerge(t *testing.T) {
 		}
 		groups[s.Key] = s.Group
 	}
-	if groups["modifyThresholdBps"] != "Ladder" || groups["minRequoteMs"] != "Safety and pacing" || groups["topUpCheckSecs"] != "DeFi top-up" || groups["arbLingerSecs"] != "DeFi arb" || groups["arbCheckSecs"] != "DeFi arb" {
+	if groups["modifyThresholdBps"] != "Ladder" || groups["minRequoteMs"] != "Safety and pacing" || groups["topUpCheckSecs"] != "Top-up" || groups["arbLingerSecs"] != "DeFi arb" || groups["arbCheckSecs"] != "DeFi arb" {
 		t.Fatalf("groups: %v", groups)
 	}
 }

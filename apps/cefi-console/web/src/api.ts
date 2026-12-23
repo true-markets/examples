@@ -432,7 +432,7 @@ export const useResetQuoterRejects = () =>
 // check interval. The quote still decides whether it trades; the card shows what came of it.
 export const useCheckDefiNow = () =>
   useAction(({ symbol, what }: { symbol: string; what: "arb" | "topup" }) => call("POST", `${bookPath(symbol)}/check-now/${what}`), {
-    success: (_r, { symbol, what }) => `${symbol}: asking for a DeFi ${what === "arb" ? "arb" : "top-up"} quote`,
+    success: (_r, { symbol, what }) => `${symbol}: ${what === "arb" ? "asking for a DeFi arb quote" : "pricing a top-up"}`,
     invalidate: ["quoter-book", "quoter-status"],
   });
 

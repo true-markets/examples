@@ -6,7 +6,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// Buy and sell VWAPs: what a book paid on average and what it got, after fees, DeFi top-ups and
+// Buy and sell VWAPs: what a book paid on average and what it got, after fees, top-ups and
 // arb legs included. They break the book's PnL down another way. With everything bought and sold
 // since the position was flat:
 //

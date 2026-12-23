@@ -50,8 +50,8 @@ type Params struct {
 	TakeMaxSize         decimal.Decimal `json:"takeMaxSize" param:"Max take size|size|Largest single take|0|"`
 	TakeCoolDownMs      int             `json:"takeCoolDownMs" param:"Take cool-down|ms|Least time between two takes on this book, so one move isn't chased over and over|0|600000"`
 
-	// DeFi top-up: refilling the base asset from DeFi when CeFi runs low on it. See topup.go.
-	TopUp              bool            `json:"topUp" group:"DeFi top-up" param:"DeFi top-up||When this book is low on its base asset or out of it, buy more on DeFi through the gateway and allocate it to CeFi, so the asks keep quoting. The asks are priced to pay for it: see Refill profit. What the position cost or sold at doesn't matter. Needs Full inventory||"`
+	// Top-up: refilling the base asset, from DeFi or the CeFi asks, when CeFi runs low on it. See topup.go.
+	TopUp              bool            `json:"topUp" group:"Top-up" param:"Top-up||When this book is low on its base asset or out of it, buy more on DeFi through the gateway and allocate it to CeFi, so the asks keep quoting. The asks are priced to pay for it: see Refill profit. What the position cost or sold at doesn't matter. Needs Full inventory||"`
 	TopUpBook          bool            `json:"topUpBook" param:"Also top up on CeFi||Price each top-up from other people's asks on the CeFi book too, taker fee included, and buy wherever it's cheaper. If DeFi can't sell (no quote left, too dear, not listed), buy what CeFi has within the max ask premium||"`
 	TopUpInventory     decimal.Decimal `json:"topUpInventory" param:"Full inventory|size|How much of the base asset on CeFi counts as fully stocked. The trigger and target are measured from it, against what the account really has on CeFi. Top-ups buy up to this times the target, so it bounds what they leave you holding. 0 buys nothing|0|"`
 	TopUpTriggerPct    float64         `json:"topUpTriggerPct" param:"Top-up trigger|%|Top up once this much of the full inventory is gone. 80 starts with a fifth left. The asks also shrink from here, to make what's left last|0|100"`

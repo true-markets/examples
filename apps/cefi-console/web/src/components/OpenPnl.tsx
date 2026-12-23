@@ -86,7 +86,7 @@ const EXIT_TITLE =
   "level by level and around this book's own orders. Against the average cost, before fees. Hover a figure for its unwind cost: how much worse that is than the mid mark.";
 
 const VWAP_TITLE =
-  "What the book paid and got on average after fees, DeFi top-ups included, and how far the average sale is above the average buy, in bps of the buy: " +
+  "What the book paid and got on average after fees, top-ups included, and how far the average sale is above the average buy, in bps of the buy: " +
   "green when it sold higher than it bought. Sorts by that gap; hover a figure for the quantities. ";
 
 const col = createColumnHelper<OpenPnlRow>();
@@ -140,7 +140,7 @@ function BookTable({ rows, onOpen }: { rows: OpenPnlRow[]; onOpen: (symbol: stri
           id: "avgCost",
           header: "Avg cost",
           size: 96,
-          ...num("Avg cost", "The average price of the position"),
+          ...num("Avg cost", "The average price of the open position, before fees. Adding to it blends the price in; reducing it leaves it alone. At flat it clears, and a fill that crosses to the other side starts it over at that fill's price"),
           cell: (c) => (c.getValue() === undefined ? <Dash /> : fmtPrice(c.getValue()!)),
         }),
         col.accessor((r) => r.mark ?? undefined, {
