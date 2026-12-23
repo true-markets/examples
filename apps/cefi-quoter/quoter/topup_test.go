@@ -381,6 +381,42 @@ func TestSummaryStock(t *testing.T) {
 	}
 }
 
+// Cash is measured like stock: what the book can bid with, its own bids' holds included, against its
+// cap, or the value of its target inventory with no cap.
+func TestSummaryCash(t *testing.T) {
+	fx := newFake(map[string]string{"btc": "1", "usdc": "60"})
+	desk := startDesk(t, fx)
+	p := topUpParams()
+	p.TopUp, p.TopUpInventory, p.MaxQuoteAlloc = false, d("0.002"), d("80")
+	e := addBook(t, desk, "BTC-USDC", p)
+	tick(desk, "BTC-USD", "50000")
+	waitFor(t, "the cash", func() bool { return e.Summary().Cash != nil })
+	if c := e.Summary().Cash; c.Basis != "maxQuoteAlloc" || !c.Have.Equal(d("60")) || c.LeftPct != 75 {
+		t.Fatalf("under the cap: %+v", c)
+	}
+	// Money in bids still counts.
+	e.SetEnabled(true)
+	waitFor(t, "a bid", func() bool { return e.Summary().HeldQuote.IsPositive() })
+	if c := e.Summary().Cash; !c.Have.Equal(d("60")) || c.LeftPct != 75 {
+		t.Fatalf("with bids out: %+v", c)
+	}
+	set := func(alloc, full, limit string) *Stock {
+		e.mu.Lock()
+		e.params.MaxQuoteAlloc, e.params.TopUpInventory, e.params.MaxPosition = d(alloc), d(full), d(limit)
+		e.mu.Unlock()
+		return e.Summary().Cash
+	}
+	if c := set("40", "0.002", "0.01"); !c.Have.Equal(d("40")) || c.LeftPct != 100 {
+		t.Fatalf("over the cap: %+v", c)
+	}
+	if c := set("0", "0.002", "0.01"); c.Basis != "topUpInventory" || !c.Target.Equal(d("100")) || c.LeftPct != 60 {
+		t.Fatalf("no cap: %+v", c)
+	}
+	if c := set("0", "0", "0"); c != nil {
+		t.Fatalf("nothing to measure against: %+v", c)
+	}
+}
+
 func TestTopUpDeclinesADearQuoteAndWaits(t *testing.T) {
 	fx := newFake(map[string]string{"btc": "0", "usdc": "100000"})
 	defi := &fakeDefi{fx: fx, price: d("50800"), moves: map[string]decimal.Decimal{}} // 160 bps over the reference

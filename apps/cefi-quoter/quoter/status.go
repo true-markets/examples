@@ -28,10 +28,11 @@ type Status struct {
 	Stats     Stats            `json:"stats"`
 	Events    []Event          `json:"events"`
 	Warnings  []string         `json:"warnings"`
-	Taking    *TakeView        `json:"taking"` // how close each side is to a take
-	Fees      FeeStatus        `json:"fees"`   // the rates this book prices with, and their source
-	TopUp     *TopUpView       `json:"topUp"`  // buying the base asset back on DeFi
-	Arb       *ArbView         `json:"arb"`    // selling into a CeFi bid over DeFi, buying back there
+	Taking    *TakeView        `json:"taking"`         // how close each side is to a take
+	Fees      FeeStatus        `json:"fees"`           // the rates this book prices with, and their source
+	Cash      *Stock           `json:"cash,omitempty"` // the quote currency it can bid with, against its target
+	TopUp     *TopUpView       `json:"topUp"`          // buying the base asset back on DeFi
+	Arb       *ArbView         `json:"arb"`            // selling into a CeFi bid over DeFi, buying back there
 	// Blend is the reference's sources right now: each one's price, its part in the blend, and
 	// anything that looks like a corporate action. Set by the desk.
 	Blend *reference.BlendView `json:"blend,omitempty"`
@@ -136,6 +137,7 @@ func (e *Engine) Status() Status {
 		Taking:   e.takeView,
 		Fees:     e.feesLocked(e.params),
 		Stock:    e.stockLocked(),
+		Cash:     e.cashLocked(),
 		TopUp:    e.topUpViewLocked(),
 		Arb:      e.arbViewLocked(),
 	}
@@ -331,6 +333,8 @@ type Summary struct {
 	// Stock is how much of the base asset is on CeFi against what the book works with, whether or not
 	// top-ups are on. nil until it can be told.
 	Stock *Stock `json:"stock,omitempty"`
+	// Cash is the same for the quote currency: what the book can bid with against its cap.
+	Cash *Stock `json:"cash,omitempty"`
 	// TopUp is where the book's top-up stands, for the desk's quoting table: nil without a
 	// DeFi venue, unless topUpBook lets it buy on CeFi.
 	TopUp *TopUpSummary `json:"topUp,omitempty"`
@@ -381,6 +385,27 @@ func (e *Engine) stockLocked() *Stock {
 	return &Stock{Have: have, Target: p.TopUpInventory, Basis: basis, LeftPct: 100 - *gone, LowPct: 100 - p.TopUpTriggerPct, RefillPct: 100 - p.TopUpTargetPct}
 }
 
+// cashLocked is what the book can bid with, what its bids hold plus what's free in the shared ledger
+// up to its cap, against that cap (maxQuoteAlloc). With no cap the target is the value of its target
+// inventory: enough to buy one load of it. Books share the free balance, so each counts all of it.
+func (e *Engine) cashLocked() *Stock {
+	p := e.params
+	if !e.ledger.Fetched(e.market.QuoteAssetID) {
+		return nil
+	}
+	s := &Stock{Target: p.MaxQuoteAlloc, Basis: "maxQuoteAlloc", LowPct: 100 - p.TopUpTriggerPct, RefillPct: 100 - p.TopUpTargetPct}
+	if !s.Target.IsPositive() {
+		base := e.stockLocked()
+		if base == nil {
+			return nil
+		}
+		s.Target, s.Basis = base.Target.Mul(e.ref.Mid), base.Basis
+	}
+	s.Have = e.ledger.Budget(e.book, e.market.QuoteAssetID, p.MaxQuoteAlloc)
+	s.LeftPct = min(s.Have.Div(s.Target).InexactFloat64()*100, 100)
+	return s
+}
+
 func (e *Engine) Summary() Summary {
 	s := e.Status()
 	out := Summary{
@@ -395,7 +420,7 @@ func (e *Engine) Summary() Summary {
 		VolumeQuote: s.Position.VolumeQuote, Stats: s.Stats,
 		Vwap: s.Position.Vwap, Vwap24h: s.Position.Vwap24h,
 		BestBid: s.BestBid, BestAsk: s.BestAsk, Mid: s.Mid, SkewBps: s.SkewBps, SkewMaxBps: s.Params.SkewBps,
-		Quotes: []OrderStatus{}, Taking: s.Taking, Stock: s.Stock,
+		Quotes: []OrderStatus{}, Taking: s.Taking, Stock: s.Stock, Cash: s.Cash,
 	}
 	if t := s.TopUp; t != nil && t.Available {
 		out.TopUp = &TopUpSummary{

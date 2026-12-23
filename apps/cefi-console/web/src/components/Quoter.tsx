@@ -659,6 +659,11 @@ function stockTitle(base: string, s: QuoterStock, topUpOn: boolean): string {
   return `${fmtQty(s.have, 4)} ${base} on CeFi, of ${fmtQty(s.target, 4)}: ${against}. ${topUp}`;
 }
 
+function cashTitle(quote: string, s: QuoterStock): string {
+  const against = s.basis === "maxQuoteAlloc" ? "Max quote to use" : `the value of ${s.basis === "topUpInventory" ? "the full inventory" : "the max position change"} (Max quote to use isn't set)`;
+  return `${fmtQty(s.have, 2)} ${quote} the book can bid with, of ${fmtQty(s.target, 2)}: ${against}. What its bids hold plus the free balance, which every book shares and counts in full`;
+}
+
 function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolean; onSelect: () => void }) {
   const pnl = netPnl(b);
   return (
@@ -680,10 +685,16 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
         </span>
       </div>
       <div className="num mt-1 flex items-center gap-3 text-[11px] text-muted">
-        <span title={`The bids hold ${fmtQty(b.heldQuote, 2)} of ${fmtQty(b.budgetQuote, 2)} ${b.market.quoteSymbol}`}>
-          {b.market.quoteSymbol}
-          <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
-        </span>
+        {b.cash ? (
+          <span className="whitespace-nowrap" title={`Cash: ${cashTitle(b.market.quoteSymbol, b.cash)}`}>
+            {b.market.quoteSymbol}
+            <StockPill s={b.cash} />
+          </span>
+        ) : (
+          <span title="Cash the book can bid with: shows once balances are in, against Max quote to use or the value of its target inventory. Set one of them">
+            {b.market.quoteSymbol} <span className="text-faint">—</span>
+          </span>
+        )}
         {b.stock ? (
           <span className="whitespace-nowrap" title={`Stock: ${stockTitle(b.market.baseSymbol, b.stock, !!b.topUp?.enabled)}`}>
             {b.market.baseSymbol}
@@ -1385,33 +1396,11 @@ function exitTitle(x: QuoterExit, position: number, mark: number | null): string
     .join("; ");
 }
 
-// How much of a budget the book's orders hold: green, yellow from 75%, red above 90%. Near the
-// top, the next order on that side may not fit.
-export function budgetTone(pct: number): "ok" | "warn" | "high" {
-  return pct > 90 ? "high" : pct >= 75 ? "warn" : "ok";
-}
-
 const PILL = "ml-1 inline-block min-w-11 rounded px-1 text-center text-[11px] font-medium";
 const TONE = { ok: "bg-buy-soft text-buy", warn: "bg-accent-soft text-accent", high: "bg-sell-soft text-sell" };
 
 function StockPill({ s }: { s: QuoterStock }) {
   return <span className={cx(PILL, TONE[stockTone(s)])}>{s.leftPct.toFixed(0)}%</span>;
-}
-
-function BudgetUse({ held, budget }: { held: string | undefined; budget: string | undefined }) {
-  const h = Number(held);
-  const b = Number(budget);
-  if (!(b > 0)) return <span className="ml-1 text-faint">—</span>;
-  const pct = (h / b) * 100;
-  const tone = budgetTone(pct);
-  return (
-    <span
-      className={cx(PILL, TONE[tone])}
-      title={tone === "ok" ? "of the budget in use" : tone === "warn" ? "75% or more in use" : "over 90% in use: new orders on this side may not fit"}
-    >
-      {pct.toFixed(0)}%
-    </span>
-  );
 }
 
 function BalancesCard({ s }: { s: QuoterStatus }) {
@@ -1420,11 +1409,17 @@ function BalancesCard({ s }: { s: QuoterStatus }) {
   const quote = s.market.quoteSymbol;
   return (
     <Card title="Budget">
-      <Row
-        label={`${quote} in bids`}
-        title={`${quote} the bids hold now, out of what they may hold: what they hold plus the shared free balance, capped by Max quote to use`}
-      >
-        {fmtQty(b.heldQuote, 2)} / {fmtQty(b.budgetQuote, 2)} <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
+      <Row label={`${quote} cash`} title={s.cash ? cashTitle(quote, s.cash) : "What the book can bid with, against Max quote to use or the value of its target inventory: shows once balances are in"}>
+        {s.cash ? (
+          <>
+            {fmtQty(s.cash.have, 2)} / {fmtQty(s.cash.target, 2)} <StockPill s={s.cash} />
+          </>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
+      </Row>
+      <Row label={`${quote} in bids`} title={`${quote} the bids hold now, out of what they may hold: the cash above less 0.5% kept back for fees`}>
+        {fmtQty(b.heldQuote, 2)} / {fmtQty(b.budgetQuote, 2)}
       </Row>
       <Row
         label={`${base} stock`}
@@ -1441,11 +1436,8 @@ function BalancesCard({ s }: { s: QuoterStatus }) {
       <Row label={`${base} in asks`} title={`${base} the asks hold now, out of what they may hold. Near all of it is normal when stock is low`}>
         {fmtQty(b.heldBase, 4)} / {fmtQty(b.budgetBase, 4)}
       </Row>
-      <Row label={`Free ${quote}`} title="Unused in the ledger every book draws on">
-        {fmtUsd(Number(b.freeQuote))}
-      </Row>
-      <Row label={`Free ${base}`} title="Unused in the ledger every book draws on">
-        {fmtQty(b.freeBase, 4)}
+      <Row label="Free" title="Unused in the ledger every book draws on">
+        {fmtUsd(Number(b.freeQuote))} <span className="text-faint">/</span> {fmtQty(b.freeBase, 4)} {base}
       </Row>
       <Row label="Read">{b.readAt ? new Date(b.readAt).toLocaleTimeString() : "not yet"}</Row>
     </Card>

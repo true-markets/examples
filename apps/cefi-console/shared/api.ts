@@ -502,6 +502,7 @@ export interface QuoterStatus {
   // Buying the base asset back on DeFi. Older quoters don't send it.
   topUp?: QuoterTopUpView | null;
   stock?: QuoterStock; // as in the book list; absent for the same reasons
+  cash?: QuoterStock;
   // Selling into a CeFi bid over DeFi and buying back there. Older quoters don't send it.
   arb?: QuoterArbView | null;
   token?: QuoterToken;
@@ -792,15 +793,18 @@ export interface QuoterBookSummary {
   topUp?: QuoterTopUpSummary;
   // Absent until balances and the reference are in, with nothing to measure against, or from an older quoter.
   stock?: QuoterStock;
+  cash?: QuoterStock;
   arb?: QuoterArbView;
 }
 
 // A book's base asset on CeFi against its target inventory: the full inventory, or the max position
 // change when that isn't set. The same with top-ups on or off.
+// For the quote currency (cash): what the book can bid with, against its cap, or the value of that
+// target with no cap.
 export interface QuoterStock {
   have: string;
   target: string;
-  basis: "topUpInventory" | "maxPosition";
+  basis: "topUpInventory" | "maxPosition" | "maxQuoteAlloc";
   leftPct: number; // 0..100
   lowPct: number; // left at the top-up trigger
   refillPct: number; // left after a top-up
