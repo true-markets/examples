@@ -1292,7 +1292,7 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           {signedUsd(netPnl(p))}
         </Row>
       )}
-      {p.vwap !== undefined && <VwapRow label="VWAP total" v={p.vwap} s={s} />}
+      {p.vwap !== undefined && <VwapRow label={vwapLabel(p.vwap, p.since)} v={p.vwap} s={s} />}
       {p.vwap24h && <VwapRow label="VWAP 24h" v={p.vwap24h} s={s} />}
       {p.exit && (
         <Row label="Exit PnL" title={exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null)}>
@@ -1316,6 +1316,12 @@ function PositionCard({ s }: { s: QuoterStatus }) {
       </Row>
     </Card>
   );
+}
+
+// "VWAP total", or when it counts from if that's later than the position does.
+function vwapLabel(v: QuoterVwap | null, since: string): string {
+  if (!v || Date.parse(v.since) - Date.parse(since) < 60_000) return "VWAP total";
+  return `VWAP since ${new Date(v.since).toLocaleDateString([], { month: "short", day: "numeric" })}`;
 }
 
 // What the book bought and sold at on average, after fees, and the gap between: green when it sold

@@ -465,9 +465,9 @@ export interface QuoterStatus {
     limit?: QuoterPositionLimit | null;
     volumeBase: string;
     volumeQuote: string;
-    // Average buy and sell prices after fees since `since`, DeFi buys included; null when the quoter
-    // can't tell (state saved before it kept them). vwap24h is the same over the last day. Older
-    // quoters send neither.
+    // Average buy and sell prices after fees since `since`, DeFi buys included. Its since is later
+    // than the position's when the quoter began keeping them partway. vwap24h is the same over the
+    // last day. Null when the quoter can't tell; older quoters send neither.
     vwap?: QuoterVwap | null;
     vwap24h?: QuoterVwap | null;
     since: string;

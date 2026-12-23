@@ -102,7 +102,7 @@ func TestVwap24hWindow(t *testing.T) {
 }
 
 // The VWAPs carry across a restart. From a state file without them they're rebuilt from the
-// journal, or left out when it no longer holds every fill.
+// journal, or start again from what was held when it no longer holds every fill.
 func TestVwapsAcrossARestart(t *testing.T) {
 	desk := startDesk(t, newFake(map[string]string{"btc": "1", "usdc": "100000"}))
 	e := addBook(t, desk, "BTC-USDC", testParams())
@@ -138,7 +138,40 @@ func TestVwapsAcrossARestart(t *testing.T) {
 		}
 	}
 	p := restart(func(s *State) { old(s); s.Journal.Trades = s.Journal.Trades[1:] })
-	if p.Vwap != nil || p.Vwap24h == nil {
-		t.Fatalf("with a fill missing: %+v, 24h %+v", p.Vwap, p.Vwap24h)
+	if p.Vwap == nil || !p.Vwap.Since.After(p.Since) || p.Vwap.Sell != nil || !p.Vwap.Buy.Qty.Equal(p.Qty) || !p.Vwap.Buy.Price.Equal(p.AvgCost) {
+		t.Fatalf("with a fill missing: %+v", p.Vwap)
+	}
+}
+
+// A count that started late takes in what happens from then on, leaves out the fee of an earlier
+// fill, keeps its start across restarts, and starts with the PnL again after a reset.
+func TestVwapsCountedFromAnOldStateFile(t *testing.T) {
+	desk := startDesk(t, newFake(map[string]string{"btc": "1", "usdc": "100000"}))
+	e := addBook(t, desk, "BTC-USDC", testParams())
+	start := time.Now().Add(-48 * time.Hour)
+	upgraded := time.Now().Add(-time.Hour)
+	e.restoreState(BookState{Since: start, Position: PositionState{Qty: d("-2"), AvgCost: d("100"), RealizedPnl: d("50"), Fees: d("1"), VolumeBase: d("40")}}, upgraded)
+	fillBook(e, Buy, "1", "90")
+	e.AddFee(FeeAt{Side: Buy, Fee: d("0.5"), At: time.Now()})
+	e.AddFee(FeeAt{Side: Sell, Fee: d("3"), At: upgraded.Add(-time.Minute)})
+	p := e.Status().Position
+	if !p.Fees.Equal(d("4.5")) || !p.RealizedPnl.Equal(d("60")) {
+		t.Fatalf("PnL %+v", p)
+	}
+	if v := p.Vwap; !v.Since.Equal(upgraded) || !v.Sell.Price.Equal(d("100")) || !v.Sell.Qty.Equal(d("2")) || !v.Buy.Price.Equal(d("90.5")) {
+		t.Fatalf("VWAPs %+v %+v since %s", v.Buy, v.Sell, v.Since)
+	}
+	raw, _ := json.Marshal(e.saveState())
+	var again BookState
+	if err := json.Unmarshal(raw, &again); err != nil {
+		t.Fatal(err)
+	}
+	e.restoreState(again, time.Now())
+	if v := e.Status().Position.Vwap; !v.Since.Equal(upgraded) || !v.Buy.Price.Equal(d("90.5")) {
+		t.Fatalf("after another restart %+v since %s", v.Buy, v.Since)
+	}
+	e.ResetPosition(ResetParts{PnL: true})
+	if p := addsUp(t, "PnL reset", e, "95"); !p.Vwap.Since.Equal(p.Since) {
+		t.Fatalf("after a reset the VWAPs count from %s, the PnL from %s", p.Vwap.Since, p.Since)
 	}
 }

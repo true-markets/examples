@@ -221,7 +221,7 @@ function BookTable({ rows, onOpen }: { rows: OpenPnlRow[]; onOpen: (symbol: stri
           id: "vwap",
           header: "VWAP total",
           size: 200,
-          ...num("VWAP total (buy / sell)", VWAP_TITLE + "Since the book started counting or its PnL was last reset"),
+          ...num("VWAP total (buy / sell)", VWAP_TITLE + "Since the book started counting or its PnL was last reset, or since the quoter began keeping these if that's later: hover a figure for when"),
           cell: (c) => <Vwap v={c.row.original.vwap} r={c.row.original} />,
         }),
         col.accessor((r) => r.inventory?.lean, {

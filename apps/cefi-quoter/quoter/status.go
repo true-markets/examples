@@ -61,8 +61,8 @@ type PositionStatus struct {
 	Limit       *PositionLimit  `json:"limit"`
 	VolumeBase  decimal.Decimal `json:"volumeBase"`
 	VolumeQuote decimal.Decimal `json:"volumeQuote"`
-	// Vwap is the average buy and sell price after fees since Since, DeFi buys included; nil when
-	// it isn't known (a state file from before it was kept). Vwap24h is the same over the last day.
+	// Vwap is the average buy and sell price after fees, DeFi buys included, since Since, or since
+	// the quoter began keeping it if that's later. Vwap24h is the same over the last day.
 	Vwap    *Vwap `json:"vwap"`
 	Vwap24h *Vwap `json:"vwap24h"`
 	// Since is when the position started counting: the book's first start, or its last reset.

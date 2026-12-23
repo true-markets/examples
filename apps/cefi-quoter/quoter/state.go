@@ -120,7 +120,7 @@ func (e *Engine) restoreState(s BookState, savedAt time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := s.Position
-	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote, sides: e.restoredSides(p, s.Since)}
+	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote, sides: e.restoredSides(p, s.Since, savedAt)}
 	e.stats = s.Stats
 	e.topUp.stranded = s.TopUpStranded
 	if !s.Since.IsZero() {

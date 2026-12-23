@@ -25,6 +25,9 @@ type sideTotals struct {
 	Sold        decimal.Decimal `json:"sold"`
 	SoldQuote   decimal.Decimal `json:"soldQuote"`
 	SellFees    decimal.Decimal `json:"sellFees"`
+	// Since is when the count starts, if that's later than the position's own start: what was held
+	// then counts at its average cost, and what had been made by then isn't in it (see restoredSides).
+	Since time.Time `json:"since,omitzero"`
 }
 
 func (s *sideTotals) add(side Side, qty, quote decimal.Decimal) {
@@ -109,8 +112,9 @@ func (j *Journal) SideTotals(symbol string, since time.Time) (sideTotals, time.T
 
 // restoredSides is the buy and sell totals for a position from the state file. A file from before
 // they were saved has them rebuilt from the journal, if the journal still holds every fill the
-// position counted; otherwise they're nil, until the book's PnL is next reset.
-func (e *Engine) restoredSides(p PositionState, since time.Time) *sideTotals {
+// position counted. Otherwise the count starts where that file left off, with what was held then
+// at its average cost.
+func (e *Engine) restoredSides(p PositionState, since, savedAt time.Time) *sideTotals {
 	if p.Sides != nil {
 		s := *p.Sides
 		return &s
@@ -120,16 +124,21 @@ func (e *Engine) restoredSides(p PositionState, since time.Time) *sideTotals {
 		s, _ = e.journal.SideTotals(e.market.Symbol, since)
 	}
 	if !s.Bought.Add(s.Sold).Equal(p.VolumeBase) || !s.Bought.Sub(s.Sold).Equal(p.Qty) {
-		return nil
+		s = sideTotals{Since: savedAt}
+		s.addHeld(p.Qty, p.AvgCost)
 	}
 	return &s
 }
 
-// vwapsLocked is the book's VWAPs since its PnL last started from zero (nil when unknown), and
-// over the last day of that.
+// vwapsLocked is the book's VWAPs since its PnL last started from zero, or since they could first
+// be counted, and over the last day.
 func (e *Engine) vwapsLocked(now time.Time) (all, recent *Vwap) {
 	if e.pos.sides != nil {
-		all = e.pos.sides.vwap(e.since)
+		since := e.since
+		if s := e.pos.sides.Since; s.After(since) {
+			since = s
+		}
+		all = e.pos.sides.vwap(since)
 	}
 	if e.journal != nil {
 		from := now.Add(-vwapWindow)

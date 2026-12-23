@@ -277,7 +277,11 @@ func (e *Engine) OnDepth(update string, d tm.Depth, seqnum string) bool {
 // position was last reset isn't counted in it, so neither is its fee.
 func (e *Engine) AddFee(f FeeAt) {
 	e.mu.Lock()
-	if !f.At.Before(e.since) {
+	switch s := e.pos.sides; {
+	case f.At.Before(e.since):
+	case s != nil && f.At.Before(s.Since):
+		e.pos.fees = e.pos.fees.Add(f.Fee) // the VWAPs started counting after this fill
+	default:
 		e.pos.addFee(f.Side, f.Fee)
 	}
 	e.mu.Unlock()
@@ -951,7 +955,7 @@ type position struct {
 	fees     decimal.Decimal // in quote: what the exchange charged for the fills counted here
 	volBase  decimal.Decimal
 	volQuote decimal.Decimal
-	sides    *sideTotals // bought and sold apart, for the VWAPs; nil when an old state file didn't say
+	sides    *sideTotals // bought and sold apart, for the VWAPs
 }
 
 func (p *position) addFee(side Side, fee decimal.Decimal) {
