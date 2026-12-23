@@ -22,6 +22,7 @@ type Status struct {
 	SkewBps   float64          `json:"skewBps"`
 	Position  PositionStatus   `json:"position"`
 	Balances  BalanceStatus    `json:"balances"`
+	Stock     *Stock           `json:"stock,omitempty"` // the base asset on CeFi against the target; nil until it can be told
 	Orders    []OrderStatus    `json:"orders"`
 	Targets   []Target         `json:"targets"`
 	Stats     Stats            `json:"stats"`
@@ -134,6 +135,7 @@ func (e *Engine) Status() Status {
 		Warnings: []string{},
 		Taking:   e.takeView,
 		Fees:     e.feesLocked(e.params),
+		Stock:    e.stockLocked(),
 		TopUp:    e.topUpViewLocked(),
 		Arb:      e.arbViewLocked(),
 	}
@@ -362,9 +364,7 @@ type Stock struct {
 	RefillPct float64 `json:"refillPct"`
 }
 
-func (e *Engine) stock() *Stock {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *Engine) stockLocked() *Stock {
 	if e.ref == nil || !e.ref.Mid.IsPositive() || !e.ledger.Fetched(e.market.BaseAssetID) {
 		return nil
 	}
@@ -395,7 +395,7 @@ func (e *Engine) Summary() Summary {
 		VolumeQuote: s.Position.VolumeQuote, Stats: s.Stats,
 		Vwap: s.Position.Vwap, Vwap24h: s.Position.Vwap24h,
 		BestBid: s.BestBid, BestAsk: s.BestAsk, Mid: s.Mid, SkewBps: s.SkewBps, SkewMaxBps: s.Params.SkewBps,
-		Quotes: []OrderStatus{}, Taking: s.Taking, Stock: e.stock(),
+		Quotes: []OrderStatus{}, Taking: s.Taking, Stock: s.Stock,
 	}
 	if t := s.TopUp; t != nil && t.Available {
 		out.TopUp = &TopUpSummary{

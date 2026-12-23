@@ -653,11 +653,10 @@ function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?:
   );
 }
 
-function stockTitle(b: QuoterBookSummary, s: QuoterStock): string {
-  const base = b.market.baseSymbol;
+function stockTitle(base: string, s: QuoterStock, topUpOn: boolean): string {
   const against = s.basis === "topUpInventory" ? "the full inventory" : "the max position change (Full inventory isn't set)";
-  const topUp = b.topUp?.enabled ? `A top-up is due at ${s.lowPct}% and refills to ${s.refillPct}%.` : "Top-up is off, so only the bids refill it.";
-  return `${fmtQty(s.have, 4)} ${base} on CeFi, of ${fmtQty(s.target, 4)}: ${against}. ${topUp} The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${base}`;
+  const topUp = topUpOn ? `A top-up is due at ${s.lowPct}% and refills to ${s.refillPct}%.` : "Top-up is off, so only the bids refill it.";
+  return `${fmtQty(s.have, 4)} ${base} on CeFi, of ${fmtQty(s.target, 4)}: ${against}. ${topUp}`;
 }
 
 function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolean; onSelect: () => void }) {
@@ -686,9 +685,9 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
           <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
         </span>
         {b.stock ? (
-          <span className="whitespace-nowrap" title={stockTitle(b, b.stock)}>
+          <span className="whitespace-nowrap" title={`Stock: ${stockTitle(b.market.baseSymbol, b.stock, !!b.topUp?.enabled)}`}>
             {b.market.baseSymbol}
-            <span className={cx(PILL, TONE[stockTone(b.stock)])}>{b.stock.leftPct.toFixed(0)}% left</span>
+            <StockPill s={b.stock} />
           </span>
         ) : (
           <span title="Stock left on CeFi: shows once balances and the reference are in, against Full inventory or the max position change. Set one of them">
@@ -1395,6 +1394,10 @@ export function budgetTone(pct: number): "ok" | "warn" | "high" {
 const PILL = "ml-1 inline-block min-w-11 rounded px-1 text-center text-[11px] font-medium";
 const TONE = { ok: "bg-buy-soft text-buy", warn: "bg-accent-soft text-accent", high: "bg-sell-soft text-sell" };
 
+function StockPill({ s }: { s: QuoterStock }) {
+  return <span className={cx(PILL, TONE[stockTone(s)])}>{s.leftPct.toFixed(0)}%</span>;
+}
+
 function BudgetUse({ held, budget }: { held: string | undefined; budget: string | undefined }) {
   const h = Number(held);
   const b = Number(budget);
@@ -1418,13 +1421,25 @@ function BalancesCard({ s }: { s: QuoterStatus }) {
   return (
     <Card title="Budget">
       <Row
-        label={quote}
+        label={`${quote} in bids`}
         title={`${quote} the bids hold now, out of what they may hold: what they hold plus the shared free balance, capped by Max quote to use`}
       >
         {fmtQty(b.heldQuote, 2)} / {fmtQty(b.budgetQuote, 2)} <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
       </Row>
-      <Row label={base} title={`${base} the asks hold now, out of what they may hold`}>
-        {fmtQty(b.heldBase, 4)} / {fmtQty(b.budgetBase, 4)} <BudgetUse held={b.heldBase} budget={b.budgetBase} />
+      <Row
+        label={`${base} stock`}
+        title={s.stock ? stockTitle(base, s.stock, !!s.topUp?.enabled) : "On CeFi, against Full inventory or the max position change: shows once balances and the reference are in"}
+      >
+        {s.stock ? (
+          <>
+            {fmtQty(s.stock.have, 4)} / {fmtQty(s.stock.target, 4)} <StockPill s={s.stock} />
+          </>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
+      </Row>
+      <Row label={`${base} in asks`} title={`${base} the asks hold now, out of what they may hold. Near all of it is normal when stock is low`}>
+        {fmtQty(b.heldBase, 4)} / {fmtQty(b.budgetBase, 4)}
       </Row>
       <Row label={`Free ${quote}`} title="Unused in the ledger every book draws on">
         {fmtUsd(Number(b.freeQuote))}

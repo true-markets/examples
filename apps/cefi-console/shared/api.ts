@@ -501,6 +501,7 @@ export interface QuoterStatus {
   fees?: QuoterFees;
   // Buying the base asset back on DeFi. Older quoters don't send it.
   topUp?: QuoterTopUpView | null;
+  stock?: QuoterStock; // as in the book list; absent for the same reasons
   // Selling into a CeFi bid over DeFi and buying back there. Older quoters don't send it.
   arb?: QuoterArbView | null;
   token?: QuoterToken;
