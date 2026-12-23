@@ -57,20 +57,11 @@ func TestPlanTopUp(t *testing.T) {
 		t.Fatalf("under $1: %+v %q", plan, blocker)
 	}
 
-	// The max size, the room under the max position change and free USDC each cap it.
+	// The max size and free USDC each cap it.
 	x := in
 	x.Params.TopUpMaxSize = d("0.002")
 	if plan, _, _ := planTopUp(x); !plan.Qty.Equal(d("0.002")) {
 		t.Fatalf("max size: %+v", plan)
-	}
-	x = in
-	x.Position = d("0.007")
-	if plan, _, _ := planTopUp(x); !plan.Qty.Equal(d("0.003")) {
-		t.Fatalf("position room: %+v", plan)
-	}
-	x.Position = d("0.01")
-	if plan, _, blocker := planTopUp(x); plan != nil || !strings.Contains(blocker, "max position change") {
-		t.Fatalf("no position room: %+v %q", plan, blocker)
 	}
 	x = in
 	x.FreeQuote = d("150")
@@ -78,7 +69,7 @@ func TestPlanTopUp(t *testing.T) {
 		t.Fatalf("free USDC: %+v", plan)
 	}
 	x.FreeQuote = d("0.5")
-	if _, _, blocker := planTopUp(x); blocker != "no free USDC to pay for a top-up" {
+	if _, _, blocker := planTopUp(x); !strings.HasPrefix(blocker, "no free USDC to pay for a top-up") {
 		t.Fatalf("no USDC: %q", blocker)
 	}
 	// Nothing to measure against until the full inventory is set.
@@ -384,7 +375,7 @@ func TestSummaryStock(t *testing.T) {
 // Cash is measured like stock: what the book can bid with, its own bids' holds included, against its
 // cap, or the value of its target inventory with no cap.
 func TestSummaryCash(t *testing.T) {
-	fx := newFake(map[string]string{"btc": "1", "usdc": "60"})
+	fx := newFake(map[string]string{"btc": "0.002", "usdc": "60"})
 	desk := startDesk(t, fx)
 	p := topUpParams()
 	p.TopUp, p.TopUpInventory, p.MaxQuoteAlloc = false, d("0.002"), d("80")

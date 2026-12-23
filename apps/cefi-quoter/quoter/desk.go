@@ -95,6 +95,8 @@ type DeskConfig struct {
 	// quotes across every book.
 	Defi             DefiVenue
 	DefiQuotesPerMin int
+	// QuoteReserve is the USDC no book may touch (Settings).
+	QuoteReserve decimal.Decimal
 	// SaveState stores position, PnL, activity and the trade journal, so a restart picks up where
 	// this run left off (see state.go). Optional.
 	SaveState func(State) error
@@ -193,6 +195,7 @@ func NewDesk(cfg DeskConfig) *Desk {
 		tokens:       map[string]reference.TokenMultiplier{},
 		tokenKick:    make(chan struct{}, 1),
 	}
+	d.ledger.SetReserve(cfg.QuoteReserve)
 	d.setCatalog(cfg.Catalog)
 	d.catalogDue = time.Now().Add(catalogEvery)
 	for _, c := range []string{ConnDropCopy, ConnMarket, ConnReference} {
@@ -548,7 +551,7 @@ func (d *Desk) UpdateParams(symbol string, patch []byte) (Params, error) {
 }
 
 func (d *Desk) settingsLocked() Settings {
-	return Settings{OrderRate: d.cfg.OrderRate, OrderRatePerMin: d.cfg.OrderRatePerMin, DefiQuotesPerMin: d.cfg.DefiQuotesPerMin}
+	return Settings{QuoteReserve: d.cfg.QuoteReserve, OrderRate: d.cfg.OrderRate, OrderRatePerMin: d.cfg.OrderRatePerMin, DefiQuotesPerMin: d.cfg.DefiQuotesPerMin}
 }
 
 // Settings are the quoter-wide settings in force.
@@ -570,11 +573,16 @@ func (d *Desk) UpdateSettings(patch []byte) (Settings, error) {
 	}
 	d.cfg.OrderRate, d.cfg.OrderRatePerMin = next.OrderRate, next.OrderRatePerMin
 	d.pacer.SetLimits(next.OrderRate, next.OrderRatePerMin)
+	d.cfg.QuoteReserve = next.QuoteReserve
+	d.ledger.SetReserve(next.QuoteReserve)
 	d.cfg.DefiQuotesPerMin = next.DefiQuotesPerMin
 	d.defi.SetLimit(next.DefiQuotesPerMin)
 	d.mu.Unlock()
+	if next.QuoteReserve.Equal(cur.QuoteReserve) {
+		next.QuoteReserve = cur.QuoteReserve
+	}
 	if next != cur {
-		d.log.Info("quoter settings changed", "orderRateLimit", next.OrderRate, "orderRateLimitPerMin", next.OrderRatePerMin, "defiQuotesPerMin", next.DefiQuotesPerMin)
+		d.log.Info("quoter settings changed", "quoteReserve", next.QuoteReserve, "orderRateLimit", next.OrderRate, "orderRateLimitPerMin", next.OrderRatePerMin, "defiQuotesPerMin", next.DefiQuotesPerMin)
 	}
 	d.save()
 	return next, nil

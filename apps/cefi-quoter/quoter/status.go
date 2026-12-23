@@ -74,7 +74,12 @@ type PositionStatus struct {
 
 // PositionLimit is how far the position may still move each way under the max position change.
 type PositionLimit struct {
-	Max      decimal.Decimal `json:"max"`      // in base
+	Max decimal.Decimal `json:"max"` // in base
+	// Target says it's measured from the quoting inventory (Exposure), Off being how far over (+) or
+	// under (-) it the book is; else from where the position started. Ratio is what the skew follows.
+	Target   bool            `json:"target"`
+	Off      decimal.Decimal `json:"off"`
+	Ratio    float64         `json:"ratio"`
 	BuyRoom  decimal.Decimal `json:"buyRoom"`  // more it may buy
 	SellRoom decimal.Decimal `json:"sellRoom"` // more it may sell
 }
@@ -82,6 +87,9 @@ type PositionLimit struct {
 // BalanceStatus is this book's view of the shared balances. Free is shared by every book on the
 // asset; Budget and Held are this book's own.
 type BalanceStatus struct {
+	// Kept is what no order may use: the minimum inventory, and the USDC reserve. Free leaves it out.
+	KeptBase    decimal.Decimal `json:"keptBase"`
+	KeptQuote   decimal.Decimal `json:"keptQuote"`
 	FreeBase    decimal.Decimal `json:"freeBase"`
 	FreeQuote   decimal.Decimal `json:"freeQuote"`
 	BudgetBase  decimal.Decimal `json:"budgetBase"`
@@ -152,13 +160,8 @@ func (e *Engine) Status() Status {
 		s.Warnings = append(s.Warnings, "the modify threshold is wider than the spread, so an order can lag its target by more than the spread and sit on the wrong side of the mid; lower modifyThresholdBps or widen spreadBps")
 	}
 	if e.params.TopUp && (e.defi != nil || e.params.TopUpBook) {
-		full, limit := e.params.TopUpInventory, e.params.MaxPosition
-		sold := full.Mul(decimal.NewFromFloat(e.params.TopUpTriggerPct / 100))
-		switch {
-		case !full.IsPositive():
-			s.Warnings = append(s.Warnings, "the top-up is on but buys nothing until topUpInventory says how much inventory is full")
-		case limit.IsPositive() && sold.GreaterThan(limit):
-			s.Warnings = append(s.Warnings, fmt.Sprintf("the asks stop at the max position change before a full inventory runs down to the top-up trigger; raise maxPosition to at least %s or lower topUpInventory", sold))
+		if !e.params.TopUpInventory.IsPositive() {
+			s.Warnings = append(s.Warnings, "the top-up is on but buys nothing until topUpInventory says how much inventory to quote with")
 		}
 	}
 	p := e.pos
@@ -169,15 +172,10 @@ func (e *Engine) Status() Status {
 	}
 	s.Position.Exit = e.exitLocked(orders)
 	if e.ref != nil && e.ref.Mid.IsPositive() {
-		if max := e.params.InBase(e.ref.Mid).MaxPosition; max.IsPositive() {
-			s.Position.Limit = &PositionLimit{
-				Max:      max,
-				BuyRoom:  decimal.Max(max.Sub(p.qty), decimal.Zero),
-				SellRoom: decimal.Max(max.Add(p.qty), decimal.Zero),
-			}
-		}
+		s.Position.Limit = e.positionLimitLocked()
 	}
 	s.Balances = BalanceStatus{
+		KeptBase: e.ledger.Kept(e.market.BaseAssetID), KeptQuote: e.ledger.Kept(e.market.QuoteAssetID),
 		FreeBase: e.ledger.Free(e.market.BaseAssetID), FreeQuote: e.ledger.Free(e.market.QuoteAssetID),
 		BudgetBase: e.budgetBase, BudgetQuote: e.budgetQuote,
 	}
@@ -209,6 +207,24 @@ func (e *Engine) Status() Status {
 		}
 	}
 	return s
+}
+
+func (e *Engine) positionLimitLocked() *PositionLimit {
+	p := e.params.InBase(e.ref.Mid)
+	x := e.exposureLocked(p)
+	if !x.Target && !p.MaxPosition.IsPositive() {
+		return nil
+	}
+	l := &PositionLimit{Max: p.MaxPosition, Target: x.Target, Off: x.Off, Ratio: x.Ratio}
+	if x.BuyRoom != nil {
+		l.BuyRoom = *x.BuyRoom
+	}
+	if x.SellRoom != nil {
+		l.SellRoom = *x.SellRoom
+	} else {
+		l.SellRoom = e.workingStockLocked(p) // only running out stops the asks
+	}
+	return l
 }
 
 // exitLocked prices closing the position against the exchange's book, leaving out the book's own
@@ -268,7 +284,8 @@ func (e *Engine) emptySideReasonLocked(side Side, mid decimal.Decimal) string {
 	if p.QuoteSize.LessThan(minSize) {
 		return fmt.Sprintf("quoteSize %s %s is under one minimum order (%s) at this price; raise it to at least %s", set.QuoteSize, unit, minText, least)
 	}
-	if p.MaxPosition.IsPositive() {
+	x := e.exposureLocked(p)
+	if p.MaxPosition.IsPositive() && !x.Target {
 		if p.MaxPosition.LessThan(minSize) {
 			return fmt.Sprintf("max position change %s %s is less than one minimum order (%s) at this price, so no level fits under it; raise it to at least %s", set.MaxPosition, unit, minText, least)
 		}
@@ -277,11 +294,17 @@ func (e *Engine) emptySideReasonLocked(side Side, mid decimal.Decimal) string {
 			room = p.MaxPosition.Add(e.pos.qty)
 		}
 		if room.LessThan(minSize) {
-			return fmt.Sprintf("the max position change is reached (%s %s bought minus sold since %s, limit ±%s %s); reset the position to count from here", e.pos.qty, base, e.since.Local().Format("Jan 2 15:04"), set.MaxPosition, unit)
+			return fmt.Sprintf("the max position change is reached (%s %s bought minus sold since %s, limit ±%s %s); it quotes again once the other side fills. To quote sooner, set Quoting inventory, so the book is measured by what it holds, or raise the limit", e.pos.qty, base, e.since.Local().Format("Jan 2 15:04"), set.MaxPosition, unit)
 		}
+	}
+	if side == Buy && x.BuyRoom != nil && x.BuyRoom.LessThan(minSize) {
+		return fmt.Sprintf("the book has %s %s over its quoting inventory, the most it may (max position change %s %s)", x.Off, base, set.MaxPosition, unit)
 	}
 	if side == Buy && e.budgetQuote.LessThan(minSize.Mul(mid)) {
 		return fmt.Sprintf("the bids may hold %s %s, under one minimum order (about $%s); add %s or raise maxQuoteAlloc", e.budgetQuote.StringFixed(2), QuoteUnit(quote), minUSD, quote)
+	}
+	if side == Sell && p.MinInventory.IsPositive() && e.workingStockLocked(p).LessThan(minSize) {
+		return fmt.Sprintf("only the %s %s it always keeps is left (minInventory)", p.MinInventory.StringFixed(6), base)
 	}
 	if side == Sell && e.budgetBase.LessThan(minSize) {
 		return fmt.Sprintf("the asks may hold %s %s, under one minimum order (%s %s); add %s or raise the base allocation", e.budgetBase, base, minSize, base, base)
@@ -359,7 +382,8 @@ type TopUpSummary struct {
 // Stock is a book's base asset on CeFi against its target inventory: topUpInventory, or with that
 // unset the max position change, which is what a flat book needs to go on selling up to its limit.
 type Stock struct {
-	Have    decimal.Decimal `json:"have"`
+	Have    decimal.Decimal `json:"have"` // over what's kept
+	Kept    decimal.Decimal `json:"kept"` // of the base asset, whatever happens (minInventory)
 	Target  decimal.Decimal `json:"target"`
 	Basis   string          `json:"basis"`   // the parameter Target is from
 	LeftPct float64         `json:"leftPct"` // 0 to 100
@@ -377,12 +401,12 @@ func (e *Engine) stockLocked() *Stock {
 	if !p.TopUpInventory.IsPositive() {
 		p.TopUpInventory, basis = p.MaxPosition, "maxPosition"
 	}
-	have := e.ledger.Inventory(e.market.BaseAssetID)
+	have := e.workingStockLocked(p)
 	gone := inventoryGone(p, have)
 	if gone == nil {
 		return nil // neither is set
 	}
-	return &Stock{Have: have, Target: p.TopUpInventory, Basis: basis, LeftPct: 100 - *gone, LowPct: 100 - p.TopUpTriggerPct, RefillPct: 100 - p.TopUpTargetPct}
+	return &Stock{Have: have, Kept: decimal.Min(p.MinInventory, e.ledger.Inventory(e.market.BaseAssetID)), Target: p.TopUpInventory, Basis: basis, LeftPct: 100 - *gone, LowPct: 100 - p.TopUpTriggerPct, RefillPct: 100 - p.TopUpTargetPct}
 }
 
 // cashLocked is what the book can bid with, what its bids hold plus what's free in the shared ledger

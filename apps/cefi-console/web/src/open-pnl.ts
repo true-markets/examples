@@ -51,9 +51,9 @@ export interface OpenPnlRow {
     levels: number;
     topOnly: boolean;
   } | null;
-  // The inventory against the max position change: lean is position over max (−1 the limit short,
-  // +1 long), used its size, left how much further it may go the way it's going.
-  inventory: { lean: number; used: number; left: number; leftUsd: number | null; max: number; buyRoom: number; sellRoom: number } | null;
+  // How far the inventory is from what it should be (QuoterPositionLimit): lean from −1 to +1, used its
+  // size, left how much further it may go the way it's going.
+  inventory: { target: boolean; lean: number; used: number; left: number; leftUsd: number | null; max: number; buyRoom: number; sellRoom: number } | null;
 }
 
 export interface OpenPnlTotal {
@@ -107,10 +107,12 @@ export function openPnl(d: QuoterDeskStatus): OpenPnl {
     let inventory: OpenPnlRow["inventory"] = null;
     if (b.limit) {
       const max = Number(b.limit.max);
-      // Long uses up what it may still buy; short, what it may still sell.
-      const left = Number(position >= 0 ? b.limit.buyRoom : b.limit.sellRoom);
-      const lean = max > 0 ? position / max : 0;
+      const target = b.limit.target === true;
+      const lean = b.limit.ratio ?? (max > 0 ? position / max : 0);
+      // Over uses up what it may still buy; under, what it may still sell.
+      const left = Number((target ? lean : position) >= 0 ? b.limit.buyRoom : b.limit.sellRoom);
       inventory = {
+        target,
         lean,
         used: Math.abs(lean),
         left,

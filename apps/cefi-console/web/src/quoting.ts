@@ -122,7 +122,7 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
   };
 }
 
-// A book's top-up for the quoting table: a bar of how much of its full inventory is gone (0 to 1)
+// A book's top-up for the quoting table: a bar of how much of its quoting inventory is gone (0 to 1)
 // with the trigger marked, and one short line of what it's doing.
 //   off      top-ups are off for the book
 //   below    enough inventory left
@@ -150,7 +150,7 @@ const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi"
 export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge {
   const gone = Math.max(0, Math.min(1, (t.gonePct ?? 0) / 100));
   const trigger = Math.max(0, Math.min(1, t.triggerPct / 100));
-  const goneText = t.gonePct === null ? "inventory not known" : `${Math.round(t.gonePct)}% of the full inventory gone, trigger ${t.triggerPct}%`;
+  const goneText = t.gonePct === null ? "inventory not known" : `${Math.round(t.gonePct)}% of the quoting inventory gone, trigger ${t.triggerPct}%`;
   const lines = [goneText];
   if (t.blocker) lines.push(t.blocker);
   if (t.last) {

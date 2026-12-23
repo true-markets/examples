@@ -105,6 +105,7 @@ func TestTakeoutNeedsTheEdgePlusTheTakerFee(t *testing.T) {
 	// Flat, takeout on, 25 bps take edge, 5 bps taker fee: the ask must sit 30 bps under fair.
 	in := longBook("49000")
 	in.Position, in.AvgCost = d("0"), d("0")
+	in.Exposure = exposureOf(in.Params, in.Position, d("0"))
 	in.Params.Takeout, in.Params.TakerFeeBps = true, 5
 	in.BestAsk = dp("49855") // 29 bps under 50000
 	view, got := evaluateTakes(in)

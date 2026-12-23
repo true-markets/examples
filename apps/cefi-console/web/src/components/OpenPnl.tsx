@@ -390,7 +390,7 @@ function Inventory({ r, left }: { r: OpenPnlRow; left?: boolean }) {
     );
   return (
     <span className="flex items-center gap-2">
-      <InventoryBar lean={x.lean} max={x.max} buyRoom={x.buyRoom} sellRoom={x.sellRoom} base={r.base} />
+      <InventoryBar lean={x.lean} target={x.target} max={x.max} buyRoom={x.buyRoom} sellRoom={x.sellRoom} base={r.base} />
       {left && x.lean !== 0 && <span className="shrink-0 text-[11px] text-faint">{x.leftUsd === null ? fmtQty(x.left, 6) : fmtMoney(x.leftUsd)} left</span>}
     </span>
   );

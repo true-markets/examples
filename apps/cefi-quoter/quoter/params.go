@@ -26,8 +26,9 @@ type Params struct {
 	QuoteSize          decimal.Decimal `json:"quoteSize" param:"Quote size|size|Size of the first level|0|"`
 	LevelSizeMult      float64         `json:"levelSizeMult" param:"Level size multiplier|x|Each level further out is this many times the size of the one inside it|0.1|10"`
 	ModifyThresholdBps float64         `json:"modifyThresholdBps" param:"Modify threshold|bps|Leave an order alone until its target price moves at least this far. Lower is tighter tracking, higher is fewer modifies|0|1000"`
-	MaxPosition        decimal.Decimal `json:"maxPosition" group:"Inventory and funds" param:"Max position change|size|How far this book may move your holdings from where they were when it started counting: what it has bought minus what it has sold since then, long or short. A side stops quoting at the limit. The count carries across restarts and starts again from 0 when you reset the book's position. 0 turns the limit and skew off|0|"`
-	SkewBps            float64         `json:"skewBps" param:"Inventory skew|bps|How far to shift the mid toward getting flat when the position is at its limit (scaled in between)|0|1000"`
+	MaxPosition        decimal.Decimal `json:"maxPosition" group:"Inventory and funds" param:"Max position change|size|How much this book may hold over its Quoting inventory before the bids stop: the most a falling market can leave you with on top of it. The asks aren't limited by it. With no Quoting inventory set, it's how far the book may move your holdings either way from where they were when it started counting (bought minus sold), and a side stops at the limit. 0 is no limit|0|"`
+	MinInventory       decimal.Decimal `json:"minInventory" param:"Always keep|size|Base asset you want to hold whatever happens: the quoter never offers or sells it, and tops up on top of it. For a long-term holding. Set in dollars, it's fewer units as the price rises. Books on the same asset share its balance, so the most any of them keeps holds for all. 0 keeps none|0|"`
+	SkewBps            float64         `json:"skewBps" param:"Inventory skew|bps|How far to shift the mid toward the inventory this book should have: up with nothing left of the Quoting inventory, down with the Max position change over it, scaled in between. With no Quoting inventory, toward where it started|0|1000"`
 	MaxQuoteAlloc      decimal.Decimal `json:"maxQuoteAlloc" param:"Max quote to use|quote|Most of the quote currency the bids may hold at once. 0 means all of the free balance|0|"`
 	MaxBaseAlloc       decimal.Decimal `json:"maxBaseAlloc" param:"Max base to use|size|Most of the base asset the asks may hold at once. 0 means all of the free balance|0|"`
 	RefStaleMs         int             `json:"refStaleMs" group:"Safety and pacing" param:"Reference stale after|ms|Pull every quote if the reference price is older than this|500|60000"`
@@ -51,15 +52,16 @@ type Params struct {
 	TakeCoolDownMs      int             `json:"takeCoolDownMs" param:"Take cool-down|ms|Least time between two takes on this book, so one move isn't chased over and over|0|600000"`
 
 	// Top-up: refilling the base asset, from DeFi or the CeFi asks, when CeFi runs low on it. See topup.go.
-	TopUp              bool            `json:"topUp" group:"Top-up" param:"Top-up||When this book is low on its base asset or out of it, buy more on DeFi through the gateway and allocate it to CeFi, so the asks keep quoting. The asks are priced to pay for it: see Refill profit. What the position cost or sold at doesn't matter. Needs Full inventory||"`
+	TopUp              bool            `json:"topUp" group:"Top-up" param:"Top-up||When this book is low on its base asset or out of it, buy more on DeFi through the gateway and allocate it to CeFi, so the asks keep quoting. The asks are priced to pay for it: see Refill profit. What the position cost or sold at doesn't matter. Needs Quoting inventory||"`
 	TopUpBook          bool            `json:"topUpBook" param:"Also top up on CeFi||Price each top-up from other people's asks on the CeFi book too, taker fee included, and buy wherever it's cheaper. If DeFi can't sell (no quote left, too dear, not listed), buy what CeFi has within the max ask premium||"`
-	TopUpInventory     decimal.Decimal `json:"topUpInventory" param:"Full inventory|size|How much of the base asset on CeFi counts as fully stocked. The trigger and target are measured from it, against what the account really has on CeFi. Top-ups buy up to this times the target, so it bounds what they leave you holding. 0 buys nothing. With top-ups off it only sets what the stock shown for the book is measured against|0|"`
-	TopUpTriggerPct    float64         `json:"topUpTriggerPct" param:"Top-up trigger|%|Top up once this much of the full inventory is gone. 80 starts with a fifth left. The asks also shrink from here, to make what's left last|0|100"`
-	TopUpTargetPct     float64         `json:"topUpTargetPct" param:"Top-up target|%|Buy until only this much of the full inventory is gone. 30 refills to 70%. Keep it under the trigger|0|99"`
+	TopUpInventory     decimal.Decimal `json:"topUpInventory" param:"Quoting inventory|size|How much of the base asset this book should have to quote with, over what it always keeps. The skew leans toward it, the bids stop at the Max position change over it, and top-ups refill it: the trigger and target below are shares of it. Keep it to what a normal run of fills needs, as it rises and falls with the price. 0 measures the book from where it started instead, and tops up nothing|0|"`
+	TopUpTriggerPct    float64         `json:"topUpTriggerPct" param:"Top-up trigger|%|Top up once this much of the quoting inventory is gone. 80 starts with a fifth left. The asks also shrink from here, to make what's left last|0|100"`
+	TopUpTargetPct     float64         `json:"topUpTargetPct" param:"Top-up target|%|Buy until only this much of the quoting inventory is gone. 30 refills to 70%. Keep it under the trigger|0|99"`
 	TopUpMinProfitBps  float64         `json:"topUpMinProfitBps" param:"Refill profit|bps|With inventory at or under the top-up target, asks sit at least this far over what it costs to replace what they sell, after the buying and maker fees|0|10000"`
 	TopUpMaxPremiumBps float64         `json:"topUpMaxPremiumBps" param:"Max ask premium|bps|Don't top up when the ask that pays for it would sit further than this over the reference price: it costs too much. Replacement cost never pushes an ask past this either|0|10000"`
 	TopUpCheckSecs     int             `json:"topUpCheckSecs" param:"Top-up check every|s|Least time between two DeFi quotes for this book's top-up. DeFi quotes share one rate limit with every user of the gateway, so keep this long. At least 5 while top-ups are on|0|86400"`
 	TopUpMaxSize       decimal.Decimal `json:"topUpMaxSize" param:"Max top-up size|size|Largest single top-up. 0 means only the target limits it|0|"`
+	TopUpMaxLoss       decimal.Decimal `json:"topUpMaxLoss" param:"Max top-up loss a day|quote|Keeps top-ups from chasing a price that runs away: they buy back for more than the asks sold for, and book the difference. A top-up buys only as much as leaves this book's realized PnL over the last 24 hours, after fees, no worse than this loss; past it, top-ups wait and the bids refill it. 0 is no limit|0|"`
 
 	// DeFi arb: trading a CeFi bid over the DeFi price, or an ask under it, against DeFi. See
 	// arb.go. It shares the DeFi quote budget with the top-up, but has its own edge and interval.
@@ -85,7 +87,7 @@ func (p Params) InBase(price decimal.Decimal) Params {
 	}
 	if !price.IsPositive() {
 		// No price, no conversion: size nothing rather than misread dollars as coins.
-		p.QuoteSize, p.MaxPosition, p.MaxBaseAlloc, p.TakeMaxSize, p.TopUpMaxSize, p.TopUpInventory = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
+		p.QuoteSize, p.MaxPosition, p.MaxBaseAlloc, p.TakeMaxSize, p.TopUpMaxSize, p.TopUpInventory, p.MinInventory = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
 		return p
 	}
 	p.QuoteSize = p.QuoteSize.Div(price)
@@ -94,6 +96,7 @@ func (p Params) InBase(price decimal.Decimal) Params {
 	p.TakeMaxSize = p.TakeMaxSize.Div(price)
 	p.TopUpMaxSize = p.TopUpMaxSize.Div(price)
 	p.TopUpInventory = p.TopUpInventory.Div(price)
+	p.MinInventory = p.MinInventory.Div(price)
 	p.SizeUnit = SizeInBase
 	return p
 }

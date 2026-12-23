@@ -43,6 +43,7 @@ type takeInput struct {
 	Params    Params          // in base units (Params.InBase)
 	Mid       decimal.Decimal // the skewed mid
 	Position  decimal.Decimal // bought minus sold since start
+	Exposure  Exposure        // how far off its inventory the book is
 	AvgCost   decimal.Decimal // of the open position
 	BestBid   *decimal.Decimal
 	BestAsk   *decimal.Decimal
@@ -116,7 +117,7 @@ const blockedNoFunds = "no funds (pulls a quote first)"
 func evaluateSide(in takeInput, side Side, price *decimal.Decimal, extQty decimal.Decimal) TakeSide {
 	p := in.Params
 	flatten := isFlatten(side, in.Position)
-	ts := TakeSide{Side: side, Kind: Takeout, Enabled: p.Takeout, Price: price, Qty: extQty, ThresholdBps: takeThreshold(p, side, in.Position), FeeBps: p.TakerFeeBps}
+	ts := TakeSide{Side: side, Kind: Takeout, Enabled: p.Takeout, Price: price, Qty: extQty, ThresholdBps: takeThreshold(p, side, in), FeeBps: p.TakerFeeBps}
 	if flatten {
 		ts.Kind, ts.Enabled = ProfitTake, p.ProfitTaker
 	}
@@ -150,28 +151,36 @@ func isFlatten(side Side, position decimal.Decimal) bool {
 	return (side == Sell && position.IsPositive()) || (side == Buy && position.IsNegative())
 }
 
-// utilization is how much of the max position change the position uses, 0 to 1. Zero when the
-// limit is off.
-func utilization(p Params, position decimal.Decimal) float64 {
-	if !p.MaxPosition.IsPositive() {
-		return 0
+// pressing is how far off its inventory the book is in the direction a trade on side would push it
+// (building), 0 to 1: a buy presses when it's over, a sell when it's under. A flatten goes the other
+// way, so its measure is pressing on the opposite side.
+func pressing(side Side, x Exposure) float64 {
+	if side == Sell {
+		return max(-x.Ratio, 0)
 	}
-	return min(position.Abs().Div(p.MaxPosition).InexactFloat64(), 1)
+	return max(x.Ratio, 0)
+}
+
+func opposite(side Side) Side {
+	if side == Sell {
+		return Buy
+	}
+	return Sell
 }
 
 // takeThreshold is the net edge a take on this side needs. A profit take's falls from the take
 // edge to the flatten floor as the position fills up; a takeout's rises past the soft cap.
-func takeThreshold(p Params, side Side, position decimal.Decimal) float64 {
-	if isFlatten(side, position) {
+func takeThreshold(p Params, side Side, in takeInput) float64 {
+	if isFlatten(side, in.Position) {
 		floor := min(p.TakeFlattenFloorBps, p.TakeEdgeBps)
-		return p.TakeEdgeBps - utilization(p, position)*(p.TakeEdgeBps-floor)
+		return p.TakeEdgeBps - pressing(opposite(side), in.Exposure)*(p.TakeEdgeBps-floor)
 	}
-	return p.TakeEdgeBps + buildPressure(p, position)*takeBuildPenaltyBps
+	return p.TakeEdgeBps + buildPressure(side, in.Exposure)*takeBuildPenaltyBps
 }
 
 // buildPressure is 0 below the soft cap, 1 at the stop, and linear between.
-func buildPressure(p Params, position decimal.Decimal) float64 {
-	u := utilization(p, position)
+func buildPressure(side Side, x Exposure) float64 {
+	u := pressing(side, x)
 	switch {
 	case u <= takeBuildSoftCap:
 		return 0
@@ -207,16 +216,20 @@ func sizeTake(p Params, side Side, price, extQty decimal.Decimal, in takeInput) 
 	if flatten {
 		room = in.Position.Abs()
 	} else {
-		limit = limit.Mul(decimal.NewFromFloat(1 - buildPressure(p, in.Position)))
+		limit = limit.Mul(decimal.NewFromFloat(1 - buildPressure(side, in.Exposure)))
 		room = extQty // no limit set: only the book and the funds bound it
-		if p.MaxPosition.IsPositive() {
-			stop := p.MaxPosition.Mul(decimal.NewFromFloat(takeBuildStop))
-			if side == Buy {
-				room = stop.Sub(in.Position)
-			} else {
-				room = stop.Add(in.Position)
-			}
+	}
+	left := in.Exposure.BuyRoom
+	if side == Sell {
+		left = in.Exposure.SellRoom
+	}
+	if left != nil {
+		if !flatten {
+			// Leave the last of it for the ladder.
+			spare := decimal.Max(left.Sub(p.MaxPosition.Mul(decimal.NewFromFloat(1-takeBuildStop))), decimal.Zero)
+			left = &spare
 		}
+		room = decimal.Min(room, *left)
 	}
 	if !room.IsPositive() {
 		return decimal.Zero, "at the limit"

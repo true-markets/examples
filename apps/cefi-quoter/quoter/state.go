@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ type PositionState struct {
 	VolumeBase  decimal.Decimal `json:"volumeBase"`
 	VolumeQuote decimal.Decimal `json:"volumeQuote"`
 	Sides       *sideTotals     `json:"sides,omitempty"` // what was bought and sold, for the VWAPs
+	Day         realizedDay     `json:"day,omitempty"`   // realized by the hour, for the top-up loss limit
 }
 
 // OrderState is an order that was resting, and how much of it had filled.
@@ -96,7 +98,7 @@ func (e *Engine) saveState() BookState {
 	}
 	s := BookState{
 		Since:    e.since,
-		Position: PositionState{Qty: p.qty, AvgCost: p.avgCost, RealizedPnl: p.realized, Fees: p.fees, VolumeBase: p.volBase, VolumeQuote: p.volQuote, Sides: sides},
+		Position: PositionState{Qty: p.qty, AvgCost: p.avgCost, RealizedPnl: p.realized, Fees: p.fees, VolumeBase: p.volBase, VolumeQuote: p.volQuote, Sides: sides, Day: maps.Clone(p.day)},
 		Stats:    e.stats,
 		Events:   append([]Event{}, e.events[max(0, len(e.events)-savedEvents):]...),
 		Orders:   []OrderState{},
@@ -120,7 +122,7 @@ func (e *Engine) restoreState(s BookState, savedAt time.Time) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	p := s.Position
-	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote, sides: e.restoredSides(p, s.Since, savedAt)}
+	e.pos = position{qty: p.Qty, avgCost: p.AvgCost, realized: p.RealizedPnl, fees: p.Fees, volBase: p.VolumeBase, volQuote: p.VolumeQuote, sides: e.restoredSides(p, s.Since, savedAt), day: maps.Clone(p.Day)}
 	e.stats = s.Stats
 	e.topUp.stranded = s.TopUpStranded
 	if !s.Since.IsZero() {
@@ -198,6 +200,7 @@ func (e *Engine) ResetPosition(parts ResetParts) {
 		e.pos.realized, e.pos.fees, e.pos.volBase, e.pos.volQuote = decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero
 		// What's still held counts as bought (or sold) at its cost, so the VWAPs go on adding up
 		// to the PnL.
+		e.pos.day = nil
 		e.pos.sides = &sideTotals{}
 		e.pos.sides.addHeld(e.pos.qty, e.pos.avgCost)
 		e.since = time.Now()

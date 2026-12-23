@@ -73,7 +73,7 @@ export function QuoterSettings() {
                     onChange={(e) => set(s.key, e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && changed.length && !invalid && apply()}
                   />
-                  {s.unit && <span className="text-faint">{s.unit}</span>}
+                  {s.unit && <span className="text-faint">{s.unit === "quote" ? "USD" : s.unit}</span>}
                 </span>
                 {err && <span className="text-[11px] text-danger">{err}</span>}
               </label>

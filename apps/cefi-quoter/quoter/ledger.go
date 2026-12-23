@@ -41,6 +41,10 @@ type Ledger struct {
 	// set aside: funds kept from every book that no exchange order holds. A DeFi top-up sets its
 	// USDC aside while it's in flight, since the gateway may take it from CeFi to pay.
 	aside map[string]decimal.Decimal
+	// Kept from every order: see KeepBase and SetReserve (exposure.go).
+	keepBase map[*Book]keptBase
+	reserve  decimal.Decimal
+	bought   recentBuys // see Bought
 }
 
 type ledgerAsset struct {
@@ -77,14 +81,16 @@ type AssetBalance struct {
 	Aside decimal.Decimal `json:"aside"`
 	// HeldBack is free balance kept out of reach after the exchange refused an order for it.
 	HeldBack decimal.Decimal `json:"heldBack"`
-	Free     decimal.Decimal `json:"free"`
+	// Kept is what no order may use: the USDC reserve, or a book's minimum inventory.
+	Kept decimal.Decimal `json:"kept"`
+	Free decimal.Decimal `json:"free"`
 	// Price is one unit in the quote currency (USDC): 1 for the quote itself, a book's reference
 	// mid for a base asset, nil when no book prices it yet.
 	Price *decimal.Decimal `json:"price"`
 }
 
 func NewLedger() *Ledger {
-	return &Ledger{assets: map[string]*ledgerAsset{}, aside: map[string]decimal.Decimal{}}
+	return &Ledger{assets: map[string]*ledgerAsset{}, aside: map[string]decimal.Decimal{}, keepBase: map[*Book]keptBase{}}
 }
 
 // SetAside keeps up to want of the asset from every book, out of what's free now, and returns how
@@ -130,6 +136,7 @@ func (l *Ledger) Register(b *Book, base, quote string) {
 func (l *Ledger) Unregister(b *Book) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	delete(l.keepBase, b)
 	for i, lb := range l.books {
 		if lb.book == b {
 			l.books = append(l.books[:i], l.books[i+1:]...)
@@ -166,6 +173,7 @@ func (l *Ledger) OnBalances(b *tm.Balances) {
 		}
 	}
 	l.readAt = time.Now()
+	l.bought.settle(l.readAt)
 	l.dirty = false
 }
 
@@ -296,6 +304,13 @@ func (l *Ledger) Free(assetID string) decimal.Decimal {
 	return decimal.Max(l.freeLocked(assetID), decimal.Zero)
 }
 
+// Kept is how much of the asset no order may use: the USDC reserve, or a minimum inventory.
+func (l *Ledger) Kept(assetID string) decimal.Decimal {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.keptLocked(assetID)
+}
+
 // Inventory is how much of the asset the account has on the exchange, whatever holds it: what's
 // spendable as of now plus what's bought and still settling. Unlike Free it doesn't drop when an
 // order takes a hold or the exchange refuses one, only when the asset is sold or moved out.
@@ -314,7 +329,14 @@ func (l *Ledger) Inventory(assetID string) decimal.Decimal {
 func (l *Ledger) Budget(b *Book, assetID string, alloc decimal.Decimal) decimal.Decimal {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	budget := l.bookHeldLocked(b, assetID).Add(decimal.Max(l.freeLocked(assetID), decimal.Zero))
+	held, free := l.bookHeldLocked(b, assetID), l.freeLocked(assetID)
+	budget := held.Add(decimal.Max(free, decimal.Zero))
+	// Orders already resting hold some of what's to be kept (it was raised, or funds left): each
+	// book gives up its share, so between them they free exactly that.
+	if kept, ours := l.keptLocked(assetID), l.oursLocked(assetID); free.IsNegative() && kept.IsPositive() && ours.IsPositive() {
+		short := decimal.Min(free.Neg(), kept, ours)
+		budget = held.Mul(one.Sub(short.Div(ours)))
+	}
 	if alloc.IsPositive() {
 		budget = decimal.Min(budget, alloc)
 	}
@@ -346,7 +368,7 @@ func (l *Ledger) Snapshot(names map[string]string) []AssetBalance {
 			continue // an asset no book trades
 		}
 		out = append(out, AssetBalance{
-			AssetID: id, Symbol: names[id], Spendable: la.spendable, ForeignHold: la.foreign, OurHold: ours, Aside: l.aside[id], HeldBack: l.heldBackLocked(la),
+			AssetID: id, Symbol: names[id], Spendable: la.spendable, ForeignHold: la.foreign, OurHold: ours, Aside: l.aside[id], HeldBack: l.heldBackLocked(la), Kept: l.keptLocked(id),
 			Free: decimal.Max(l.freeLocked(id), decimal.Zero),
 		})
 	}
@@ -358,7 +380,7 @@ func (l *Ledger) freeLocked(assetID string) decimal.Decimal {
 	if la == nil {
 		return decimal.Zero
 	}
-	return la.spendable.Sub(la.foreign).Sub(l.oursLocked(assetID)).Sub(l.aside[assetID]).Sub(l.heldBackLocked(la))
+	return la.spendable.Sub(la.foreign).Sub(l.oursLocked(assetID)).Sub(l.aside[assetID]).Sub(l.heldBackLocked(la)).Sub(l.keptLocked(assetID))
 }
 
 func (l *Ledger) oursLocked(assetID string) decimal.Decimal {

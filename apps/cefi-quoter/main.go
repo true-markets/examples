@@ -71,11 +71,12 @@ func run() error {
 	defer stop()
 
 	// Rate limits saved from the management API win over .env's.
-	settings := quoter.Settings{OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin, DefiQuotesPerMin: cfg.DefiQuotesPerMin}
+	settings := quoter.Settings{QuoteReserve: cfg.QuoteReserve, OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin, DefiQuotesPerMin: cfg.DefiQuotesPerMin}
 	saved, dropped, err := loadBooks(cfg.BooksFile, cfg.Params, &settings)
 	if err != nil {
 		return err
 	}
+	cfg.QuoteReserve = settings.QuoteReserve
 	cfg.OrderRate, cfg.OrderRatePerMin, cfg.DefiQuotesPerMin = settings.OrderRate, settings.OrderRatePerMin, settings.DefiQuotesPerMin
 	for _, w := range dropped {
 		log.Warn(w) // the file is rewritten without it the next time a book changes
@@ -136,7 +137,7 @@ func run() error {
 	dc.IDPrefix = cfg.IDPrefix
 	dc.OrderRate = cfg.OrderRate
 	dc.OrderRatePerMin = cfg.OrderRatePerMin
-	dc.DefiQuotesPerMin = cfg.DefiQuotesPerMin
+	dc.DefiQuotesPerMin, dc.QuoteReserve = cfg.DefiQuotesPerMin, cfg.QuoteReserve
 	dc.Defaults = cfg.Params
 	dc.CheckReference = reference.Check
 	dc.Subscribe = ticker.Add

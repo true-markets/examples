@@ -34,6 +34,8 @@ type Config struct {
 	// DefiQuotesPerMin is the most DeFi quotes the top-ups may ask for in any minute, across
 	// every book. The gateway's DeFi quotes share one rate limit with every True Markets user.
 	DefiQuotesPerMin int
+	// QuoteReserve is the USDC no book may touch.
+	QuoteReserve decimal.Decimal
 
 	// RobinhoodRPC is where Robinhood tokens' share multipliers are read from; "off" doesn't.
 	RobinhoodRPC string
@@ -124,6 +126,7 @@ func loadConfig() (Config, error) {
 		OrderRate:        getInt("ORDER_RATE_LIMIT", 90),
 		OrderRatePerMin:  getInt("ORDER_RATE_LIMIT_PER_MIN", 1800),
 		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 4),
+		QuoteReserve:     getDec("QUOTE_RESERVE", "0"),
 		PaperDefiGapBps:  getFloat("PAPER_DEFI_GAP_BPS", 0),
 		PaperStuckBidBps: getFloat("PAPER_STUCK_BID_BPS", 0),
 		PaperStuckAskBps: getFloat("PAPER_STUCK_ASK_BPS", 0),
@@ -166,6 +169,8 @@ func loadConfig() (Config, error) {
 			TopUpMaxPremiumBps:  getFloat("TOPUP_MAX_PREMIUM_BPS", 50),
 			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 30),
 			TopUpMaxSize:        getDec("TOPUP_MAX_SIZE", "0"),
+			TopUpMaxLoss:        getDec("TOPUP_MAX_LOSS", "5"),
+			MinInventory:        getDec("MIN_INVENTORY", "0"),
 			Arb:                 getBool("ARB", false),
 			ArbMaxUsd:           getDec("ARB_MAX_USD", "100"),
 			ArbMinEdgeBps:       getFloat("ARB_MIN_EDGE_BPS", 30),

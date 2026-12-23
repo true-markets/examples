@@ -100,7 +100,7 @@ describe("topUpGauge", () => {
   });
 
   it("says why when the inventory can't be told", () => {
-    expect(topUpGauge({ ...base, gonePct: null, blocker: "set Full inventory" }, now)).toMatchObject({ state: "below", text: "set Full inventory" });
+    expect(topUpGauge({ ...base, gonePct: null, blocker: "set Quoting inventory" }, now)).toMatchObject({ state: "below", text: "set Quoting inventory" });
   });
 
   it("shows the last quote's ask against the most allowed, and the next check", () => {

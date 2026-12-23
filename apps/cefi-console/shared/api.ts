@@ -472,8 +472,9 @@ export interface QuoterStatus {
     vwap24h?: QuoterVwap | null;
     since: string;
   };
-  // Free is shared by every book on the asset; budget and held are this book's.
-  balances: { freeBase: string; freeQuote: string; budgetBase: string; budgetQuote: string; heldBase: string; heldQuote: string; readAt: string | null };
+  // Free is shared by every book on the asset; budget and held are this book's. Kept is what no order
+  // may use, left out of free.
+  balances: { freeBase: string; freeQuote: string; budgetBase: string; budgetQuote: string; heldBase: string; heldQuote: string; keptBase?: string; keptQuote?: string; readAt: string | null };
   orders: QuoterOrder[];
   targets: QuoterTarget[];
   stats: {
@@ -603,7 +604,7 @@ export interface QuoterTopUpView {
   enabled: boolean;
   available: boolean;
   listing?: { assetId: string; symbol: string; chain: string; decimals: number };
-  gonePct: number | null; // of the full inventory
+  gonePct: number | null; // of the quoting inventory
   triggerPct: number;
   targetPct: number;
   inventory: string; // of the base asset, on CeFi
@@ -651,9 +652,14 @@ export interface QuoterExit {
   source: "depth" | "top";
 }
 
-// The max position change in base, and the room left under it each way.
+// How far the book is from the inventory it should have, and the room left each way. target: measured
+// from the quoting inventory, max being the most the bids may take it over; else from where the
+// position started, max being the limit each way. Older quoters send only max and the rooms.
 export interface QuoterPositionLimit {
   max: string;
+  target?: boolean;
+  off?: string; // base over (+) or under (-)
+  ratio?: number; // -1..1, what the skew follows
   buyRoom: string;
   sellRoom: string;
 }
@@ -797,12 +803,13 @@ export interface QuoterBookSummary {
   arb?: QuoterArbView;
 }
 
-// A book's base asset on CeFi against its target inventory: the full inventory, or the max position
+// A book's base asset on CeFi against its target inventory: the quoting inventory, or the max position
 // change when that isn't set. The same with top-ups on or off.
 // For the quote currency (cash): what the book can bid with, against its cap, or the value of that
 // target with no cap.
 export interface QuoterStock {
-  have: string;
+  have: string; // over what's always kept
+  kept?: string;
   target: string;
   basis: "topUpInventory" | "maxPosition" | "maxQuoteAlloc";
   leftPct: number; // 0..100
@@ -811,7 +818,7 @@ export interface QuoterStock {
 }
 
 // A book's top-up for the desk's quoting table: how much inventory is gone against the trigger
-// (both % of the full inventory), the most the ask that pays for it may sit over the reference, what it's doing now, and the last quote.
+// (both % of the quoting inventory), the most the ask that pays for it may sit over the reference, what it's doing now, and the last quote.
 export interface QuoterTopUpSummary {
   enabled: boolean;
   gonePct: number | null;
@@ -831,6 +838,7 @@ export interface QuoterAssetBalance {
   foreignHold: string;
   ourHold: string;
   aside?: string; // kept from every book for a DeFi top-up in flight
+  kept?: string; // what no order may use: the USDC reserve, or a book's minimum inventory
   free: string;
   price: string | null; // one unit in the quote currency: 1 for USDC, a book's reference mid otherwise
 }

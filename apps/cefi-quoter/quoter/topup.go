@@ -29,8 +29,8 @@ import (
 //     Checked every second; costs nothing.
 //  2. topUpCheckSecs since this book's last quote, and room in the quote budget every book shares
 //     (DefiBudget).
-//  3. One quote, for enough that only topUpTargetPct is gone (at most topUpMaxSize, and never past
-//     the max position change), paid in USDC set aside from every book until the balances show it
+//  3. One quote, for enough that only topUpTargetPct is gone (at most topUpMaxSize, and no more than
+//     topUpMaxLoss lets the day lose on buying back over what the asks sold for), paid in USDC set aside from every book until the balances show it
 //     spent.
 //  4. Buy only if the ask that pays for it, the DeFi price after its fee plus the maker fee and
 //     topUpMinProfitBps, is within topUpMaxPremiumBps of the reference. Otherwise the quote is left
@@ -142,7 +142,7 @@ type TopUpView struct {
 	Enabled   bool         `json:"enabled"`
 	Available bool         `json:"available"` // there's somewhere to buy: a DeFi venue is set up, or topUpBook is on
 	Listing   *DefiListing `json:"listing,omitempty"`
-	// GonePct is how much of the full inventory CeFi no longer has; nil when it can't be told.
+	// GonePct is how much of the quoting inventory CeFi no longer has; nil when it can't be told.
 	GonePct    *float64 `json:"gonePct"`
 	TriggerPct float64  `json:"triggerPct"`
 	TargetPct  float64  `json:"targetPct"`
@@ -200,8 +200,10 @@ var minSpend = decimal.NewFromInt(minTopUpSpend)
 
 type topUpInput struct {
 	Params    Params          // in base units
-	Inventory decimal.Decimal // of the base asset on CeFi
-	Position  decimal.Decimal
+	Inventory decimal.Decimal // of the base asset on CeFi, over what the book always keeps
+	Position  decimal.Decimal // and its cost: a top-up that closes a short books the difference
+	AvgCost   decimal.Decimal
+	Day       decimal.Decimal // realized over the last 24 hours, after fees
 	RefMid    decimal.Decimal
 	FreeQuote decimal.Decimal
 }
@@ -211,8 +213,8 @@ type topUpPlan struct {
 	Spend decimal.Decimal // quote currency to spend on it, at the reference price
 }
 
-// inventoryGone is how much of the full inventory is gone, in percent: 0 at full or over, 100 at
-// none. nil when the book has no full inventory set.
+// inventoryGone is how much of the quoting inventory is gone, in percent: 0 at full or over, 100 at
+// none. nil when the book has no quoting inventory set.
 func inventoryGone(p Params, inventory decimal.Decimal) *float64 {
 	if !p.TopUpInventory.IsPositive() {
 		return nil
@@ -223,7 +225,7 @@ func inventoryGone(p Params, inventory decimal.Decimal) *float64 {
 }
 
 // planTopUp decides whether a book needs a top-up, using only what's free to know. It returns the
-// plan, how much of the full inventory is gone, and what stands in the way ("" if nothing).
+// plan, how much of the quoting inventory is gone, and what stands in the way ("" if nothing).
 func planTopUp(in topUpInput) (plan *topUpPlan, gonePct *float64, blocker string) {
 	p := in.Params
 	if !in.RefMid.IsPositive() {
@@ -231,10 +233,10 @@ func planTopUp(in topUpInput) (plan *topUpPlan, gonePct *float64, blocker string
 	}
 	gonePct = inventoryGone(p, in.Inventory)
 	if gonePct == nil {
-		return nil, nil, "set Full inventory (topUpInventory): the trigger and target are shares of it"
+		return nil, nil, "set Quoting inventory (topUpInventory): the trigger and target are shares of it"
 	}
 	if *gonePct < p.TopUpTriggerPct {
-		return nil, gonePct, fmt.Sprintf("%.0f%% of the full inventory gone, under the %.0f%% trigger", *gonePct, p.TopUpTriggerPct)
+		return nil, gonePct, fmt.Sprintf("%.0f%% of the quoting inventory gone, under the %.0f%% trigger", *gonePct, p.TopUpTriggerPct)
 	}
 	// Refill from what's there to the target.
 	qty := p.TopUpInventory.Mul(decimal.NewFromFloat(1 - p.TopUpTargetPct/100)).Sub(in.Inventory)
@@ -242,12 +244,21 @@ func planTopUp(in topUpInput) (plan *topUpPlan, gonePct *float64, blocker string
 		qty = decimal.Min(qty, p.TopUpMaxSize)
 	}
 	least := minSpend.Div(in.RefMid)
-	if p.MaxPosition.IsPositive() {
-		room := p.MaxPosition.Sub(in.Position)
-		if room.LessThan(least) {
-			return nil, gonePct, "the position is at the max position change: no room to buy more"
+	if p.TopUpMaxLoss.IsPositive() {
+		// What the day can still lose, and what each unit loses: the price over what the asks sold for.
+		left := p.TopUpMaxLoss.Add(in.Day)
+		if !left.IsPositive() {
+			return nil, gonePct, fmt.Sprintf("this book has lost $%s in the last 24 hours; top-ups wait past $%s (Max top-up loss a day)", in.Day.Neg().StringFixed(2), p.TopUpMaxLoss)
 		}
-		qty = decimal.Min(qty, room)
+		if each := in.RefMid.Sub(in.AvgCost); in.Position.IsNegative() && each.IsPositive() {
+			short := in.Position.Neg()
+			if afford := left.Div(each); decimal.Min(qty, short).GreaterThan(afford) {
+				qty = afford
+			}
+			if qty.LessThan(least) {
+				return nil, gonePct, fmt.Sprintf("buying back at %s what sold at %s would lose more than the $%s left of the Max top-up loss a day", in.RefMid.StringFixed(4), in.AvgCost.StringFixed(4), left.StringFixed(2))
+			}
+		}
 	}
 	spend := qty.Mul(in.RefMid)
 	if spend.GreaterThan(in.FreeQuote) {
@@ -256,7 +267,7 @@ func planTopUp(in topUpInput) (plan *topUpPlan, gonePct *float64, blocker string
 	}
 	if spend.LessThan(minSpend) {
 		if in.FreeQuote.LessThan(minSpend) {
-			return nil, gonePct, "no free USDC to pay for a top-up"
+			return nil, gonePct, "no free USDC to pay for a top-up (what's kept in USDC doesn't count)"
 		}
 		// Short by less than $1's worth: buy the $1 minimum, a hair past the target.
 		spend, qty = minSpend, least
@@ -310,7 +321,7 @@ func (e *Engine) refillAskLocked(p Params) (floor decimal.Decimal, thin bool) {
 	if (e.defi == nil && !p.TopUpBook) || !p.TopUp || e.ref == nil {
 		return decimal.Zero, false
 	}
-	gone := inventoryGone(p, e.ledger.Inventory(e.market.BaseAssetID))
+	gone := inventoryGone(p, e.workingStockLocked(p))
 	if gone == nil || *gone < p.TopUpTargetPct {
 		return decimal.Zero, false
 	}
@@ -373,11 +384,12 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 
 // topUpInputLocked gathers what planTopUp needs.
 func (e *Engine) topUpInputLocked() topUpInput {
-	in := topUpInput{Position: e.pos.qty, Inventory: e.ledger.Inventory(e.market.BaseAssetID), FreeQuote: e.ledger.Free(e.market.QuoteAssetID)}
+	in := topUpInput{Position: e.pos.qty, AvgCost: e.pos.avgCost, Day: e.pos.day.total(time.Now()), FreeQuote: e.ledger.Free(e.market.QuoteAssetID)}
 	if e.ref != nil {
 		in.RefMid = e.ref.Mid
 	}
 	in.Params = e.params.InBase(in.RefMid)
+	in.Inventory = e.workingStockLocked(in.Params)
 	return in
 }
 
@@ -756,6 +768,7 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 		e.ledger.Trust(e.market.QuoteAssetID)
 	} else {
 		e.ledger.Trust(e.market.BaseAssetID)
+		e.ledger.Bought(e.market.BaseAssetID, cur.Qty) // on CeFi, until a balance read shows it
 	}
 	if cur.Kind == ArbDefiSellKind {
 		usd := cur.Spend.Truncate(2)

@@ -576,6 +576,7 @@ func (e *Engine) cycle(ctx context.Context) {
 // quote asset each see the same free balance here; Reserve decides who gets it when they send.
 func (e *Engine) ladderLocked(p Params) Ladder {
 	p = p.InBase(e.ref.Mid) // sizes set in the quote currency become base at this price
+	e.ledger.KeepBase(e.book, e.market.BaseAssetID, p.MinInventory)
 	e.budgetQuote = e.ledger.Budget(e.book, e.market.QuoteAssetID, p.MaxQuoteAlloc).Mul(feeHeadroom)
 	e.budgetBase = e.ledger.Budget(e.book, e.market.BaseAssetID, p.MaxBaseAlloc)
 	orders := e.book.Snapshot()
@@ -583,7 +584,7 @@ func (e *Engine) ladderLocked(p Params) Ladder {
 	return BuildLadder(LadderInput{
 		Reference:   e.ref.Mid,
 		Params:      p,
-		Position:    e.pos.qty,
+		Exposure:    e.exposureLocked(p),
 		BudgetQuote: e.budgetQuote,
 		BudgetBase:  e.budgetBase,
 		Fees:        e.feesLocked(p).FeeRates,
@@ -957,13 +958,22 @@ type position struct {
 	volBase  decimal.Decimal
 	volQuote decimal.Decimal
 	sides    *sideTotals // bought and sold apart, for the VWAPs
+	day      realizedDay // realized after fees, by the hour
 }
 
 func (p *position) addFee(side Side, fee decimal.Decimal) {
 	p.fees = p.fees.Add(fee)
+	p.addDay(fee.Neg())
 	if p.sides != nil {
 		p.sides.addFee(side, fee)
 	}
+}
+
+func (p *position) addDay(pnl decimal.Decimal) {
+	if p.day == nil {
+		p.day = realizedDay{}
+	}
+	p.day.add(time.Now(), pnl)
 }
 
 func (p *position) apply(side Side, qty, price decimal.Decimal) {
@@ -990,6 +1000,7 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 			pnl = pnl.Neg()
 		}
 		p.realized = p.realized.Add(pnl)
+		p.addDay(pnl)
 		wasLong := p.qty.IsPositive()
 		p.qty = p.qty.Add(signed)
 		switch {
@@ -1023,6 +1034,7 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	if f.Side == Buy {
 		debit(e.market.QuoteAssetID, f.Qty.Mul(f.Price))
 		e.topUp.readAfter = time.Now() // inventory reads low until balances show it
+		e.ledger.Bought(e.market.BaseAssetID, f.Qty)
 	} else {
 		debit(e.market.BaseAssetID, f.Qty)
 	}
@@ -1195,6 +1207,7 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 		Params:    tp,
 		Mid:       mid,
 		Position:  e.pos.qty,
+		Exposure:  e.exposureLocked(tp),
 		AvgCost:   e.pos.avgCost,
 		BestBid:   e.bestBid,
 		BestAsk:   e.bestAsk,

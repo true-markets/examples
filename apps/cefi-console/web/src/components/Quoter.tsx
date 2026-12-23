@@ -654,13 +654,14 @@ function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?:
 }
 
 function stockTitle(base: string, s: QuoterStock, topUpOn: boolean): string {
-  const against = s.basis === "topUpInventory" ? "the full inventory" : "the max position change (Full inventory isn't set)";
+  const against = s.basis === "topUpInventory" ? "the quoting inventory" : "the max position change (Quoting inventory isn't set)";
+  const kept = Number(s.kept ?? 0) > 0 ? ` over the ${fmtQty(s.kept!, 4)} it always keeps` : "";
   const topUp = topUpOn ? `A top-up is due at ${s.lowPct}% and refills to ${s.refillPct}%.` : "Top-up is off, so only the bids refill it.";
-  return `${fmtQty(s.have, 4)} ${base} on CeFi, of ${fmtQty(s.target, 4)}: ${against}. ${topUp}`;
+  return `${fmtQty(s.have, 4)} ${base} on CeFi${kept}, of ${fmtQty(s.target, 4)}: ${against}. ${topUp}`;
 }
 
 function cashTitle(quote: string, s: QuoterStock): string {
-  const against = s.basis === "maxQuoteAlloc" ? "Max quote to use" : `the value of ${s.basis === "topUpInventory" ? "the full inventory" : "the max position change"} (Max quote to use isn't set)`;
+  const against = s.basis === "maxQuoteAlloc" ? "Max quote to use" : `the value of ${s.basis === "topUpInventory" ? "the quoting inventory" : "the max position change"} (Max quote to use isn't set)`;
   return `${fmtQty(s.have, 2)} ${quote} the book can bid with, of ${fmtQty(s.target, 2)}: ${against}. What its bids hold plus the free balance, which every book shares and counts in full`;
 }
 
@@ -701,7 +702,7 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
             <StockPill s={b.stock} />
           </span>
         ) : (
-          <span title="Stock left on CeFi: shows once balances and the reference are in, against Full inventory or the max position change. Set one of them">
+          <span title="Stock left on CeFi: shows once balances and the reference are in, against Quoting inventory or the max position change. Set one of them">
             {b.market.baseSymbol} <span className="text-faint">—</span>
           </span>
         )}
@@ -937,7 +938,7 @@ function SharedBalancesPanel({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symb
             One ledger for every book. <b>Balance</b> is your CeFi balance; <b>Trading</b> is what the quoter's orders hold; <b>Unused</b> is what's left for
             new orders
             {showOther ? "; Other orders is held by orders the quoter didn't place" : ""}. A book takes funds from it before each new order or modify, so two
-            books never spend the same balance. Read {d.balancesReadAt ? new Date(d.balancesReadAt).toLocaleTimeString() : "not yet"}; between reads it follows
+            books never spend the same balance. What&apos;s always kept is in Balance only. Read {d.balancesReadAt ? new Date(d.balancesReadAt).toLocaleTimeString() : "not yet"}; between reads it follows
             the books' own orders and fills live.
           </p>
         </Help>
@@ -1332,10 +1333,11 @@ function PositionCard({ s }: { s: QuoterStatus }) {
       </Row>
       {p.vwap !== undefined && <VwapRow label="VWAP total" v={p.vwap} s={s} late={!!p.vwap && Date.parse(p.vwap.since) - Date.parse(p.since) > 60_000} />}
       {p.vwap24h && <VwapRow label="VWAP 24h" v={p.vwap24h} s={s} />}
-      {p.limit && Number(p.limit.max) > 0 && (
-        <Row label="Inventory" title="Inventory against the max position change">
+      {p.limit && (p.limit.target || Number(p.limit.max) > 0) && (
+        <Row label="Inventory" title={p.limit.target ? "What it has to quote with against the quoting inventory" : "Inventory against the max position change"}>
           <InventoryBar
-            lean={Number(p.qty) / Number(p.limit.max)}
+            lean={p.limit.ratio ?? Number(p.qty) / Number(p.limit.max)}
+            target={p.limit.target}
             max={Number(p.limit.max)}
             buyRoom={Number(p.limit.buyRoom)}
             sellRoom={Number(p.limit.sellRoom)}
@@ -1423,7 +1425,7 @@ function BalancesCard({ s }: { s: QuoterStatus }) {
       </Row>
       <Row
         label={`${base} stock`}
-        title={s.stock ? stockTitle(base, s.stock, !!s.topUp?.enabled) : "On CeFi, against Full inventory or the max position change: shows once balances and the reference are in"}
+        title={s.stock ? stockTitle(base, s.stock, !!s.topUp?.enabled) : "On CeFi, against Quoting inventory or the max position change: shows once balances and the reference are in"}
       >
         {s.stock ? (
           <>
@@ -1436,10 +1438,16 @@ function BalancesCard({ s }: { s: QuoterStatus }) {
       <Row label={`${base} in asks`} title={`${base} the asks hold now, out of what they may hold. Near all of it is normal when stock is low`}>
         {fmtQty(b.heldBase, 4)} / {fmtQty(b.budgetBase, 4)}
       </Row>
-      <Row label="Free" title="Unused in the ledger every book draws on">
+      <Row label="Free" title={`Unused in the ledger every book draws on, less what's always kept${b.readAt ? `. Balances read ${new Date(b.readAt).toLocaleTimeString()}` : ""}`}>
         {fmtUsd(Number(b.freeQuote))} <span className="text-faint">/</span> {fmtQty(b.freeBase, 4)} {base}
       </Row>
-      <Row label="Read">{b.readAt ? new Date(b.readAt).toLocaleTimeString() : "not yet"}</Row>
+      {Number(b.keptBase ?? 0) > 0 || Number(b.keptQuote ?? 0) > 0 ? (
+        <Row label="Always kept" title="No order may use it: Always keep in USDC (quoter settings), and this book's Always keep">
+          {fmtUsd(Number(b.keptQuote ?? 0))} <span className="text-faint">/</span> {fmtQty(b.keptBase ?? "0", 4)} {base}
+        </Row>
+      ) : (
+        <Row label="Read">{b.readAt ? new Date(b.readAt).toLocaleTimeString() : "not yet"}</Row>
+      )}
     </Card>
   );
 }
@@ -2609,12 +2617,12 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
           </div>
           <span
             className="mt-1 mb-1.5 block h-1.5 overflow-hidden rounded-full bg-raised"
-            title={`top-up starts once ${v.triggerPct}% of the full inventory is gone and buys until only ${v.targetPct}% is`}
+            title={`top-up starts once ${v.triggerPct}% of the quoting inventory is gone and buys until only ${v.targetPct}% is`}
           >
             <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
           </span>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
-            <Row label="On CeFi" title="How much of the base asset the account has on CeFi, against the full inventory">
+            <Row label="To quote with" title="How much of the base asset the account has on CeFi, over what it always keeps, against the quoting inventory">
               {fmtQty(v.inventory, 6)} <span className="text-faint">/ {Number(v.full) > 0 ? fmtQty(v.full, 6) : "not set"}</span>
             </Row>
             <Row label="Asks from" title="What it costs to replace what an ask sells, plus the maker fee and the refill profit. The first ask is held to at least this once inventory is down to the top-up target">
