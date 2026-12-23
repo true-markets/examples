@@ -2332,8 +2332,8 @@ function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
   );
 }
 
-// DeFi quotes the top-ups asked for in the last minute, against their own limit (DeFi quotes share
-// one rate limit with every user of the gateway), and the 429s the gateway sent back anyway.
+// DeFi quotes the top-ups asked for in the last minute, against their own limit (each quote
+// costs RPC credits), and the 429s the gateway sent back anyway.
 function DefiQuotesItem({ d }: { d: QuoterDeskStatus }) {
   const q = d.defiQuotes;
   const asked = d.totals.reduce((n, x) => n + (x.stats.topUpQuotes ?? 0), 0);
@@ -2343,7 +2343,7 @@ function DefiQuotesItem({ d }: { d: QuoterDeskStatus }) {
   return (
     <span
       className={barItem}
-      title="DeFi quotes the books' top-ups asked the gateway for in the last minute, against the quoter's own limit (DeFi quotes per minute, in Quoter settings). The gateway's DeFi quotes share one rate limit with every True Markets user. Then how many quotes were asked for in all, and how many were bought."
+      title="DeFi quotes the books' top-ups asked the gateway for in the last minute, against the quoter's own limit (DeFi quotes per minute, in Quoter settings). Each costs RPC credits. Then how many quotes were asked for in all, and how many were bought."
     >
       <span className={cx(barLabel, "max-md:basis-full")}>DeFi quotes</span>
       <Usage used={q.usedMin} limit={q.perMin} unit="min" />

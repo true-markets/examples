@@ -31,8 +31,8 @@ type Config struct {
 	OrderRate       int    // most new orders and modifies in any second, across every book
 	OrderRatePerMin int    // and in any minute
 	FIX             FIXConfig
-	// DefiQuotesPerMin is the most DeFi quotes the top-ups may ask for in any minute, across
-	// every book. The gateway's DeFi quotes share one rate limit with every True Markets user.
+	// DefiQuotesPerMin is the most DeFi quotes the top-ups and arbs may ask for in any minute, across
+	// every book. Each costs RPC credits.
 	DefiQuotesPerMin int
 	// QuoteReserve is the USDC no book may touch.
 	QuoteReserve decimal.Decimal
@@ -125,7 +125,7 @@ func loadConfig() (Config, error) {
 		Transport:        get("ORDER_TRANSPORT", "rest"),
 		OrderRate:        getInt("ORDER_RATE_LIMIT", 90),
 		OrderRatePerMin:  getInt("ORDER_RATE_LIMIT_PER_MIN", 1800),
-		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 4),
+		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 30),
 		QuoteReserve:     getDec("QUOTE_RESERVE", "0"),
 		PaperDefiGapBps:  getFloat("PAPER_DEFI_GAP_BPS", 0),
 		PaperStuckBidBps: getFloat("PAPER_STUCK_BID_BPS", 0),
@@ -167,14 +167,14 @@ func loadConfig() (Config, error) {
 			TopUpInventory:      getDec("TOPUP_INVENTORY", "0"),
 			TopUpMinProfitBps:   getFloat("TOPUP_MIN_PROFIT_BPS", 20),
 			TopUpMaxPremiumBps:  getFloat("TOPUP_MAX_PREMIUM_BPS", 50),
-			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 30),
+			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 10),
 			TopUpMaxSize:        getDec("TOPUP_MAX_SIZE", "0"),
 			TopUpMaxLoss:        getDec("TOPUP_MAX_LOSS", "5"),
 			MinInventory:        getDec("MIN_INVENTORY", "0"),
 			Arb:                 getBool("ARB", false),
 			ArbMaxUsd:           getDec("ARB_MAX_USD", "100"),
 			ArbMinEdgeBps:       getFloat("ARB_MIN_EDGE_BPS", 30),
-			ArbCheckSecs:        getInt("ARB_CHECK_SECS", 30),
+			ArbCheckSecs:        getInt("ARB_CHECK_SECS", 10),
 			ArbLingerSecs:       getInt("ARB_LINGER_SECS", 10),
 		},
 	}

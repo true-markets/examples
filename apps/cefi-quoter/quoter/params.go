@@ -59,7 +59,7 @@ type Params struct {
 	TopUpTargetPct     float64         `json:"topUpTargetPct" param:"Top-up target|%|Buy until only this much of the quoting inventory is gone. 30 refills to 70%. Keep it under the trigger|0|99"`
 	TopUpMinProfitBps  float64         `json:"topUpMinProfitBps" param:"Refill profit|bps|With inventory at or under the top-up target, asks sit at least this far over what it costs to replace what they sell, after the buying and maker fees|0|10000"`
 	TopUpMaxPremiumBps float64         `json:"topUpMaxPremiumBps" param:"Max ask premium|bps|Don't top up when the ask that pays for it would sit further than this over the reference price: it costs too much. Replacement cost never pushes an ask past this either|0|10000"`
-	TopUpCheckSecs     int             `json:"topUpCheckSecs" param:"Top-up check every|s|Least time between two DeFi quotes for this book's top-up. DeFi quotes share one rate limit with every user of the gateway, so keep this long. At least 5 while top-ups are on|0|86400"`
+	TopUpCheckSecs     int             `json:"topUpCheckSecs" param:"Top-up check every|s|Least time between two DeFi quotes for this book's top-up. Each quote costs RPC credits, and every book shares DeFi quotes per minute. At least 2 while top-ups are on|0|86400"`
 	TopUpMaxSize       decimal.Decimal `json:"topUpMaxSize" param:"Max top-up size|size|Largest single top-up. 0 means only the target limits it|0|"`
 	TopUpMaxLoss       decimal.Decimal `json:"topUpMaxLoss" param:"Max top-up loss a day|quote|Keeps top-ups from chasing a price that runs away: they buy back for more than the asks sold for, and book the difference. A top-up buys only as much as leaves this book's realized PnL over the last 24 hours, after fees, no worse than this loss; past it, top-ups wait and the bids refill it. 0 is no limit|0|"`
 
@@ -68,7 +68,7 @@ type Params struct {
 	Arb           bool            `json:"arb" group:"DeFi arb" param:"DeFi arb||When someone's CeFi bid sits far enough over what the asset trades at on DeFi, sell into it and buy the same amount back on DeFi; when someone's CeFi ask sits far enough under it, buy it and sell the same amount on DeFi. What the DeFi leg brings (the asset, or USDC) is allocated to CeFi. The position ends where it started, so the max position change doesn't hold it back. Uses the DeFi check interval and the quote budget every book shares||"`
 	ArbMaxUsd     decimal.Decimal `json:"arbMaxUsd" param:"Max arb size|quote|Most one arb trades, in the quote currency (USD). 0 sends none|0|"`
 	ArbMinEdgeBps float64         `json:"arbMinEdgeBps" param:"Arb edge|bps|Least edge an arb keeps after both fees. The free pre-check needs the CeFi bid this far over the reference (or the ask this far under) plus the CeFi taker fee and the DeFi fee (as the last DeFi quote charged); the DeFi quote must then clear it against the real price|0|10000"`
-	ArbCheckSecs  int             `json:"arbCheckSecs" param:"Arb check every|s|Least time between two DeFi quotes for this book's arb, apart from the top-up's. DeFi quotes share one rate limit with every user of the gateway, so keep this long. At least 5 while the arb is on|0|86400"`
+	ArbCheckSecs  int             `json:"arbCheckSecs" param:"Arb check every|s|Least time between two DeFi quotes for this book's arb, apart from the top-up's. Each quote costs RPC credits, and every book shares DeFi quotes per minute. At least 2 while the arb is on|0|86400"`
 	ArbLingerSecs int             `json:"arbLingerSecs" param:"Arb linger|s|How long the CeFi bid or ask must stay at one price past the threshold before a DeFi quote is asked for. One that sits there is usually someone's stuck order; one that flickers would be gone before the DeFi quote came back. 0 asks at once|0|3600"`
 }
 
@@ -171,10 +171,10 @@ func (p Params) Validate() error {
 		return fmt.Errorf("quoteSize must be more than 0")
 	}
 	if p.TopUp && p.TopUpCheckSecs < minTopUpCheckSecs {
-		return fmt.Errorf("topUpCheckSecs must be at least %d while top-ups are on: DeFi quotes share one rate limit with every user of the gateway", minTopUpCheckSecs)
+		return fmt.Errorf("topUpCheckSecs must be at least %d while top-ups are on: each DeFi quote costs RPC credits", minTopUpCheckSecs)
 	}
 	if p.Arb && p.ArbCheckSecs < minTopUpCheckSecs {
-		return fmt.Errorf("arbCheckSecs must be at least %d while the arb is on: DeFi quotes share one rate limit with every user of the gateway", minTopUpCheckSecs)
+		return fmt.Errorf("arbCheckSecs must be at least %d while the arb is on: each DeFi quote costs RPC credits", minTopUpCheckSecs)
 	}
 	if p.TopUp && p.TopUpTargetPct >= p.TopUpTriggerPct {
 		return fmt.Errorf("topUpTargetPct (%v%%) must be under topUpTriggerPct (%v%%): a top-up refills from the trigger to the target", p.TopUpTargetPct, p.TopUpTriggerPct)

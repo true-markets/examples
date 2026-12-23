@@ -148,3 +148,52 @@ func TestGatewayDefiQuoteListingPicksTheChainsStablecoin(t *testing.T) {
 		t.Fatalf("several stablecoins: %v, want an error naming them", err)
 	}
 }
+
+// Every DeFi order asks for the True Markets router alone, so it never uses up the outside
+// aggregators' quotes, which every user shares.
+func TestGatewayDefiUsesOnlyOurRouter(t *testing.T) {
+	var bodies []map[string]any
+	g := gatewayDefi(t, func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		bodies = append(bodies, b)
+		_, _ = io.WriteString(w, `{"order_id":"o1","venue":"defi","payloads":[{"payload":"p"}],"quote":{"qty":"10","qty_out":"1"}}`)
+	})
+	l := DefiListing{AssetID: "nvda", Symbol: "NVDA", Chain: "robinhood", Decimals: 18}
+	if _, err := g.QuoteBuy(context.Background(), l, d("10")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.QuoteSell(context.Background(), l, d("1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("%d orders", len(bodies))
+	}
+	for _, b := range bodies {
+		if q, _ := b["include_quoters"].([]any); len(q) != 1 || q[0] != "true_markets" {
+			t.Errorf("%v order's include_quoters %v", b["side"], b["include_quoters"])
+		}
+	}
+}
+
+// A quote the gateway refuses isn't asked for again within a minute, however short the check
+// interval. A rate limit or a lost connection keeps the usual interval.
+func TestARefusedQuoteWaits(t *testing.T) {
+	last := time.Now()
+	next := func(err error, every int) time.Duration {
+		return time.Until(afterRefusal(last, err, every).Add(time.Duration(every) * time.Second)).Round(time.Second)
+	}
+	refused := &tm.APIError{Status: 422, Message: "no route"}
+	if got := next(refused, 5); got != time.Minute {
+		t.Errorf("refused: next in %v", got)
+	}
+	if got := next(refused, 90); got != 90*time.Second {
+		t.Errorf("refused, on a longer interval: next in %v", got)
+	}
+	if got := next(&tm.APIError{Status: 429, Message: "slow down"}, 5); got != 5*time.Second {
+		t.Errorf("rate limited: next in %v", got)
+	}
+	if got := next(io.ErrUnexpectedEOF, 5); got != 5*time.Second {
+		t.Errorf("no answer: next in %v", got)
+	}
+}

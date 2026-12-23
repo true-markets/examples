@@ -22,8 +22,8 @@ import (
 // Buying puts the account at the market's risk like any inventory: if the price falls before the
 // asks fill, the refill is sold for less than it cost. topUpInventory is what bounds that.
 //
-// DeFi quotes are scarce. The gateway gets them from aggregators (0x, Kyber) whose rate limit every
-// True Markets user shares, so a top-up asks for one only when it needs one:
+// DeFi quotes come from the True Markets router and cost RPC credits, so a top-up asks for one only
+// when it needs one:
 //
 //  1. At least topUpTriggerPct of topUpInventory is gone from CeFi, by the account's balance.
 //     Checked every second; costs nothing.
@@ -73,7 +73,7 @@ const (
 	topUpGiveUp       = 15 * time.Minute // stop following an order or allocation after this long
 	listingRetry      = time.Minute      // how long to wait before looking a DeFi listing up again
 	topUpHistory      = 20
-	minTopUpCheckSecs = 5
+	minTopUpCheckSecs = 2
 	minTopUpSpend     = 1 // dollars; the exchange's minimum order is $1, and DeFi gas makes less pointless
 )
 
@@ -528,6 +528,7 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	if err != nil {
 		e.releaseAsideLocked()
 		check.Decision = "quote failed: " + err.Error()
+		st.lastQuote = afterRefusal(st.lastQuote, err, e.params.TopUpCheckSecs)
 		if isRateLimitErr(err) {
 			d := e.defiBudget.Limited()
 			e.eventLocked("warn", fmt.Sprintf("DeFi quote rate limited (%v); every book's top-ups wait %s", err, d))

@@ -881,8 +881,7 @@ export interface QuoterDeskStatus {
   defiQuotes?: QuoterDefiQuotes;
 }
 
-// DeFi quotes share one rate limit with every user of the gateway, so the quoter keeps its own,
-// far lower one. usedMin: quotes in the last minute; limited: 429s from the gateway this run.
+// The quoter's own limit on DeFi quotes, since each costs RPC credits. usedMin: quotes in the last minute; limited: 429s from the gateway this run.
 export interface QuoterDefiQuotes {
   available: boolean;
   perMin: number;

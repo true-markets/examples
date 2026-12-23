@@ -103,11 +103,11 @@ func (a Allocation) Failed() bool { return a.Status == "rejected" || a.Status ==
 
 // --- the quote budget --------------------------------------------------------------------------
 
-// DefiBudget limits DeFi quotes across every book. The gateway's DeFi quotes go to aggregators
-// whose rate limit every True Markets user shares, so a quote this quoter takes is one a customer
-// can't. Every book's top-ups draw on this one budget: no more than perMin quotes in any minute,
-// counted back from each one, and none at all with perMin 0. A 429 stops all of them for a minute, doubling (up to 10 minutes)
-// if another comes within 10 minutes of the last.
+// DefiBudget limits DeFi quotes across every book. They come from the True Markets router alone, so
+// they take nothing from other users, but each costs RPC credits and counts toward the gateway's
+// limit for this account. Every book's top-ups and arbs draw on this one budget: no more than perMin
+// quotes in any minute, counted back from each one, and none at all with perMin 0. A 429 stops all
+// of them for a minute, doubling (up to 10 minutes) if another comes within 10 minutes of the last.
 type DefiBudget struct {
 	mu          sync.Mutex
 	perMin      int
@@ -122,6 +122,23 @@ const (
 	defiPauseFirst = time.Minute
 	defiPauseMax   = 10 * time.Minute
 )
+
+// refusedQuoteWait is the least time before a book asks again after the gateway refused its quote:
+// an asset the router doesn't trade is refused every time.
+const refusedQuoteWait = time.Minute
+
+// afterRefusal is the last-quote time to keep after a quote failed with err, so that the next check,
+// every seconds later, comes no sooner than refusedQuoteWait from now when the gateway refused it.
+// A rate limit has the budget's own pause.
+func afterRefusal(last time.Time, err error, every int) time.Time {
+	if !tm.IsRejection(err) || isRateLimitErr(err) {
+		return last
+	}
+	if t := time.Now().Add(refusedQuoteWait - time.Duration(every)*time.Second); t.After(last) {
+		return t
+	}
+	return last
+}
 
 func NewDefiBudget(perMin int) *DefiBudget { return &DefiBudget{perMin: perMin} }
 

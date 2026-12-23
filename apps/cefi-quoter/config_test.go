@@ -103,7 +103,7 @@ func TestEnvExampleLoads(t *testing.T) {
 	if books, _, err := loadBooks(cfg.BooksFile, cfg.Params, &quoter.Settings{}); err != nil || books[0].Params.ArbCheckSecs != 90 || books[1].Params.ArbCheckSecs != 20 {
 		t.Fatalf("arb check %+v %v", books, err)
 	}
-	if cfg.Params.ArbCheckSecs != 30 {
+	if cfg.Params.ArbCheckSecs != 10 {
 		t.Fatalf("arb check default %d", cfg.Params.ArbCheckSecs)
 	}
 
