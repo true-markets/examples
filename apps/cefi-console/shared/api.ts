@@ -553,9 +553,12 @@ export interface QuoterTopUp {
   // Set for an arb's DeFi leg, absent for a top-up: "arb defi buy" buys back what it sold into a
   // CeFi bid (cefiAsk is that bid); "arb defi sell" sells what it bought at a CeFi ask (cefiAsk is
   // that ask), and then spend is the USDC it brings after the fee, which is what's allocated.
-  kind?: "arb defi buy" | "arb defi sell";
+  // "cefi top-up" is a top-up bought on the CeFi book: no allocation, and defiPrice is the DeFi price
+  // (all in) it beat, with edgeBps how far under that, absent and 0 when DeFi couldn't sell.
+  kind?: "arb defi buy" | "arb defi sell" | "cefi top-up";
+  defiPrice?: string;
   orderId: string;
-  stage: "quoting" | "buying on DeFi" | "selling on DeFi" | "allocating" | "done" | "failed";
+  stage: "quoting" | "buying on DeFi" | "buying on CeFi" | "selling on DeFi" | "allocating" | "done" | "failed";
   startedAt: string;
   doneAt?: string;
   spend: string; // quote currency, fee included
@@ -571,7 +574,15 @@ export interface QuoterTopUp {
   result?: string;
 }
 
-// The last DeFi quote a book asked for, and what it decided.
+// What other people's asks on CeFi would charge for a top-up, taker fee included.
+export interface QuoterCefiOffer {
+  qty: string; // how much they have at a price worth paying
+  price: string; // all in, on average; "0" with no asks
+  full: boolean; // the whole top-up
+  blocker?: string; // why it can't be bought there
+}
+
+// The last time a book priced a top-up or arb, and what it decided.
 export interface QuoterTopUpCheck {
   time: string;
   spend: string;
@@ -582,6 +593,8 @@ export interface QuoterTopUpCheck {
   askBps?: number | null; // a top-up's: the ask that pays for it, over the reference
   bought: boolean;
   decision: string;
+  cefi?: QuoterCefiOffer; // with "Also top up on CeFi" on
+  source?: "defi" | "cefi"; // where it bought
 }
 
 export interface QuoterTopUpView {
@@ -600,6 +613,7 @@ export interface QuoterTopUpView {
   last?: QuoterTopUpCheck;
   history: QuoterTopUp[];
   plan?: { qty: string; spend: string }; // what a quote now would ask for
+  cefi?: QuoterCefiOffer; // what the CeFi asks would charge for it now, with "Also top up on CeFi" on
 }
 
 // How close one side is to a take. BUY takes the best ask; SELL hits the best bid.
@@ -673,7 +687,8 @@ export interface QuoterTrade {
   unpriced?: boolean; // filled while the book had no reference price: the same
   // "cefi ask" for a DeFi top-up: refMid and edgeBps are against the CeFi best ask it was bought
   // under, it has no mark-outs, and it's left out of the edge and mark-out averages.
-  benchmark?: "cefi ask";
+  // "defi" for a CeFi top-up: the same, against the DeFi price (all in) it beat.
+  benchmark?: "cefi ask" | "defi";
   // A fill of yours from outside the quoter (placed by hand) that you added to the book's position:
   // no fair value at the time, so no edge or mark-outs, and left out of the averages. fillId is
   // the account fill it came from.
@@ -705,7 +720,7 @@ export interface QuoterTradeSummary {
   netEdgePnl?: number | null;
   marked: number[];
   markedPnl: (number | null)[];
-  // What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in quote currency;
+  // What top-ups saved over the other place to buy (the CeFi best ask, or DeFi), after their fee, in quote currency;
   // missing with no top-ups, and from older quoters.
   topUpSavings?: number;
   byKind: Record<string, number>;

@@ -39,6 +39,7 @@ import type {
   QuoterFees,
   QuoterFeeRates,
   QuoterArbView,
+  QuoterCefiOffer,
   QuoterTopUp,
   QuoterTopUpView,
   QuoterTrade,
@@ -2536,6 +2537,11 @@ function priceDigits(s: QuoterStatus): number {
   return p && dot >= 0 ? Math.min(6, Math.max(2, p.length - dot - 1)) : 2;
 }
 
+function cefiOfferText(o: QuoterCefiOffer, base: string, digits: number): string {
+  if (o.blocker) return `On CeFi: ${o.blocker}`;
+  return `CeFi has ${o.full ? "all of it" : `${fmtQty(o.qty, 6)} ${base} of it`} at ${fmtPrice(Number(o.price), digits)}, taker fee included`;
+}
+
 // Where the book stands against the top-up, laid out like a Taking side: how much of its full
 // inventory is gone against the trigger (the bar), what's left, the price its asks are held to, what
 // a quote now would ask for, the last DeFi quote and the ask that would pay for it, and one status line.
@@ -2546,10 +2552,10 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const ready = v.enabled && !v.blocker;
   const maxPremium = Number(s.params.topUpMaxPremiumBps ?? 0);
   const digits = priceDigits(s);
-  const current = v.current?.kind ? undefined : v.current; // an arb's buy-back shows on the arb's card
+  const current = v.current?.kind?.startsWith("arb") ? undefined : v.current; // an arb's buy-back shows on the arb's card
   return (
     <Card
-      title={<span title="Buys more of the base asset on DeFi when CeFi is low on it or out of it, then allocates it to CeFi. The asks are priced to pay for it">DeFi top-up</span>}
+      title={<span title="Buys more of the base asset on DeFi when CeFi is low on it or out of it, then allocates it to CeFi. With Also top up on CeFi on, it buys from the CeFi asks instead when they are cheaper. The asks are priced to pay for it">DeFi top-up</span>}
       plain
       action={
         <span className="flex items-center gap-2">
@@ -2587,10 +2593,13 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
             <Row label="On CeFi" title="How much of the base asset the account has on CeFi, against the full inventory">
               {fmtQty(v.inventory, 6)} <span className="text-faint">/ {Number(v.full) > 0 ? fmtQty(v.full, 6) : "not set"}</span>
             </Row>
-            <Row label="Asks from" title="What DeFi charges to replace what an ask sells, plus the maker fee and the refill profit. The first ask is held to at least this once inventory is down to the top-up target">
+            <Row label="Asks from" title="What it costs to replace what an ask sells, plus the maker fee and the refill profit. The first ask is held to at least this once inventory is down to the top-up target">
               {v.askFloor ? fmtPrice(Number(v.askFloor), digits) : <span className="text-faint">the usual spread</span>}
             </Row>
-            <Row label="Would buy" title="What a DeFi quote now would ask for: enough to refill to the target, at the reference price">
+            <Row
+              label="Would buy"
+              title={`What a check now would ask for: enough to refill to the target, at the reference price${v.cefi ? `. ${cefiOfferText(v.cefi, base, digits)}` : ""}`}
+            >
               {v.plan ? (
                 <>
                   {fmtQty(v.plan.qty, 6)} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
@@ -2605,7 +2614,15 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
             >
               {v.last ? (
                 <>
-                  {Number(v.last.price) > 0 ? fmtPrice(Number(v.last.price), digits) : <span className="text-faint">failed</span>}{" "}
+                  {v.last.source === "cefi" && v.last.cefi ? (
+                    <>
+                      <span className="text-faint">CeFi</span> {fmtPrice(Number(v.last.cefi.price), digits)}
+                    </>
+                  ) : Number(v.last.price) > 0 ? (
+                    fmtPrice(Number(v.last.price), digits)
+                  ) : (
+                    <span className="text-faint">failed</span>
+                  )}{" "}
                   {v.last.askBps != null && (
                     <span title="How far over the reference the ask that pays for it would sit, against the max ask premium">
                       ask {bps(v.last.askBps, 0)} <span className="text-faint">/ {maxPremium} bps</span>
@@ -2795,7 +2812,7 @@ function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string;
     <div className="num min-w-0 text-xs" title={t.result}>
       <div className="flex items-baseline gap-2 whitespace-nowrap">
         <span className={tone}>{t.stage}</span>
-        {t.kind && <span className="rounded bg-info-soft px-1 text-[10px] text-info">arb</span>}
+        {t.kind && <span className="rounded bg-info-soft px-1 text-[10px] text-info">{t.kind === "cefi top-up" ? "CeFi" : "arb"}</span>}
         <span className="min-w-0 truncate">
           {fmtQty(t.qty, 6)} {base} <span className="text-faint">@</span> {fmtPrice(Number(t.price), digits)}
         </span>
@@ -2811,10 +2828,12 @@ function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string;
                 <span title="Under the CeFi bid the arb sold at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps under the bid sold</span>
               ) : t.kind === "arb defi sell" ? (
                 <span title="Over the CeFi ask the arb bought at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps over the ask bought</span>
+              ) : t.kind === "cefi top-up" ? (
+                <span title="Under the DeFi price, both fees included">{t.defiPrice ? `${t.edgeBps.toFixed(0)} bps under DeFi` : "DeFi couldn't sell"}</span>
               ) : (
                 <span title="Under the CeFi best ask, the fee included">{t.edgeBps.toFixed(0)} bps under ask</span>
               )}
-              {fee !== null && <span title="The DeFi venue's fee, in the quote currency: on the trade and in the book's fees">· fee {fmtUsd(fee)}</span>}
+              {fee !== null && <span title="The fee, in the quote currency: on the trade and in the book's fees">· fee {fmtUsd(fee)}</span>}
             </>
           )}
           {t.explorerUrl && (
@@ -3099,7 +3118,7 @@ function SummaryTable({
         meta: {
           label: "Top-up saved",
           align: "right",
-          title: "What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in dollars. Top-ups are left out of every edge and mark-out figure here",
+          title: "What top-ups saved over the other place to buy, after their fee, in dollars: DeFi ones over the CeFi best ask, CeFi ones over DeFi. Top-ups are left out of every edge and mark-out figure here",
           filter: { kind: "range", unit: "$" },
         } satisfies ColMeta,
         cell: (c) => {
@@ -3289,15 +3308,22 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         meta: {
           label: "Fair",
           align: "right",
-          title: "The reference mid at the fill; for a DeFi top-up, the CeFi best ask it was bought under",
+          title: "The reference mid at the fill; for a top-up, the price at the other place to buy: the CeFi best ask for a DeFi one, DeFi's for a CeFi one",
           filter: { kind: "range" },
         } satisfies ColMeta,
         cell: (c) => {
           const v = c.getValue();
           if (v !== null && c.row.original.benchmark)
             return (
-              <span className="text-faint" title="The CeFi best ask this DeFi top-up was bought under: its edge is what it saved over buying there">
-                <span className="mr-1 text-[10px] tracking-wider uppercase">ask</span>
+              <span
+                className="text-faint"
+                title={
+                  c.row.original.benchmark === "defi"
+                    ? "The DeFi price, fee included, this CeFi top-up beat: its edge is what it saved over buying there"
+                    : "The CeFi best ask this DeFi top-up was bought under: its edge is what it saved over buying there"
+                }
+              >
+                <span className="mr-1 text-[10px] tracking-wider uppercase">{c.row.original.benchmark === "defi" ? "defi" : "ask"}</span>
                 {fmtPrice(v)}
               </span>
             );
@@ -3312,12 +3338,12 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         meta: {
           label: "Edge",
           align: "right",
-          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages. A DeFi top-up's is under the CeFi ask instead, and it's left out too`,
+          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages. A top-up's is under the other place to buy instead, and it's left out too`,
           filter: { kind: "range", unit: usd ? "$" : undefined },
         } satisfies ColMeta,
         cell: (c) =>
           c.row.original.benchmark ? (
-            <span title="Under the CeFi best ask, before the DeFi fee: what this top-up saved over buying on the CeFi book. Left out of the edge averages">
+            <span title="Under the price in Fair, before its own fee: what this top-up saved over buying there. Left out of the edge averages">
               {money(c.getValue(), units)}
             </span>
           ) : (
@@ -3398,7 +3424,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
             const v = c.getValue();
             if (c.row.original.benchmark)
               return (
-                <span className="text-faint" title="A DeFi top-up refills inventory rather than taking a view, so it isn't marked out">
+                <span className="text-faint" title="A top-up refills inventory rather than taking a view, so it isn't marked out">
                   —
                 </span>
               );

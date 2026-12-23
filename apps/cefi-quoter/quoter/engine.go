@@ -120,6 +120,8 @@ type Engine struct {
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
 	topUp        topUpState
+	topUpTick    time.Duration // topUpTick and topUpPollEvery as they were when the book was made
+	topUpPoll    time.Duration
 	arb          arbState
 }
 
@@ -176,7 +178,8 @@ type Event struct {
 
 func NewEngine(market Market, params Params, venue Venue, ledger *Ledger, tx Transport, book *Book, enabled bool, log *slog.Logger) *Engine {
 	e := &Engine{
-		depth:    newDepthBook(),
+		depth:     newDepthBook(),
+		topUpTick: topUpTick, topUpPoll: topUpPollEvery,
 		market:   market,
 		log:      log,
 		venue:    venue,
@@ -460,9 +463,7 @@ func (e *Engine) SetEnabled(on bool) {
 // Run is the quote loop. It runs a cycle whenever something changes (a reference tick, a drop
 // copy, a parameter) and at least every 250ms.
 func (e *Engine) Run(ctx context.Context) {
-	if e.defi != nil {
-		go e.runTopUps(ctx)
-	}
+	go e.runTopUps(ctx) // without a DeFi venue too: a top-up can buy on CeFi (topUpBook)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -1004,14 +1005,17 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	e.pos.apply(f.Side, f.Qty, f.Price)
 	e.arbFillLocked(f)
 	e.stats.Fills++
+	topUp := f.TakeKind == CefiTopUp
 	switch {
+	case topUp:
+		e.cefiTopUpFillLocked(f)
 	case e.journal == nil:
 	case e.ref != nil && e.ref.Mid.IsPositive():
 		e.journal.Add(e.market, f, e.ref.Mid)
 	default:
 		e.journal.AddUnpriced(e.market, f) // counted, but with nothing to measure its edge against
 	}
-	if f.Level == TakeLevel {
+	if f.Level == TakeLevel && !topUp {
 		e.stats.TakeFills++
 	}
 	// Debit what the fill spent, so no book is sized against funds that are gone. Never credit
@@ -1022,7 +1026,11 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	} else {
 		debit(e.market.BaseAssetID, f.Qty)
 	}
-	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, levelName(f.Level)))
+	name := levelName(f.Level)
+	if topUp {
+		name = "CeFi top-up"
+	}
+	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, name))
 	e.log.Info("fill", "side", f.Side, "qty", f.Qty, "price", f.Price, "level", f.Level, "position", e.pos.qty)
 }
 

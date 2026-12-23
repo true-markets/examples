@@ -138,7 +138,7 @@ export interface TopUpGauge {
   rank: number | undefined;
 }
 
-const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
+const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "buying on CeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
 
 export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge {
   const gone = Math.max(0, Math.min(1, (t.gonePct ?? 0) / 100));

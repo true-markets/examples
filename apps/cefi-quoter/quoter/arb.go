@@ -381,7 +381,7 @@ func (e *Engine) arbBlockerLocked() string {
 	case e.arb.freeing != nil:
 		return "an arb is " + StageFreeingBase
 	case e.topUp.current != nil:
-		return "a DeFi " + e.topUp.current.label() + " is in progress"
+		return "a " + e.topUp.current.name() + " is in progress"
 	case e.topUp.listing == nil && e.topUp.listingErr != "":
 		return e.topUp.listingErr
 	}

@@ -293,7 +293,7 @@ func TestParamsMerge(t *testing.T) {
 	if _, err := p.Merge([]byte(`{"nope": 1}`)); err == nil {
 		t.Fatal("unknown key accepted")
 	}
-	if len(Schema()) != 38 {
+	if len(Schema()) != 39 {
 		t.Fatalf("schema has %d params", len(Schema()))
 	}
 	// Every param sits in a section; a group tag carries on to the fields after it.

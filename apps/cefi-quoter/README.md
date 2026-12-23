@@ -184,6 +184,15 @@ DeFi quotes are scarce. The gateway gets them from aggregators (0x, Kyber) whose
 4. **Buy only if the ask that pays for it is within the premium.** Otherwise the quote is never executed, which costs nothing.
 5. **Settle and allocate.** It follows the DeFi order until it settles on chain and counts it as a fill on the book: the position, the PnL and the trade journal, where it shows as kind `defi top-up` with liquidity `DEFI`. A top-up refills inventory rather than taking a view on fair value, so the journal measures it against the CeFi best ask it was bought under (Fair reads `ASK`): its edge is what it saved over buying on the CeFi book, negative if DeFi was dearer. Bought with no CeFi ask showing, it's left unmeasured. It gets no mark-outs and stays out of every edge and mark-out average; the Trades summary shows what top-ups saved, after their fee, as **Top-up saved**. Its price is the venue's before the fee, and the gateway's fee goes on the trade and into the book's fees, as an exchange fee does. Then it allocates what it bought to CeFi, follows the allocation, and reads balances at once so the asks can use it.
 
+**Buying on CeFi instead.** With `TOPUP_BOOK=true` (**Also top up on CeFi**, off by default), each check also prices the same amount from other people's asks on the exchange's book, taker fee included, and buys wherever it's cheaper ([quoter/topup_cefi.go](quoter/topup_cefi.go)):
+
+- **CeFi wins only with the whole amount for less** than the DeFi quote. A small cheap ask isn't worth throwing the quote away for.
+- **When DeFi can't sell** (too dear, no quote left in the budget, the quote failed, not listed, no DeFi venue), it buys what CeFi has.
+- **The same limit applies to every ask it takes:** the ask that pays for it, with the taker fee, the maker fee and the refill profit, must be within `TOPUP_MAX_PREMIUM_BPS`. The ladder's asks are then held to what the refill cost.
+- **It never reaches our own asks.** It buys only below the lowest of them.
+
+It goes out as an IOC, so there's no allocation to wait for. In the journal it's kind `cefi top-up`, measured against the DeFi price it beat (Fair reads `DEFI`), or left unmeasured when there was none. Like a DeFi top-up it stays out of the edge and mark-out averages and counts in **Top-up saved**. The catch is that it pays the spread to resell on the same book: its asks sit above the ones it bought, and may wait for the price to come to them.
+
 One top-up runs at a time per book. A stage that fails stops there and says why in the book's events: after a failed allocation the asset is in the wallet, and the console's Balances panel allocates it. CeFi still looks empty until then, so the book buys no more until the asset arrives or you press **Check now**. A top-up in progress isn't followed across a restart, but it holds back further buying the same way; check the Balances panel after stopping the quoter mid top-up. The Quoter screen shows each book's top-up (how much inventory is gone against the trigger, the price the asks are held to, the last quote and what it decided). The DeFi orders, with transaction links, are in the console's Orders and Fills. The Activity bar shows the DeFi quotes used.
 
 Live, top-ups use the gateway with the same API key, which needs a wallet. In paper mode they run against a simulated DeFi venue priced at the reference moved by `PAPER_DEFI_GAP_BPS`. Set a book's full inventory above what the paper account holds to watch one; `PAPER_DEFI_GAP_BPS=100` makes DeFi too dear to buy.
@@ -380,6 +389,7 @@ Everything goes in `.env`; [.env.example](.env.example) lists all of it with com
 | `TAKER_FEE_BPS` | 0 | Taker fee, likewise. Every take edge is counted after it |
 | `SETTER_FEE_BPS` | 0 | Setter fee, likewise. Negative is a rebate, which lets the first level sit tighter to set the best price |
 | `TOPUP` | false | Buy more of the base asset on DeFi when CeFi is low on it or out of it ([DeFi top-up](#defi-top-up-refilling-from-defi)) |
+| `TOPUP_BOOK` | false | Price each top-up from the CeFi asks too, and buy wherever it's cheaper |
 | `TOPUP_INVENTORY` | 0 | How much of the base asset on CeFi counts as fully stocked, in `SIZE_UNIT`. 0 buys nothing |
 | `TOPUP_TRIGGER_PCT` | 80 | Top up once this % of the full inventory is gone |
 | `TOPUP_TARGET_PCT` | 30 | Buy until only this % is gone |

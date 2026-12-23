@@ -103,7 +103,7 @@ func (e *Engine) saveState() BookState {
 
 		TopUpStranded: e.topUp.stranded,
 	}
-	if cur := e.topUp.current; cur != nil && cur.Kind != ArbDefiSellKind {
+	if cur := e.topUp.current; cur != nil && cur.Kind != ArbDefiSellKind && cur.Kind != string(CefiTopUp) { // a CeFi IOC is with the orders
 		s.TopUpStranded = s.TopUpStranded.Add(cur.Qty)
 	}
 	for _, o := range orders {

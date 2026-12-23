@@ -147,7 +147,7 @@ func (e *Engine) Status() Status {
 	if e.params.ModifyThresholdBps > e.params.SpreadBps {
 		s.Warnings = append(s.Warnings, "the modify threshold is wider than the spread, so an order can lag its target by more than the spread and sit on the wrong side of the mid; lower modifyThresholdBps or widen spreadBps")
 	}
-	if e.params.TopUp && e.defi != nil {
+	if e.params.TopUp && (e.defi != nil || e.params.TopUpBook) {
 		full, limit := e.params.TopUpInventory, e.params.MaxPosition
 		sold := full.Mul(decimal.NewFromFloat(e.params.TopUpTriggerPct / 100))
 		switch {
@@ -327,7 +327,7 @@ type Summary struct {
 	Quotes     []OrderStatus    `json:"quotes"`
 	Taking     *TakeView        `json:"taking"`
 	// TopUp is where the book's DeFi top-up stands, for the desk's quoting table: nil without a
-	// DeFi venue.
+	// DeFi venue, unless topUpBook lets it buy on CeFi.
 	TopUp *TopUpSummary `json:"topUp,omitempty"`
 	// Arb is where the book's DeFi arb stands, for the same table: nil without a DeFi venue.
 	Arb *ArbView `json:"arb,omitempty"`

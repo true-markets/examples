@@ -158,6 +158,7 @@ func loadConfig() (Config, error) {
 			TakerFeeBps:         getFloat("TAKER_FEE_BPS", 0),
 			SetterFeeBps:        getFloat("SETTER_FEE_BPS", 0),
 			TopUp:               getBool("TOPUP", false),
+			TopUpBook:           getBool("TOPUP_BOOK", false),
 			TopUpTriggerPct:     getFloat("TOPUP_TRIGGER_PCT", 80),
 			TopUpTargetPct:      getFloat("TOPUP_TARGET_PCT", 30),
 			TopUpInventory:      getDec("TOPUP_INVENTORY", "0"),

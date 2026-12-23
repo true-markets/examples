@@ -156,7 +156,10 @@ const BenchmarkCefiAsk = "cefi ask"
 // BenchmarkCefiBid marks an arb's DeFi buy measured against the CeFi bid its other leg sold at.
 const BenchmarkCefiBid = "cefi bid"
 
-// AddDefi records a DeFi buy: a top-up, measured against the CeFi best ask when it was bought (its
+// BenchmarkDefi marks a CeFi top-up measured against the DeFi price, all in, that it beat.
+const BenchmarkDefi = "defi"
+
+// AddDefi records a DeFi buy (or a CeFi top-up, measured against DeFi's price): a top-up, measured against the CeFi best ask when it was bought (its
 // edge is what it saved over buying on the CeFi book), or an arb's buy-back, measured against the
 // CeFi bid it sold at. Before its fee, either way. Neither is a trading decision to mark out, so
 // they get no mark-outs and stay out of the averages.
@@ -402,8 +405,8 @@ type TradeSummary struct {
 	// NetRetention is Retention after fees: mark-out less the fee, over edge at fill. It counts
 	// only trades whose fee is in.
 	NetRetention []*float64 `json:"netRetention"`
-	// TopUpSavings is what DeFi top-ups saved over buying at the CeFi best ask, after their fee,
-	// in quote currency; nil with no top-ups. They're left out of every edge and mark-out figure.
+	// TopUpSavings is what top-ups saved over the other place to buy, after their fee: DeFi ones over
+	// the CeFi best ask, CeFi ones over the DeFi price they beat. In quote currency; nil with no top-ups. They're left out of every edge and mark-out figure.
 	TopUpSavings *float64 `json:"topUpSavings,omitempty"`
 	// NetEdgeBps and NetEdgePnl are edge at fill less the fee, over the trades that have both: a
 	// fill still waiting for its fee, or one with no fair value, is left out of both sides.
@@ -471,7 +474,7 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 		} else if t.OrderID != "" && time.Since(t.Time) <= feeWait {
 			s.FeesPending++
 		}
-		if t.Benchmark == BenchmarkCefiAsk {
+		if t.Benchmark == BenchmarkCefiAsk || t.Benchmark == BenchmarkDefi {
 			saved := t.RefMid.Sub(t.Price).Mul(t.Qty)
 			if t.Fee != nil {
 				saved = saved.Sub(*t.Fee)
@@ -481,7 +484,7 @@ func summarize(symbol string, trades []*Trade, horizons []int) TradeSummary {
 				v += *s.TopUpSavings
 			}
 			s.TopUpSavings = &v
-			continue // measured against the CeFi ask, not fair value: not part of the edge
+			continue // measured against the other place to buy, not fair value: not part of the edge
 		}
 		if t.unmeasured() {
 			continue // no fair value to measure it against
