@@ -3,7 +3,7 @@ import { Info } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { QuoterDeskStatus, QuoterOrder } from "../../../shared/api.ts";
 import { price as fmtPrice } from "../format.ts";
-import { quotingRows, type QuotingRow, type TakeGauge } from "../quoting.ts";
+import { DRIFT_BPS, DRIFT_FAR_BPS, driftTone, quotingRows, type QuotingRow, type TakeGauge } from "../quoting.ts";
 import { DataTable, type ColMeta } from "../table/DataTable.tsx";
 import { Help } from "./help.tsx";
 import { usePhone } from "./Phone.tsx";
@@ -16,8 +16,14 @@ import { cx, Empty, Panel, SymbolLink } from "./ui.tsx";
 
 const RULE =
   "BBO is the exchange's best bid and ask; mine is this book's best resting quote each side, with how far it sits behind the BBO. " +
+  `The BBO mid turns green once it's ${DRIFT_BPS} bps over the mark (the reference mid) and red once it's that far under. ` +
   "On the track, your quotes are the yellow marks, placed by bps behind the touch, and the caret is the skewed mid the ladder centres on. " +
   "Skew shows which way the mid is shaded and how much of its cap is used. Take shows each side's edge against what a take needs: sell hits the bid, buy lifts the ask.";
+
+const MID_TITLE =
+  "Halfway between the exchange's best bid and best ask. Tinted when it's away from the mark: green over it, red under it, " +
+  `from ${DRIFT_BPS} bps and stronger from ${DRIFT_FAR_BPS}. Hover a figure for how far`;
+const MARK_TITLE = "The book's reference mid, before skew: what its quotes are priced from and its position is marked to";
 
 const SKEW_TITLE =
   "How far the mid is shaded to get the position back toward flat, against the cap (the Inventory skew parameter): red to the left while it's shaded down (long, leaning to sell), " +
@@ -124,7 +130,14 @@ function BookTable({ rows, onOpen }: { rows: QuotingRow[]; onOpen: (symbol: stri
           id: "bboMid",
           header: "BBO mid",
           size: 84,
-          ...num("BBO mid", "Halfway between the exchange's best bid and best ask"),
+          ...num("BBO mid", MID_TITLE),
+          cell: (c) => <Mid r={c.row.original} />,
+        }),
+        col.accessor((r) => r.mark ?? undefined, {
+          id: "mark",
+          header: "Mark",
+          size: 76,
+          ...num("Mark", MARK_TITLE),
           cell: (c) => <Px v={c.getValue()} className="text-muted" />,
         }),
         col.accessor((r) => r.bboAsk ?? undefined, {
@@ -261,6 +274,15 @@ function BookCard({ r, onOpen }: { r: QuotingRow; onOpen: (symbol: string) => vo
         <Mine v={r.myBid ?? undefined} behind={r.bidBehindBps} className="text-right text-buy" />
         <Mine v={r.myAsk ?? undefined} behind={r.askBehindBps} className="text-sell" />
         <Spread bps={r.quoteSpreadBps ?? undefined} px={r.quoteSpread} />
+        <span className="text-faint" title={MID_TITLE}>
+          mid
+        </span>
+        <span className="text-right">
+          <Mid r={r} />
+        </span>
+        <span className="col-span-2" title={MARK_TITLE}>
+          <span className="text-faint">mark</span> <Px v={r.mark ?? undefined} className="text-muted" />
+        </span>
       </div>
       <Track r={r} />
       {/* Equal columns either side, so each bar's zero sits under the middle of the track. */}
@@ -336,6 +358,25 @@ const Dash = () => <span className="text-faint">—</span>;
 
 function Px({ v, className }: { v: number | undefined; className?: string }) {
   return v === undefined ? <Dash /> : <span className={className}>{fmtPrice(v)}</span>;
+}
+
+const MID_TONE = { none: "text-muted", over: "bg-buy/15 text-ink", farOver: "bg-buy/35 text-ink", under: "bg-sell/15 text-ink", farUnder: "bg-sell/35 text-ink" };
+
+// The BBO mid, on a tint while it's away from the mark.
+function Mid({ r }: { r: QuotingRow }) {
+  if (r.bboMid === null) return <Dash />;
+  const title =
+    r.driftBps === null || r.mark === null
+      ? undefined
+      : Math.abs(r.driftBps) < 0.05
+        ? `At the mark, ${fmtPrice(r.mark)}`
+        : `${Math.abs(r.driftBps).toFixed(1)} bps ${r.driftBps > 0 ? "over" : "under"} the mark, ${fmtPrice(r.mark)}`;
+  // The tint reaches into the cell's padding, so tinted figures still line up with the rest.
+  return (
+    <span className={cx("-mx-1 rounded px-1 py-0.5", MID_TONE[driftTone(r.driftBps)])} title={title}>
+      {fmtPrice(r.bboMid)}
+    </span>
+  );
 }
 
 // The book's best quote on a side, and how far behind the BBO it sits; at the touch it says so.

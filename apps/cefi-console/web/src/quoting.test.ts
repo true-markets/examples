@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterArbView, QuoterBookSummary, QuoterOrder, QuoterTakeSide } from "../../shared/api.ts";
-import { arbGauge, gauge, quotingRow, stockTone, topUpGauge } from "./quoting.ts";
+import { arbGauge, driftTone, gauge, quotingRow, stockTone, topUpGauge } from "./quoting.ts";
 
 const quote = (side: "BUY" | "SELL", level: number, price: string): QuoterOrder => ({
   externalId: `${side}-${level}`,
@@ -55,6 +55,19 @@ describe("quotingRow", () => {
     const r = quotingRow(book({}));
     expect([r.bboBid, r.bboMid, r.myBid, r.bboSpreadBps, r.quoteSpreadBps, r.skewLean, r.take]).toEqual([null, null, null, null, null, null, null]);
     expect(r.known).toBe(false);
+  });
+});
+
+describe("the BBO mid against the mark", () => {
+  it("is measured in bps of the reference, not the skewed mid", () => {
+    const r = quotingRow(book({ reference: "100", mid: "99", bestBid: "100.2", bestAsk: "100.4" }));
+    expect(r.mark).toBe(100);
+    expect(r.driftBps).toBeCloseTo(30, 6);
+    expect(quotingRow(book({ bestBid: "100" })).driftBps).toBeNull();
+  });
+
+  it("is tinted by side from 10 bps, and more from 25", () => {
+    expect([null, 9.9, -9.9, 10, 25, -10, -68].map(driftTone)).toEqual(["none", "none", "none", "over", "farOver", "under", "farUnder"]);
   });
 });
 

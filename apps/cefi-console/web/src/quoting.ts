@@ -26,6 +26,10 @@ export interface QuotingRow {
   bboBid: number | null;
   bboAsk: number | null;
   bboMid: number | null;
+  // The book's reference mid, as in Open PnL, and how far the BBO mid sits from it in bps of it:
+  // + is over the mark.
+  mark: number | null;
+  driftBps: number | null;
   bboSpread: number | null;
   bboSpreadBps: number | null;
   myBid: number | null;
@@ -87,7 +91,8 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
   const bboMid = bboBid !== null && bboAsk !== null ? (bboBid + bboAsk) / 2 : null;
   // Spreads and distances in bps of the EBBO mid, or the book's own mid without one.
   const mid = num(b.mid);
-  const base = bboMid ?? mid ?? num(b.reference);
+  const mark = num(b.reference);
+  const base = bboMid ?? mid ?? mark;
   const bps = (v: number) => (base ? (v / base) * 10_000 : null);
   const bboSpread = bboBid !== null && bboAsk !== null ? bboAsk - bboBid : null;
   const quoteSpread = myBid !== null && myAsk !== null ? myAsk - myBid : null;
@@ -100,6 +105,8 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
     bboBid,
     bboAsk,
     bboMid,
+    mark,
+    driftBps: bboMid !== null && mark !== null ? (bboMid / mark - 1) * 10_000 : null,
     bboSpread,
     bboSpreadBps: bboSpread === null ? null : bps(bboSpread),
     myBid,
@@ -120,6 +127,16 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
     arb: b.arb ? arbGauge(b.arb) : null,
     known: b.quotes !== undefined,
   };
+}
+
+// How far the BBO mid may sit from the mark, in bps, before it's tinted, and before it's tinted more.
+export const DRIFT_BPS = 10;
+export const DRIFT_FAR_BPS = 25;
+
+export function driftTone(bps: number | null): "none" | "over" | "farOver" | "under" | "farUnder" {
+  if (bps === null || Math.abs(bps) < DRIFT_BPS) return "none";
+  const far = Math.abs(bps) >= DRIFT_FAR_BPS;
+  return bps > 0 ? (far ? "farOver" : "over") : far ? "farUnder" : "under";
 }
 
 // A book's top-up for the quoting table: a bar of how much of its quoting inventory is gone (0 to 1)
