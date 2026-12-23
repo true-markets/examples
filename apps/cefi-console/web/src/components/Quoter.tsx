@@ -75,6 +75,7 @@ import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
 import { ago, compact, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
+import { stockLeft } from "../quoting.ts";
 import { kindFacets, kindName, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
@@ -653,6 +654,7 @@ function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?:
 
 function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolean; onSelect: () => void }) {
   const pnl = netPnl(b);
+  const stock = stockLeft(b.topUp);
   return (
     <button type="button" onClick={onSelect} className={cx("block w-full px-3 py-2 text-left hover:bg-raised", active && "bg-raised")}>
       <div className="flex items-center gap-2">
@@ -676,10 +678,20 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
           {b.market.quoteSymbol}
           <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
         </span>
-        <span title={`The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${b.market.baseSymbol}`}>
-          {b.market.baseSymbol}
-          <BudgetUse held={b.heldBase} budget={b.budgetBase} />
-        </span>
+        {stock ? (
+          <span
+            className="whitespace-nowrap"
+            title={`${stock.pct.toFixed(0)}% of the full inventory is left on CeFi. A top-up is due at ${100 - b.topUp!.triggerPct}%${b.topUp!.targetPct === undefined ? "" : ` and refills to ${100 - b.topUp!.targetPct}%`}. The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${b.market.baseSymbol}`}
+          >
+            {b.market.baseSymbol}
+            <span className={cx(PILL, TONE[stock.tone])}>{stock.pct.toFixed(0)}% left</span>
+          </span>
+        ) : (
+          <span title={`The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${b.market.baseSymbol}`}>
+            {b.market.baseSymbol}
+            <BudgetUse held={b.heldBase} budget={b.budgetBase} />
+          </span>
+        )}
         {b.stats.rejects > 0 && (
           <span className="text-sell" title="Rejects since the book started or its counts were last reset. Trades › Rejects shows each one">
             {b.stats.rejects} rejects
@@ -1377,16 +1389,18 @@ export function budgetTone(pct: number): "ok" | "warn" | "high" {
   return pct > 90 ? "high" : pct >= 75 ? "warn" : "ok";
 }
 
+const PILL = "ml-1 inline-block min-w-11 rounded px-1 text-center text-[11px] font-medium";
+const TONE = { ok: "bg-buy-soft text-buy", warn: "bg-accent-soft text-accent", high: "bg-sell-soft text-sell" };
+
 function BudgetUse({ held, budget }: { held: string | undefined; budget: string | undefined }) {
   const h = Number(held);
   const b = Number(budget);
   if (!(b > 0)) return <span className="ml-1 text-faint">—</span>;
   const pct = (h / b) * 100;
   const tone = budgetTone(pct);
-  const cls = { ok: "bg-buy-soft text-buy", warn: "bg-accent-soft text-accent", high: "bg-sell-soft text-sell" }[tone];
   return (
     <span
-      className={cx("ml-1 inline-block min-w-11 rounded px-1 text-center text-[11px] font-medium", cls)}
+      className={cx(PILL, TONE[tone])}
       title={tone === "ok" ? "of the budget in use" : tone === "warn" ? "75% or more in use" : "over 90% in use: new orders on this side may not fit"}
     >
       {pct.toFixed(0)}%

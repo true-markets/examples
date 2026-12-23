@@ -339,6 +339,7 @@ type TopUpSummary struct {
 	Enabled    bool     `json:"enabled"`
 	GonePct    *float64 `json:"gonePct"`
 	TriggerPct float64  `json:"triggerPct"`
+	TargetPct  float64  `json:"targetPct"`
 	// MaxPremiumBps is the furthest over the reference the ask that pays for a top-up may be.
 	MaxPremiumBps float64     `json:"maxPremiumBps"`
 	Blocker       string      `json:"blocker"`
@@ -365,7 +366,7 @@ func (e *Engine) Summary() Summary {
 	}
 	if t := s.TopUp; t != nil && t.Available {
 		out.TopUp = &TopUpSummary{
-			Enabled: t.Enabled, GonePct: t.GonePct, TriggerPct: t.TriggerPct, MaxPremiumBps: s.Params.TopUpMaxPremiumBps,
+			Enabled: t.Enabled, GonePct: t.GonePct, TriggerPct: t.TriggerPct, TargetPct: t.TargetPct, MaxPremiumBps: s.Params.TopUpMaxPremiumBps,
 			Blocker: t.Blocker, NextCheckAt: t.NextCheckAt, Current: t.Current, Last: t.Last,
 		}
 	}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterArbView, QuoterBookSummary, QuoterOrder, QuoterTakeSide } from "../../shared/api.ts";
-import { arbGauge, gauge, quotingRow, topUpGauge } from "./quoting.ts";
+import { arbGauge, gauge, quotingRow, stockLeft, topUpGauge } from "./quoting.ts";
 
 const quote = (side: "BUY" | "SELL", level: number, price: string): QuoterOrder => ({
   externalId: `${side}-${level}`,
@@ -73,6 +73,20 @@ describe("gauge", () => {
   it("counts a negative edge or none as nowhere near", () => {
     expect(gauge(take("BUY", -4, 12)).closeness).toBe(0);
     expect(gauge(take("BUY", null, 12)).shortBps).toBeNull();
+  });
+});
+
+describe("stockLeft", () => {
+  const t = { enabled: true, gonePct: 78, triggerPct: 80, targetPct: 30, maxPremiumBps: 50, blocker: "" };
+  it("is green to the refill target, yellow to the trigger, then red", () => {
+    expect([0, 30, 30.4, 31, 79.9, 80, 100].map((gonePct) => stockLeft({ ...t, gonePct })!.tone)).toEqual(["ok", "ok", "ok", "warn", "warn", "high", "high"]);
+    expect(stockLeft(t)!.pct).toBe(22);
+  });
+  it("gives way to the budget with top-ups off, no full inventory, or an older quoter", () => {
+    expect(stockLeft(undefined)).toBeNull();
+    expect(stockLeft({ ...t, enabled: false })).toBeNull();
+    expect(stockLeft({ ...t, gonePct: null })).toBeNull();
+    expect(stockLeft({ ...t, targetPct: undefined })!.tone).toBe("ok");
   });
 });
 

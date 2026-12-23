@@ -407,7 +407,7 @@ func TestSummaryCarriesTheTopUp(t *testing.T) {
 	e := shortBook(t, desk, "BTC-USDC", "BTC-USD", "50000", "51000", topUpParams())
 	waitFor(t, "a quote", func() bool { return e.Status().TopUp.Last != nil })
 	s := e.Summary().TopUp
-	if s == nil || !s.Enabled || s.GonePct == nil || *s.GonePct < s.TriggerPct || s.MaxPremiumBps != 50 || s.Last == nil || s.Last.AskBps == nil || s.NextCheckAt == nil {
+	if s == nil || !s.Enabled || s.GonePct == nil || *s.GonePct < s.TriggerPct || s.TargetPct != 30 || s.MaxPremiumBps != 50 || s.Last == nil || s.Last.AskBps == nil || s.NextCheckAt == nil {
 		t.Fatalf("summary top-up %+v", s)
 	}
 	raw, _ := json.Marshal(e.Summary())

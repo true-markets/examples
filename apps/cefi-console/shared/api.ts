@@ -798,6 +798,7 @@ export interface QuoterTopUpSummary {
   enabled: boolean;
   gonePct: number | null;
   triggerPct: number;
+  targetPct?: number; // older quoters don't send it
   maxPremiumBps: number;
   blocker: string;
   nextCheckAt?: string;

@@ -138,6 +138,17 @@ export interface TopUpGauge {
   rank: number | undefined;
 }
 
+// How much of a book's full inventory is left on CeFi, for the book list: green down to where a
+// top-up refills to, yellow from there to the trigger, red once one is due. null when top-ups are off or
+// there's nothing to measure against, and the list shows the budget in use instead.
+export function stockLeft(t: QuoterTopUpSummary | undefined): { pct: number; tone: "ok" | "warn" | "high" } | null {
+  if (!t?.enabled || t.gonePct === null) return null;
+  const pct = Math.max(0, Math.min(100, 100 - t.gonePct));
+  // Rounded against the target: a refill lands a hair to either side of it.
+  const tone = t.gonePct >= t.triggerPct ? "high" : Math.round(t.gonePct) > (t.targetPct ?? t.triggerPct) ? "warn" : "ok";
+  return { pct, tone };
+}
+
 const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "buying on CeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
 
 export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge {
