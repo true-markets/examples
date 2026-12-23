@@ -355,6 +355,32 @@ func TestTopUpBuysOnDefiAndAllocates(t *testing.T) {
 	}
 }
 
+// Every book's stock is measured the same way, with top-ups on or off: against the full inventory, or
+// the max position change when that isn't set.
+func TestSummaryStock(t *testing.T) {
+	desk := startDesk(t, newFake(map[string]string{"btc": "0.004", "usdc": "100000"}))
+	p := topUpParams()
+	p.TopUp, p.TopUpInventory, p.MaxPosition = false, d("0.008"), d("0.01")
+	e := addBook(t, desk, "BTC-USDC", p)
+	tick(desk, "BTC-USD", "50000")
+	waitFor(t, "the stock", func() bool { return e.Summary().Stock != nil })
+	if s := e.Summary().Stock; s.Basis != "topUpInventory" || s.LeftPct != 50 || s.LowPct != 20 || s.RefillPct != 70 {
+		t.Fatalf("against the full inventory: %+v", s)
+	}
+	set := func(full, limit string) *Stock {
+		e.mu.Lock()
+		e.params.TopUpInventory, e.params.MaxPosition = d(full), d(limit)
+		e.mu.Unlock()
+		return e.Summary().Stock
+	}
+	if s := set("0", "0.01"); s == nil || s.Basis != "maxPosition" || s.LeftPct != 40 {
+		t.Fatalf("against the max position change: %+v", s)
+	}
+	if s := set("0", "0"); s != nil {
+		t.Fatalf("with neither: %+v", s)
+	}
+}
+
 func TestTopUpDeclinesADearQuoteAndWaits(t *testing.T) {
 	fx := newFake(map[string]string{"btc": "0", "usdc": "100000"})
 	defi := &fakeDefi{fx: fx, price: d("50800"), moves: map[string]decimal.Decimal{}} // 160 bps over the reference
@@ -407,7 +433,7 @@ func TestSummaryCarriesTheTopUp(t *testing.T) {
 	e := shortBook(t, desk, "BTC-USDC", "BTC-USD", "50000", "51000", topUpParams())
 	waitFor(t, "a quote", func() bool { return e.Status().TopUp.Last != nil })
 	s := e.Summary().TopUp
-	if s == nil || !s.Enabled || s.GonePct == nil || *s.GonePct < s.TriggerPct || s.TargetPct != 30 || s.MaxPremiumBps != 50 || s.Last == nil || s.Last.AskBps == nil || s.NextCheckAt == nil {
+	if s == nil || !s.Enabled || s.GonePct == nil || *s.GonePct < s.TriggerPct || s.MaxPremiumBps != 50 || s.Last == nil || s.Last.AskBps == nil || s.NextCheckAt == nil {
 		t.Fatalf("summary top-up %+v", s)
 	}
 	raw, _ := json.Marshal(e.Summary())

@@ -40,6 +40,7 @@ import type {
   QuoterFeeRates,
   QuoterArbView,
   QuoterCefiOffer,
+  QuoterStock,
   QuoterTopUp,
   QuoterTopUpView,
   QuoterTrade,
@@ -75,7 +76,7 @@ import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
 import { ago, compact, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
-import { stockLeft } from "../quoting.ts";
+import { stockTone } from "../quoting.ts";
 import { kindFacets, kindName, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
@@ -652,9 +653,15 @@ function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?:
   );
 }
 
+function stockTitle(b: QuoterBookSummary, s: QuoterStock): string {
+  const base = b.market.baseSymbol;
+  const against = s.basis === "topUpInventory" ? "the full inventory" : "the max position change (Full inventory isn't set)";
+  const topUp = b.topUp?.enabled ? `A top-up is due at ${s.lowPct}% and refills to ${s.refillPct}%.` : "Top-up is off, so only the bids refill it.";
+  return `${fmtQty(s.have, 4)} ${base} on CeFi, of ${fmtQty(s.target, 4)}: ${against}. ${topUp} The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${base}`;
+}
+
 function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolean; onSelect: () => void }) {
   const pnl = netPnl(b);
-  const stock = stockLeft(b.topUp);
   return (
     <button type="button" onClick={onSelect} className={cx("block w-full px-3 py-2 text-left hover:bg-raised", active && "bg-raised")}>
       <div className="flex items-center gap-2">
@@ -678,18 +685,14 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
           {b.market.quoteSymbol}
           <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
         </span>
-        {stock ? (
-          <span
-            className="whitespace-nowrap"
-            title={`${stock.pct.toFixed(0)}% of the full inventory is left on CeFi. A top-up is due at ${100 - b.topUp!.triggerPct}%${b.topUp!.targetPct === undefined ? "" : ` and refills to ${100 - b.topUp!.targetPct}%`}. The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${b.market.baseSymbol}`}
-          >
+        {b.stock ? (
+          <span className="whitespace-nowrap" title={stockTitle(b, b.stock)}>
             {b.market.baseSymbol}
-            <span className={cx(PILL, TONE[stock.tone])}>{stock.pct.toFixed(0)}% left</span>
+            <span className={cx(PILL, TONE[stockTone(b.stock)])}>{b.stock.leftPct.toFixed(0)}% left</span>
           </span>
         ) : (
-          <span title={`The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${b.market.baseSymbol}`}>
-            {b.market.baseSymbol}
-            <BudgetUse held={b.heldBase} budget={b.budgetBase} />
+          <span title="Stock left on CeFi: shows once balances and the reference are in, against Full inventory or the max position change. Set one of them">
+            {b.market.baseSymbol} <span className="text-faint">—</span>
           </span>
         )}
         {b.stats.rejects > 0 && (

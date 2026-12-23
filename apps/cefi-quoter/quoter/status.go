@@ -326,6 +326,9 @@ type Summary struct {
 	SkewMaxBps float64          `json:"skewMaxBps"`
 	Quotes     []OrderStatus    `json:"quotes"`
 	Taking     *TakeView        `json:"taking"`
+	// Stock is how much of the base asset is on CeFi against what the book works with, whether or not
+	// top-ups are on. nil until it can be told.
+	Stock *Stock `json:"stock,omitempty"`
 	// TopUp is where the book's top-up stands, for the desk's quoting table: nil without a
 	// DeFi venue, unless topUpBook lets it buy on CeFi.
 	TopUp *TopUpSummary `json:"topUp,omitempty"`
@@ -339,13 +342,43 @@ type TopUpSummary struct {
 	Enabled    bool     `json:"enabled"`
 	GonePct    *float64 `json:"gonePct"`
 	TriggerPct float64  `json:"triggerPct"`
-	TargetPct  float64  `json:"targetPct"`
 	// MaxPremiumBps is the furthest over the reference the ask that pays for a top-up may be.
 	MaxPremiumBps float64     `json:"maxPremiumBps"`
 	Blocker       string      `json:"blocker"`
 	NextCheckAt   *time.Time  `json:"nextCheckAt,omitempty"`
 	Current       *TopUp      `json:"current,omitempty"`
 	Last          *TopUpCheck `json:"last,omitempty"`
+}
+
+// Stock is a book's base asset on CeFi against its target inventory: topUpInventory, or with that
+// unset the max position change, which is what a flat book needs to go on selling up to its limit.
+type Stock struct {
+	Have    decimal.Decimal `json:"have"`
+	Target  decimal.Decimal `json:"target"`
+	Basis   string          `json:"basis"`   // the parameter Target is from
+	LeftPct float64         `json:"leftPct"` // 0 to 100
+	// LowPct is what's left at the top-up trigger, and RefillPct what a top-up refills to.
+	LowPct    float64 `json:"lowPct"`
+	RefillPct float64 `json:"refillPct"`
+}
+
+func (e *Engine) stock() *Stock {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ref == nil || !e.ref.Mid.IsPositive() || !e.ledger.Fetched(e.market.BaseAssetID) {
+		return nil
+	}
+	p := e.params.InBase(e.ref.Mid)
+	basis := "topUpInventory"
+	if !p.TopUpInventory.IsPositive() {
+		p.TopUpInventory, basis = p.MaxPosition, "maxPosition"
+	}
+	have := e.ledger.Inventory(e.market.BaseAssetID)
+	gone := inventoryGone(p, have)
+	if gone == nil {
+		return nil // neither is set
+	}
+	return &Stock{Have: have, Target: p.TopUpInventory, Basis: basis, LeftPct: 100 - *gone, LowPct: 100 - p.TopUpTriggerPct, RefillPct: 100 - p.TopUpTargetPct}
 }
 
 func (e *Engine) Summary() Summary {
@@ -362,11 +395,11 @@ func (e *Engine) Summary() Summary {
 		VolumeQuote: s.Position.VolumeQuote, Stats: s.Stats,
 		Vwap: s.Position.Vwap, Vwap24h: s.Position.Vwap24h,
 		BestBid: s.BestBid, BestAsk: s.BestAsk, Mid: s.Mid, SkewBps: s.SkewBps, SkewMaxBps: s.Params.SkewBps,
-		Quotes: []OrderStatus{}, Taking: s.Taking,
+		Quotes: []OrderStatus{}, Taking: s.Taking, Stock: e.stock(),
 	}
 	if t := s.TopUp; t != nil && t.Available {
 		out.TopUp = &TopUpSummary{
-			Enabled: t.Enabled, GonePct: t.GonePct, TriggerPct: t.TriggerPct, TargetPct: t.TargetPct, MaxPremiumBps: s.Params.TopUpMaxPremiumBps,
+			Enabled: t.Enabled, GonePct: t.GonePct, TriggerPct: t.TriggerPct, MaxPremiumBps: s.Params.TopUpMaxPremiumBps,
 			Blocker: t.Blocker, NextCheckAt: t.NextCheckAt, Current: t.Current, Last: t.Last,
 		}
 	}

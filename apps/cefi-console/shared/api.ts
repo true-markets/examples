@@ -789,7 +789,20 @@ export interface QuoterBookSummary {
   taking?: QuoterTakeView | null;
   // The book's top-up in brief; absent without a DeFi venue, or from an older quoter.
   topUp?: QuoterTopUpSummary;
+  // Absent until balances and the reference are in, with nothing to measure against, or from an older quoter.
+  stock?: QuoterStock;
   arb?: QuoterArbView;
+}
+
+// A book's base asset on CeFi against its target inventory: the full inventory, or the max position
+// change when that isn't set. The same with top-ups on or off.
+export interface QuoterStock {
+  have: string;
+  target: string;
+  basis: "topUpInventory" | "maxPosition";
+  leftPct: number; // 0..100
+  lowPct: number; // left at the top-up trigger
+  refillPct: number; // left after a top-up
 }
 
 // A book's top-up for the desk's quoting table: how much inventory is gone against the trigger
@@ -798,7 +811,6 @@ export interface QuoterTopUpSummary {
   enabled: boolean;
   gonePct: number | null;
   triggerPct: number;
-  targetPct?: number; // older quoters don't send it
   maxPremiumBps: number;
   blocker: string;
   nextCheckAt?: string;

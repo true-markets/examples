@@ -1,4 +1,4 @@
-import type { QuoterArbView, QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterTakeSide, QuoterTopUpSummary } from "../../shared/api.ts";
+import type { QuoterArbView, QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterStock, QuoterTakeSide, QuoterTopUpSummary } from "../../shared/api.ts";
 
 // What each book is quoting against the exchange, one row per book: the exchange's best bid and
 // ask (EBBO), the book's own best bid and ask and how many quotes it rests each side, the skew on
@@ -138,15 +138,11 @@ export interface TopUpGauge {
   rank: number | undefined;
 }
 
-// How much of a book's full inventory is left on CeFi, for the book list: green down to where a
-// top-up refills to, yellow from there to the trigger, red once one is due. null when top-ups are off or
-// there's nothing to measure against, and the list shows the budget in use instead.
-export function stockLeft(t: QuoterTopUpSummary | undefined): { pct: number; tone: "ok" | "warn" | "high" } | null {
-  if (!t?.enabled || t.gonePct === null) return null;
-  const pct = Math.max(0, Math.min(100, 100 - t.gonePct));
-  // Rounded against the target: a refill lands a hair to either side of it.
-  const tone = t.gonePct >= t.triggerPct ? "high" : Math.round(t.gonePct) > (t.targetPct ?? t.triggerPct) ? "warn" : "ok";
-  return { pct, tone };
+// The color of a book's stock in the book list: green down to where a top-up refills to, yellow from
+// there to the trigger, red at or under it.
+export function stockTone(s: QuoterStock): "ok" | "warn" | "high" {
+  // Rounded against the refill level: a refill lands a hair to either side of it.
+  return s.leftPct <= s.lowPct ? "high" : Math.round(s.leftPct) < s.refillPct ? "warn" : "ok";
 }
 
 const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "buying on CeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
