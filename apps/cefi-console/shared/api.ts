@@ -758,6 +758,9 @@ export interface QuoterBookSummary {
   maxQuoteAlloc: string;
   maxBaseAlloc: string;
   volumeQuote: string;
+  // As in QuoterStatus's position; older quoters don't send them.
+  vwap?: QuoterVwap | null;
+  vwap24h?: QuoterVwap | null;
   stats: QuoterStats;
   // What the book is quoting against the exchange right now; older quoters don't send these. The
   // EBBO, the skewed mid the ladder centres on, the skew (+ shades the mid down while long) and its

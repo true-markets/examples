@@ -58,6 +58,9 @@ func TestVwapsAddUpToThePnl(t *testing.T) {
 	if !p.Vwap24h.Buy.Price.Equal(d("150.3")) || !p.Vwap24h.Sell.Price.Equal(d("120")) {
 		t.Fatalf("24h VWAPs buy %+v sell %+v", p.Vwap24h.Buy, p.Vwap24h.Sell)
 	}
+	if m := e.Summary(); m.Vwap == nil || m.Vwap24h == nil || !m.Vwap.Buy.Price.Equal(p.Vwap.Buy.Price) || !m.Vwap24h.Sell.Price.Equal(d("120")) {
+		t.Fatalf("the desk's summary has VWAPs %+v, 24h %+v", m.Vwap, m.Vwap24h)
+	}
 	fillBook(e, Sell, "7", "150.68")
 	e.AddFee(FeeAt{Side: Sell, Fee: d("0.5"), At: time.Now()})
 	addsUp(t, "sold again", e, "150")

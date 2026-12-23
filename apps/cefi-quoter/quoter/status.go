@@ -311,8 +311,11 @@ type Summary struct {
 	MaxQuoteAlloc decimal.Decimal `json:"maxQuoteAlloc"`
 	MaxBaseAlloc  decimal.Decimal `json:"maxBaseAlloc"`
 	VolumeQuote   decimal.Decimal `json:"volumeQuote"`
-	Stats         Stats           `json:"stats"`
-	BaseCapped    bool            `json:"-"`
+	// As in PositionStatus.
+	Vwap       *Vwap `json:"vwap"`
+	Vwap24h    *Vwap `json:"vwap24h"`
+	Stats      Stats `json:"stats"`
+	BaseCapped bool  `json:"-"`
 	// What the book is quoting against the exchange right now: the best bid and ask (EBBO), the
 	// skewed mid its ladder centres on, the skew and its cap, its own resting quotes (takes left
 	// out) and how close each side is to a take.
@@ -356,6 +359,7 @@ func (e *Engine) Summary() Summary {
 		MaxQuoteAlloc: s.Params.MaxQuoteAlloc, MaxBaseAlloc: s.Params.MaxBaseAlloc,
 		BaseCapped:  s.Params.MaxBaseAlloc.IsPositive(),
 		VolumeQuote: s.Position.VolumeQuote, Stats: s.Stats,
+		Vwap: s.Position.Vwap, Vwap24h: s.Position.Vwap24h,
 		BestBid: s.BestBid, BestAsk: s.BestAsk, Mid: s.Mid, SkewBps: s.SkewBps, SkewMaxBps: s.Params.SkewBps,
 		Quotes: []OrderStatus{}, Taking: s.Taking,
 	}

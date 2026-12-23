@@ -1,9 +1,9 @@
 import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@tanstack/react-table";
 import { Info } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { QuoterDeskStatus } from "../../../shared/api.ts";
-import { price as fmtPrice, qty as fmtQty, quoteUnit } from "../format.ts";
-import { openPnl, type OpenPnlRow, type OpenPnlTotal } from "../open-pnl.ts";
+import type { QuoterDeskStatus, QuoterVwap } from "../../../shared/api.ts";
+import { price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd } from "../format.ts";
+import { openPnl, vwapGap, vwapTitle, VWAP_UNKNOWN, type OpenPnlRow, type OpenPnlTotal } from "../open-pnl.ts";
 import { DataTable, type ColMeta } from "../table/DataTable.tsx";
 import { Help } from "./help.tsx";
 import { usePhone } from "./Phone.tsx";
@@ -84,6 +84,10 @@ function Totals({ totals }: { totals: OpenPnlTotal[] }) {
 const EXIT_TITLE =
   "Exit PnL: what closing the position now would come to against the exchange's book, selling a long into the bids or buying a short back from the asks, " +
   "level by level and around this book's own orders. Against the average cost, before fees. Hover a figure for its unwind cost: how much worse that is than the mid mark.";
+
+const VWAP_TITLE =
+  "What the book paid and got on average after fees, DeFi top-ups included, and how far the average sale is above the average buy, in bps of the buy: " +
+  "green when it sold higher than it bought. Sorts by that gap; hover a figure for the quantities. ";
 
 const col = createColumnHelper<OpenPnlRow>();
 
@@ -206,6 +210,20 @@ function BookTable({ rows, onOpen }: { rows: OpenPnlRow[]; onOpen: (symbol: stri
             </span>
           ),
         }),
+        col.accessor((r) => gapBps(r.vwap24h), {
+          id: "vwap24h",
+          header: "VWAP 24h",
+          size: 200,
+          ...num("VWAP 24h (buy / sell)", VWAP_TITLE + "Over the last 24 hours"),
+          cell: (c) => <Vwap v={c.row.original.vwap24h} r={c.row.original} />,
+        }),
+        col.accessor((r) => gapBps(r.vwap), {
+          id: "vwap",
+          header: "VWAP total",
+          size: 200,
+          ...num("VWAP total (buy / sell)", VWAP_TITLE + "Since the book started counting or its PnL was last reset"),
+          cell: (c) => <Vwap v={c.row.original.vwap} r={c.row.original} />,
+        }),
         col.accessor((r) => r.inventory?.lean, {
           id: "inventory",
           header: "Inventory",
@@ -289,6 +307,12 @@ function BookCard({ r, onOpen }: { r: OpenPnlRow; onOpen: (symbol: string) => vo
           fees <Fees v={r.fees} />
         </span>
       </div>
+      <div className="flex justify-between text-muted">
+        <span>vwap 24h</span> <Vwap v={r.vwap24h} r={r} />
+      </div>
+      <div className="flex justify-between text-muted">
+        <span>vwap total</span> <Vwap v={r.vwap} r={r} />
+      </div>
       <Inventory r={r} left />
       <div className="text-faint">since {since(r.since)}</div>
     </div>
@@ -312,6 +336,38 @@ function ExitCell({ r }: { r: OpenPnlRow }) {
     <span title={parts.join("; ")}>
       <Money v={x.pnl} />
       {(x.partialQty !== null || x.topOnly) && <span className="text-accent">*</span>}
+    </span>
+  );
+}
+
+const gapBps = (v: QuoterVwap | null) => (v ? vwapGap(v)?.bps : undefined);
+
+// Average buy / average sell, and the gap between them.
+function Vwap({ v, r }: { v: QuoterVwap | null; r: OpenPnlRow }) {
+  if (!v)
+    return (
+      <span className="text-faint" title={VWAP_UNKNOWN}>
+        —
+      </span>
+    );
+  const gap = vwapGap(v);
+  const px = (x: QuoterVwap["buy"]) => (x ? fmtPrice(x.price, r.vwapDecimals) : <Dash />);
+  const sign = gap === null || gap.usd === 0 ? "" : gap.usd > 0 ? "+" : "−";
+  return (
+    <span title={vwapTitle(v, r.base, r.vwapDecimals) + (gap ? `. The gap is ${sign}${smallUsd(gap.usd)} per ${r.base}` : "")}>
+      {v.buy || v.sell ? (
+        <>
+          {px(v.buy)} <span className="text-faint">/</span> {px(v.sell)}
+        </>
+      ) : (
+        <Dash />
+      )}
+      {gap && (
+        <span className={cx("ml-1.5", gap.usd > 0 ? "text-buy" : gap.usd < 0 ? "text-sell" : "text-faint")}>
+          {sign}
+          {Math.abs(gap.bps).toFixed(1)} bps
+        </span>
+      )}
     </span>
   );
 }
