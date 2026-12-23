@@ -73,7 +73,7 @@ import { useUi } from "../ui-state.tsx";
 import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
-import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
+import { ago, compact, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
 import { kindFacets, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
@@ -1259,6 +1259,9 @@ function PositionCard({ s }: { s: QuoterStatus }) {
       title="Position"
       action={
         <span className="flex items-center gap-1">
+          <span className="num text-[11px] whitespace-nowrap text-faint" title={`Volume: ${fmtUsd(Number(p.volumeQuote))}, ${fmtQty(p.volumeBase)} ${base}`}>
+            ${compact(p.volumeQuote)} ·
+          </span>
           <span
             className="num text-[11px] whitespace-nowrap text-faint"
             title={`When this book's position started counting (${sinceText}): its first start, or the last reset. Carried across quoter restarts`}
@@ -1268,10 +1271,10 @@ function PositionCard({ s }: { s: QuoterStatus }) {
         </span>
       }
     >
-      {/* What matters most first: a short card scrolls. */}
-      <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost`}>
+      {/* Six rows at most, like the cards beside it, so it fits their height without scrolling. */}
+      <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost, ${fmtPrice(p.avgCost)}`}>
         {signed(p.qty, 6)} {base}
-        {Number(p.qty) !== 0 && <span className="text-faint"> @ {fmtPrice(p.avgCost)}</span>}
+        {Number(p.qty) !== 0 && <span className="text-faint"> @ {shortPrice(p.avgCost)}</span>}
       </Row>
       <Row
         label="PnL"
@@ -1287,19 +1290,22 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           </>
         )}
       </Row>
-      {p.fees !== undefined && (
-        <Row label="After fees" title="Realized plus open, less fees">
-          {signedUsd(netPnl(p))}
-        </Row>
-      )}
-      {p.vwap !== undefined && <VwapRow label={vwapLabel(p.vwap, p.since)} v={p.vwap} s={s} />}
+      <Row
+        label="Net / exit"
+        title={`Net: realized plus open, less fees.${p.exit ? " " + exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null) : ""}`}
+      >
+        {signedUsd(netPnl(p))} <span className="text-faint">/</span>{" "}
+        {p.exit ? (
+          <>
+            {signedUsd(Number(p.exit.pnl))}
+            {(Number(p.exit.qty) < Math.abs(Number(p.qty)) || p.exit.source === "top") && <span className="text-accent">*</span>}
+          </>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
+      </Row>
+      {p.vwap !== undefined && <VwapRow label="VWAP total" v={p.vwap} s={s} late={!!p.vwap && Date.parse(p.vwap.since) - Date.parse(p.since) > 60_000} />}
       {p.vwap24h && <VwapRow label="VWAP 24h" v={p.vwap24h} s={s} />}
-      {p.exit && (
-        <Row label="Exit PnL" title={exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null)}>
-          {signedUsd(Number(p.exit.pnl))}
-          {(Number(p.exit.qty) < Math.abs(Number(p.qty)) || p.exit.source === "top") && <span className="text-accent">*</span>}
-        </Row>
-      )}
       {p.limit && Number(p.limit.max) > 0 && (
         <Row label="Inventory" title="Inventory against the max position change">
           <InventoryBar
@@ -1311,22 +1317,19 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           />
         </Row>
       )}
-      <Row label="Volume" title={`${fmtQty(p.volumeBase)} ${base}`}>
-        {fmtUsd(Number(p.volumeQuote))}
-      </Row>
     </Card>
   );
 }
 
-// "VWAP total", or when it counts from if that's later than the position does.
-function vwapLabel(v: QuoterVwap | null, since: string): string {
-  if (!v || Date.parse(v.since) - Date.parse(since) < 60_000) return "VWAP total";
-  return `VWAP since ${new Date(v.since).toLocaleDateString([], { month: "short", day: "numeric" })}`;
+// A price in little room: cents from a dollar up, since its tooltip has the rest.
+function shortPrice(v: string): string {
+  return Number(v) >= 1 ? fmtPrice(v, 2) : fmtPrice(v, 6);
 }
 
 // What the book bought and sold at on average, after fees, and the gap between: green when it sold
 // above what it paid.
-function VwapRow({ label, v, s }: { label: string; v: QuoterVwap | null; s: QuoterStatus }) {
+// late: it counts from after the position does, so it gets a * and its tooltip says so.
+function VwapRow({ label, v, s, late }: { label: string; v: QuoterVwap | null; s: QuoterStatus; late?: boolean }) {
   const units = useUnits();
   const decimals = vwapDecimals(s.bestBid, s.bestAsk);
   if (!v)
@@ -1337,14 +1340,15 @@ function VwapRow({ label, v, s }: { label: string; v: QuoterVwap | null; s: Quot
     );
   const gap = vwapGap(v);
   return (
-    <Row label={label} title={vwapTitle(v, s.market.baseSymbol, decimals)}>
-      {v.buy ? fmtPrice(v.buy.price, decimals) : "—"} <span className="text-faint">/</span> {v.sell ? fmtPrice(v.sell.price, decimals) : "—"}
+    <Row label={label} title={vwapTitle(v, s.market.baseSymbol, decimals) + (late ? ". * Earlier fills weren't kept, so what was held then counts at its average cost" : "")}>
+      {v.buy ? shortPrice(v.buy.price) : "—"} <span className="text-faint">/</span> {v.sell ? shortPrice(v.sell.price) : "—"}
       {gap && (
         <span className={cx("ml-1.5", gap.usd > 0 ? "text-buy" : gap.usd < 0 ? "text-sell" : "text-faint")}>
           {gap.usd > 0 ? "+" : gap.usd < 0 ? "−" : ""}
-          {units === "bps" ? `${Math.abs(gap.bps).toFixed(1)} bps` : smallUsd(gap.usd)}
+          {units === "bps" ? `${Math.abs(gap.bps).toFixed(Math.abs(gap.bps) >= 100 ? 0 : 1)} bps` : smallUsd(gap.usd)}
         </span>
       )}
+      {late && <span className="text-accent">*</span>}
     </Row>
   );
 }
