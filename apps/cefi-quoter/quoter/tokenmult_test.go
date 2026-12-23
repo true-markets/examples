@@ -105,9 +105,12 @@ func TestTokenMultiplierFollowsTheContract(t *testing.T) {
 	chain.set("1.004")
 	desk.kickTokens()
 	waitFor(t, "following", fairIs(desk, "702.8"))
-	s, _ := desk.BookStatus("BTC-USDC")
-	if s.Token == nil || !s.Token.Auto || !s.Token.OnChain.Equal(d("1.004")) || !hasEvent(s, "token multiplier 1 → 1.004") {
-		t.Fatalf("token %+v events %+v", s.Token, s.Events)
+	waitFor(t, "its event", func() bool { // logged just after the price moves
+		s, _ := desk.BookStatus("BTC-USDC")
+		return hasEvent(s, "token multiplier 1 → 1.004")
+	})
+	if s, _ := desk.BookStatus("BTC-USDC"); s.Token == nil || !s.Token.Auto || !s.Token.OnChain.Equal(d("1.004")) {
+		t.Fatalf("token %+v", s.Token)
 	}
 	chain.set("1.0065")
 	desk.kickTokens()

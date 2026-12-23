@@ -147,8 +147,12 @@ type Desk struct {
 
 type deskBook struct {
 	engine *Engine
-	blend  reference.BlendConfig
-	view   reference.BlendView
+	// pricing is held through a reprice. Ticks and the token multiplier's reads reprice from their
+	// own goroutines, and the one that started first mustn't finish last with an older price.
+	// Taken before d.mu and the engine's lock.
+	pricing sync.Mutex
+	blend   reference.BlendConfig
+	view    reference.BlendView
 	// flagged is each source's last state worth an event (out of line, or a suspected corporate
 	// action), so the events log one line per change rather than one per tick.
 	flagged map[string]string
@@ -808,13 +812,17 @@ func (d *Desk) OnTick(t reference.Tick) {
 // reprice works out one book's blended reference from its sources' latest ticks, and hands it to
 // the book: a price, or why there isn't one.
 func (d *Desk) reprice(symbol string, heartbeat bool) {
-	now, tok := time.Now(), d.tokenOf(symbol)
+	tok := d.tokenOf(symbol)
 	d.mu.Lock()
 	db := d.books[symbol]
+	d.mu.Unlock()
 	if db == nil {
-		d.mu.Unlock()
 		return
 	}
+	db.pricing.Lock()
+	defer db.pricing.Unlock()
+	now := time.Now()
+	d.mu.Lock()
 	tokenProblem, news := d.followTokenLocked(db, tok, now)
 	cfg, latest, e, since := db.blend, d.latestLocked(db.blend), db.engine, db.since
 	d.mu.Unlock()
