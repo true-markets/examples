@@ -287,6 +287,9 @@ func (f *Feed) session(ctx context.Context) error {
 			}
 		case <-waitTimer:
 			waitTimer = nil
+			if len(queue) == 0 && retry == nil && len(missing()) > 0 {
+				retry = time.After(3 * time.Second) // the last request got no answer: ask again
+			}
 			if err := sendNext(); err != nil {
 				return err
 			}
@@ -327,6 +330,7 @@ func (f *Feed) session(ctx context.Context) error {
 					f.state(true, "")
 				}
 			} else if retry == nil {
+				up = false // so the confirmation that completes the set reports the feed up again
 				f.state(false, "waiting for the exchange to confirm subscriptions: "+m.Text)
 				retry = time.After(3 * time.Second)
 			}
