@@ -51,12 +51,17 @@ type savedBook struct {
 	Params quoter.Params
 }
 
+const topUpRetired = "top-ups now go by the inventory on CeFi, and buy nothing until topUpInventory is set"
+
 // retired are settings an earlier version saved that no longer exist, and what replaced them.
 // They're dropped on load with a warning, so a file the quoter wrote itself never stops an
 // upgraded quoter from starting. Any other unknown key is still an error: it's most likely a typo
 // in a hand-written file.
 var retired = map[string]string{
-	"maxBaseAllocUsd": "set the book's \"Sizes in\" to the quote currency and put the dollar cap in maxBaseAlloc",
+	"topUpMinEdgeBps":   topUpRetired,
+	"topUpRefCheckBps":  topUpRetired,
+	"topUpBelowAvgSale": topUpRetired,
+	"maxBaseAllocUsd":   "set the book's \"Sizes in\" to the quote currency and put the dollar cap in maxBaseAlloc",
 }
 
 // loadBooks reads the books file. A missing file means no books yet. warnings name any retired

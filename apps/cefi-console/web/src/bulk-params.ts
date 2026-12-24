@@ -42,3 +42,31 @@ export function paramSections(specs: QuoterParamSpec[]): { group: string; specs:
   }
   return out;
 }
+
+export interface ParamCell {
+  book: string;
+  value: string;
+  unit: string;
+}
+
+// The books whose value for one parameter stands out from the rest, and the value most books
+// share. It compares with the column's usual value rather than the rows next to it, where one odd
+// book would mark both its neighbours too. With no single most common value every book is marked,
+// unless the books read it in different units: 1 BTC and 1 ETH were never going to match.
+export function oddBooks(cells: ParamCell[]): { usual?: string; books: Set<string> } {
+  const norm = (c: ParamCell) => {
+    const v = c.value.trim();
+    return `${v !== "" && Number.isFinite(Number(v)) ? Number(v) : v} ${c.unit}`.trim();
+  };
+  const counts = new Map<string, number>();
+  for (const c of cells) counts.set(norm(c), (counts.get(norm(c)) ?? 0) + 1);
+  if (counts.size <= 1) return { books: new Set() };
+  const most = Math.max(...counts.values());
+  const top = [...counts].filter(([, n]) => n === most);
+  if (top.length === 1) {
+    const usual = top[0]![0];
+    return { usual, books: new Set(cells.filter((c) => norm(c) !== usual).map((c) => c.book)) };
+  }
+  const mixed = new Set(cells.map((c) => c.unit)).size > 1;
+  return { books: new Set(mixed ? [] : cells.map((c) => c.book)) };
+}

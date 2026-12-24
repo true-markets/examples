@@ -23,8 +23,9 @@ import (
 // nothing trades until the payloads are stamped and sent to /orders/{id}/execute. An order that is
 // never executed costs nothing, which is what lets a top-up look at a price and walk away.
 //
-// Gateway calls are scarce. DeFi quotes go to aggregators (0x, Kyber) whose rate limit every user
-// of True Markets shares, and the gateway as a whole allows about 100 calls a minute.
+// Every order asks for the True Markets router alone (routers). Left out, the gateway also asks
+// outside aggregators, whose rate limit every user of True Markets shares. Our router has no such
+// limit, but each quote costs RPC credits, and the gateway allows a user about 100 calls a minute.
 type Gateway struct {
 	rest *REST
 	key  *APIKey
@@ -75,10 +76,15 @@ type DefiQuote struct {
 	} `json:"quote"`
 }
 
+// routers is who may price a DeFi order: the True Markets router and nobody else. The gateway
+// answers 422 for an asset it doesn't trade, and 400 on a chain it isn't on (it's on Base and
+// Robinhood Chain): that book gets no quote, never an outside one.
+var routers = []string{"true_markets"}
+
 // QuoteDefiBuy creates a DeFi market buy of the asset, spending qty of the quote currency. Nothing
 // trades until ExecuteDefi. Creating it can free funds allocated to CeFi to pay for it.
 func (g *Gateway) QuoteDefiBuy(ctx context.Context, assetID, spend string) (*DefiQuote, error) {
-	body := map[string]any{"asset_id": assetID, "venue": "defi", "type": "market", "side": "buy", "qty": spend, "qty_unit": "quote"}
+	body := map[string]any{"asset_id": assetID, "venue": "defi", "type": "market", "side": "buy", "qty": spend, "qty_unit": "quote", "include_quoters": routers}
 	var q DefiQuote
 	if err := g.rest.do(ctx, http.MethodPost, "/orders", nil, body, &q); err != nil {
 		return nil, err
@@ -92,7 +98,7 @@ func (g *Gateway) QuoteDefiBuy(ctx context.Context, assetID, spend string) (*Def
 // QuoteDefiSell creates a DeFi market sell of qty of the asset, for the quote currency. Nothing
 // trades until ExecuteDefi. Like a buy, creating it can free the asset from CeFi to pay for it.
 func (g *Gateway) QuoteDefiSell(ctx context.Context, assetID, qty string) (*DefiQuote, error) {
-	body := map[string]any{"asset_id": assetID, "venue": "defi", "type": "market", "side": "sell", "qty": qty, "qty_unit": "base"}
+	body := map[string]any{"asset_id": assetID, "venue": "defi", "type": "market", "side": "sell", "qty": qty, "qty_unit": "base", "include_quoters": routers}
 	var q DefiQuote
 	if err := g.rest.do(ctx, http.MethodPost, "/orders", nil, body, &q); err != nil {
 		return nil, err

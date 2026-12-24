@@ -75,7 +75,7 @@ type Engine struct {
 	venue  Venue
 	ledger *Ledger
 	pacer  *Pacer // shared by every book; nil sends unpaced
-	// defi buys the base asset back on DeFi when the book has sold it down (topup.go); nil
+	// defi refills the base asset from DeFi when CeFi runs low on it (topup.go); nil
 	// without one. defiBudget is the DeFi quote limit every book shares.
 	defi       DefiVenue
 	defiBudget *DefiBudget
@@ -120,6 +120,8 @@ type Engine struct {
 	bandRejects  []time.Time // price-band rejects in the last minute, for the band reject limit
 	rejects      []Reject    // the latest rejects and failed requests, oldest first
 	topUp        topUpState
+	topUpTick    time.Duration // topUpTick and topUpPollEvery as they were when the book was made
+	topUpPoll    time.Duration
 	arb          arbState
 }
 
@@ -176,7 +178,8 @@ type Event struct {
 
 func NewEngine(market Market, params Params, venue Venue, ledger *Ledger, tx Transport, book *Book, enabled bool, log *slog.Logger) *Engine {
 	e := &Engine{
-		depth:    newDepthBook(),
+		depth:     newDepthBook(),
+		topUpTick: topUpTick, topUpPoll: topUpPollEvery,
 		market:   market,
 		log:      log,
 		venue:    venue,
@@ -188,6 +191,7 @@ func NewEngine(market Market, params Params, venue Venue, ledger *Ledger, tx Tra
 		enabled:  enabled,
 		started:  time.Now(),
 		since:    time.Now(),
+		pos:      position{sides: &sideTotals{}},
 		conns:    map[string]*ConnState{},
 		cooldown: map[string]time.Time{},
 	}
@@ -276,8 +280,12 @@ func (e *Engine) OnDepth(update string, d tm.Depth, seqnum string) bool {
 // position was last reset isn't counted in it, so neither is its fee.
 func (e *Engine) AddFee(f FeeAt) {
 	e.mu.Lock()
-	if !f.At.Before(e.since) {
-		e.pos.fees = e.pos.fees.Add(f.Fee)
+	switch s := e.pos.sides; {
+	case f.At.Before(e.since):
+	case s != nil && f.At.Before(s.Since):
+		e.pos.fees = e.pos.fees.Add(f.Fee) // the VWAPs started counting after this fill
+	default:
+		e.pos.addFee(f.Side, f.Fee)
 	}
 	e.mu.Unlock()
 }
@@ -455,9 +463,7 @@ func (e *Engine) SetEnabled(on bool) {
 // Run is the quote loop. It runs a cycle whenever something changes (a reference tick, a drop
 // copy, a parameter) and at least every 250ms.
 func (e *Engine) Run(ctx context.Context) {
-	if e.defi != nil {
-		go e.runTopUps(ctx)
-	}
+	go e.runTopUps(ctx) // without a DeFi venue too: a top-up can buy on CeFi (topUpBook)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -570,18 +576,22 @@ func (e *Engine) cycle(ctx context.Context) {
 // quote asset each see the same free balance here; Reserve decides who gets it when they send.
 func (e *Engine) ladderLocked(p Params) Ladder {
 	p = p.InBase(e.ref.Mid) // sizes set in the quote currency become base at this price
+	e.ledger.KeepBase(e.book, e.market.BaseAssetID, p.MinInventory)
 	e.budgetQuote = e.ledger.Budget(e.book, e.market.QuoteAssetID, p.MaxQuoteAlloc).Mul(feeHeadroom)
 	e.budgetBase = e.ledger.Budget(e.book, e.market.BaseAssetID, p.MaxBaseAlloc)
 	orders := e.book.Snapshot()
+	floor, thin := e.refillAskLocked(p)
 	return BuildLadder(LadderInput{
 		Reference:   e.ref.Mid,
 		Params:      p,
-		Position:    e.pos.qty,
+		Exposure:    e.exposureLocked(p),
 		BudgetQuote: e.budgetQuote,
 		BudgetBase:  e.budgetBase,
 		Fees:        e.feesLocked(p).FeeRates,
 		OtherBid:    e.otherBestLocked(Buy, orders),
 		OtherAsk:    e.otherBestLocked(Sell, orders),
+		AskFloor:    floor,
+		ThinAsks:    thin,
 	})
 }
 
@@ -947,6 +957,23 @@ type position struct {
 	fees     decimal.Decimal // in quote: what the exchange charged for the fills counted here
 	volBase  decimal.Decimal
 	volQuote decimal.Decimal
+	sides    *sideTotals // bought and sold apart, for the VWAPs
+	day      realizedDay // realized after fees, by the hour
+}
+
+func (p *position) addFee(side Side, fee decimal.Decimal) {
+	p.fees = p.fees.Add(fee)
+	p.addDay(fee.Neg())
+	if p.sides != nil {
+		p.sides.addFee(side, fee)
+	}
+}
+
+func (p *position) addDay(pnl decimal.Decimal) {
+	if p.day == nil {
+		p.day = realizedDay{}
+	}
+	p.day.add(time.Now(), pnl)
 }
 
 func (p *position) apply(side Side, qty, price decimal.Decimal) {
@@ -956,6 +983,9 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 	}
 	p.volBase = p.volBase.Add(qty)
 	p.volQuote = p.volQuote.Add(qty.Mul(price))
+	if p.sides != nil {
+		p.sides.add(side, qty, qty.Mul(price))
+	}
 	switch {
 	case p.qty.IsZero() || p.qty.Sign() == signed.Sign():
 		// Adding to the position: blend the cost.
@@ -970,6 +1000,7 @@ func (p *position) apply(side Side, qty, price decimal.Decimal) {
 			pnl = pnl.Neg()
 		}
 		p.realized = p.realized.Add(pnl)
+		p.addDay(pnl)
 		wasLong := p.qty.IsPositive()
 		p.qty = p.qty.Add(signed)
 		switch {
@@ -985,24 +1016,33 @@ func (e *Engine) applyFillLocked(f Fill, debit func(assetID string, amount decim
 	e.pos.apply(f.Side, f.Qty, f.Price)
 	e.arbFillLocked(f)
 	e.stats.Fills++
+	topUp := f.TakeKind == CefiTopUp
 	switch {
+	case topUp:
+		e.cefiTopUpFillLocked(f)
 	case e.journal == nil:
 	case e.ref != nil && e.ref.Mid.IsPositive():
 		e.journal.Add(e.market, f, e.ref.Mid)
 	default:
 		e.journal.AddUnpriced(e.market, f) // counted, but with nothing to measure its edge against
 	}
-	if f.Level == TakeLevel {
+	if f.Level == TakeLevel && !topUp {
 		e.stats.TakeFills++
 	}
 	// Debit what the fill spent, so no book is sized against funds that are gone. Never credit
 	// what it bought until the next balance read: it can land unsettled.
 	if f.Side == Buy {
 		debit(e.market.QuoteAssetID, f.Qty.Mul(f.Price))
+		e.topUp.readAfter = time.Now() // inventory reads low until balances show it
+		e.ledger.Bought(e.market.BaseAssetID, f.Qty)
 	} else {
 		debit(e.market.BaseAssetID, f.Qty)
 	}
-	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, levelName(f.Level)))
+	name := levelName(f.Level)
+	if topUp {
+		name = "top-up on CeFi"
+	}
+	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s)", f.Side, f.Qty, e.market.BaseSymbol, f.Price, name))
 	e.log.Info("fill", "side", f.Side, "qty", f.Qty, "price", f.Price, "level", f.Level, "position", e.pos.qty)
 }
 
@@ -1167,6 +1207,7 @@ func (e *Engine) takeLocked(set Params, mid decimal.Decimal, orders []Order) (*T
 		Params:    tp,
 		Mid:       mid,
 		Position:  e.pos.qty,
+		Exposure:  e.exposureLocked(tp),
 		AvgCost:   e.pos.avgCost,
 		BestBid:   e.bestBid,
 		BestAsk:   e.bestAsk,

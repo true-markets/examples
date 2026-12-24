@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterDeskStatus } from "../../shared/api.ts";
-import { openPnl, unwind } from "./open-pnl.ts";
+import { openPnl, unwind, vwapDecimals, vwapGap, vwapTitle } from "./open-pnl.ts";
 
 const book = (base: string, position: string, extra: Record<string, unknown> = {}) => ({
   market: { symbol: `${base}-USDC`, baseSymbol: base, quoteSymbol: "USDC", baseAssetId: base.toLowerCase(), quoteAssetId: "usdc" },
@@ -104,5 +104,33 @@ describe("openPnl", () => {
     expect(u.unwindUsd).toBeCloseTo(-1, 9);
     expect(u.unwindBps).toBeCloseTo(-50, 9);
     expect(unwind(1, null, 100, 1)).toEqual({ unwindUsd: null, unwindBps: null });
+  });
+});
+
+describe("openPnl VWAPs", () => {
+  it("passes each book's through, with one decimal more than its prices, and null when unknown", () => {
+    const v = { buy: { qty: "2", price: "100.5" }, sell: null, since: "2026-12-22T00:00:00Z" };
+    const [a, old] = openPnl(desk([book("AMZNC", "1", { vwap: null, vwap24h: v, bestBid: "101.123", bestAsk: "101.2", unrealizedPnl: "1" }), book("TSLA", "1")])).rows;
+    expect([a!.vwap, a!.vwap24h, a!.vwapDecimals]).toEqual([null, v, 4]);
+    expect([old!.vwap, old!.vwap24h]).toEqual([null, null]);
+    expect(vwapTitle(v, "AMZNC", 2)).toContain("bought 2 AMZNC at 100.50, nothing sold");
+  });
+});
+
+describe("vwapDecimals", () => {
+  it("is one past the book's prices, capped where the price is a dollar or more", () => {
+    expect([vwapDecimals("391.46"), vwapDecimals("665.97364612"), vwapDecimals("0.04011"), vwapDecimals(null)]).toEqual([3, 4, 6, 2]);
+  });
+});
+
+describe("vwapGap", () => {
+  const side = (price: string) => ({ qty: "1", price });
+  it("is the average sale over the average buy", () => {
+    const g = vwapGap({ buy: side("150.3"), sell: side("132.63"), since: "" })!;
+    expect(g.usd).toBeCloseTo(-17.67);
+    expect(g.bps).toBeCloseTo(-1175.6, 1);
+  });
+  it("needs both sides", () => {
+    expect(vwapGap({ buy: side("150"), sell: null, since: "" })).toBeNull();
   });
 });

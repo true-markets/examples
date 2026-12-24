@@ -1,6 +1,6 @@
 import { CircleAlert, Plus, Trash2, Wand2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { QuoterBlend, QuoterReferencePreview, QuoterSource, QuoterSourceView } from "../../../shared/api.ts";
+import type { QuoterBlend, QuoterReferencePreview, QuoterSource, QuoterSourceView, QuoterToken } from "../../../shared/api.ts";
 import { useQuoterPreview, useQuoterSuggest } from "../api.ts";
 import { price as fmtPrice, quoteUnit, usd as fmtUsd } from "../format.ts";
 import { Help } from "./help.tsx";
@@ -72,6 +72,19 @@ function rowsToBlend(rows: Row[], weighting: string, maxDev: string, tokenMult: 
   return { sources, weighting: weighting as QuoterBlend["weighting"], maxDeviationBps: dev, tokenMultiplier: tokenMult.trim() || "1" };
 }
 
+// Where a token's multiplier comes from, in words: what the contract says, and when it changes.
+export function describeToken(t: QuoterToken): string {
+  const when = (iso: string) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  if (!t.onChain) return "Not read from the token's contract yet";
+  return [
+    `The token's contract says ${t.onChain} shares`,
+    t.changedAt && `last changed ${when(t.changedAt)}`,
+    t.next && t.nextAt && `changing to ${t.next} at ${when(t.nextAt)}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 // useDebounced holds a value back until it has stopped changing for a moment, so typing a weight
 // doesn't fire a preview per keystroke.
 function useDebounced<T>(value: T, ms = 400): T {
@@ -108,6 +121,8 @@ export function ReferenceEditor({
   const [weighting, setWeighting] = useState<string>(initial?.weighting ?? "fixed");
   const [maxDev, setMaxDev] = useState(String(initial?.maxDeviationBps ?? 100));
   const [tokenMult, setTokenMult] = useState(initial?.tokenMultiplier ?? "1");
+  // Undefined until it's picked here or saved before: the quoter then decides (see QuoterBlend).
+  const [tokenAuto, setTokenAuto] = useState(initial?.autoTokenMultiplier);
   const [adding, setAdding] = useState("");
 
   // A new book starts from what the quoter found, once it has answered.
@@ -118,11 +133,16 @@ export function ReferenceEditor({
   }, [rows, suggest.isLoading, suggested, fallbackRef]);
 
   const list = useMemo(() => rows ?? [], [rows]);
-  const blend = useMemo(() => rowsToBlend(list, weighting, maxDev, tokenMult), [list, weighting, maxDev, tokenMult]);
+  const blend = useMemo(() => {
+    const b = rowsToBlend(list, weighting, maxDev, tokenMult);
+    return typeof b === "string" || tokenAuto === undefined ? b : { ...b, autoTokenMultiplier: tokenAuto };
+  }, [list, weighting, maxDev, tokenMult, tokenAuto]);
   const valid = typeof blend === "string" ? undefined : blend;
   const debounced = useDebounced(valid);
   const preview = useQuoterPreview(symbol, debounced);
   const view = preview.data;
+  const token = view?.token;
+  const auto = !!token && (tokenAuto ?? token.auto);
 
   const set = (i: number, patch: Partial<Row>) => setRows(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const addSource = (ref: string, weight = "1", multiplier = "1", auto = false) => {
@@ -221,13 +241,46 @@ export function ReferenceEditor({
           <span className="mb-1 block text-[11px] text-muted">Max deviation (bps): leave out a source this far from the others</span>
           <input className={cx(inputClass, "h-7")} value={maxDev} onChange={(e) => setMaxDev(e.target.value)} inputMode="decimal" />
         </label>
-        <label className="block">
-          <span className="mb-1 block text-[11px] text-muted">Token multiplier: shares per {symbol.split("-")[0]} token</span>
-          <input className={cx(inputClass, "h-7")} value={tokenMult} onChange={(e) => setTokenMult(e.target.value)} inputMode="decimal" />
-        </label>
+        <div>
+          <span className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
+            Token multiplier: shares per {symbol.split("-")[0]} token
+            {token && (
+              <label className="flex shrink-0 items-center gap-1 text-faint" title="Follow the token's contract, where dividends and splits show up">
+                <input
+                  type="checkbox"
+                  checked={auto}
+                  onChange={(e) => {
+                    // Turned off, it starts from what it was following.
+                    if (!e.target.checked && token.onChain) setTokenMult(token.onChain);
+                    setTokenAuto(e.target.checked);
+                  }}
+                />{" "}
+                auto
+              </label>
+            )}
+          </span>
+          <input
+            className={cx(inputClass, "h-7")}
+            value={auto ? (token.onChain ?? tokenMult) : tokenMult}
+            disabled={auto}
+            onChange={(e) => setTokenMult(e.target.value)}
+            inputMode="decimal"
+            aria-label="Token multiplier"
+          />
+          {token && <span className="mt-1 block text-[11px] text-faint">{describeToken(token)}</span>}
+        </div>
       </div>
 
-      <Result view={view} error={preview.error?.message} pending={!view && !!valid} quote={quoteUnit(symbol.split("-")[1] ?? "")} onApplyToken={setTokenMult} />
+      <Result
+        view={view}
+        error={preview.error?.message}
+        pending={!view && !!valid}
+        quote={quoteUnit(symbol.split("-")[1] ?? "")}
+        onApplyToken={(m) => {
+          setTokenMult(m);
+          if (token) setTokenAuto(false);
+        }}
+      />
     </Modal>
   );
 }
@@ -482,7 +535,7 @@ function Result({
         <div key={w} className="flex items-start gap-2 rounded border border-accent/40 bg-accent-soft px-3 py-2 text-xs text-accent">
           <CircleAlert size={12} className="mt-0.5 shrink-0" />
           <span className="flex-1">{w}</span>
-          {view.tokenMultiplier && w.includes("token multiplier") && (
+          {view.tokenMultiplier && w.includes("try a token multiplier") && (
             <Button size="xs" tone="ghost" onClick={() => onApplyToken(view.tokenMultiplier!)}>
               <Wand2 size={12} /> Use {view.tokenMultiplier}
             </Button>

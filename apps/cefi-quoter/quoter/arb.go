@@ -381,7 +381,7 @@ func (e *Engine) arbBlockerLocked() string {
 	case e.arb.freeing != nil:
 		return "an arb is " + StageFreeingBase
 	case e.topUp.current != nil:
-		return "a DeFi " + e.topUp.current.label() + " is in progress"
+		return "a " + e.topUp.current.name() + " is in progress"
 	case e.topUp.listing == nil && e.topUp.listingErr != "":
 		return e.topUp.listingErr
 	}
@@ -528,6 +528,7 @@ func (e *Engine) checkArb(ctx context.Context) {
 	if err != nil {
 		e.releaseAsideLocked()
 		check.Decision = "quote failed: " + err.Error()
+		st.lastQuote = afterRefusal(st.lastQuote, err, e.params.ArbCheckSecs)
 		if isRateLimitErr(err) {
 			d := e.defiBudget.Limited()
 			e.eventLocked("warn", fmt.Sprintf("DeFi quote rate limited (%v); every book's DeFi checks wait %s", err, d))

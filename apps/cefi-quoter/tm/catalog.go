@@ -16,6 +16,10 @@ type StockListing struct {
 	Name   string // e.g. Alphabet
 	Slug   string // e.g. alphabet-coinbase-tokenized-stock: names the issuer on most listings
 	Issuer string // coinbase or robinhood; the catalog's own field, preferred over the slug
+	// Chain and Address are the token's contract, when the catalog lists the same asset from the
+	// same issuer on exactly one chain.
+	Chain   string
+	Address string
 }
 
 // StockListings asks the public asset catalog (no key) which CeFi instruments are tokenized
@@ -39,6 +43,9 @@ func StockListings(ctx context.Context, catalogURL string) (map[string]StockList
 	var doc struct {
 		Data []struct {
 			Venue          string `json:"venue"`
+			EconomicAsset  string `json:"economic_asset_id"`
+			Chain          string `json:"chain"`
+			Address        string `json:"address"`
 			CefiInstrument string `json:"cefi_instrument"`
 			Name           string `json:"name"`
 			Slug           string `json:"slug"`
@@ -48,10 +55,22 @@ func StockListings(ctx context.Context, catalogURL string) (map[string]StockList
 	if err := json.NewDecoder(res.Body).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("asset catalog: %w", err)
 	}
+	type contract struct{ chain, address string }
+	onChain := map[[2]string][]contract{} // by economic asset and issuer
+	for _, a := range doc.Data {
+		if a.Venue == "defi" && a.EconomicAsset != "" && a.Address != "" {
+			k := [2]string{a.EconomicAsset, strings.ToLower(a.Issuer)}
+			onChain[k] = append(onChain[k], contract{a.Chain, a.Address})
+		}
+	}
 	out := map[string]StockListing{}
 	for _, a := range doc.Data {
 		if a.Venue == "cefi" && a.CefiInstrument != "" {
-			out[a.CefiInstrument] = StockListing{Symbol: a.CefiInstrument, Name: a.Name, Slug: a.Slug, Issuer: strings.ToLower(a.Issuer)}
+			l := StockListing{Symbol: a.CefiInstrument, Name: a.Name, Slug: a.Slug, Issuer: strings.ToLower(a.Issuer)}
+			if c := onChain[[2]string{a.EconomicAsset, l.Issuer}]; len(c) == 1 {
+				l.Chain, l.Address = c[0].chain, c[0].address
+			}
+			out[a.CefiInstrument] = l
 		}
 	}
 	return out, nil

@@ -16,9 +16,8 @@ import (
 // paper account at once, like a gateway order that frees allocated funds to pay; what it buys sits
 // in a simulated wallet until it's allocated, which takes AllocateAfter.
 //
-// In paper mode the CeFi book is the reference market, so its ask sits right on the reference and
-// DeFi is only cheaper if GapBps says so. To see a top-up, set PAPER_DEFI_GAP_BPS=-150 and the
-// book's top-up pre-check to 0.
+// To see a top-up, set a book's full inventory above what the paper account holds. A big enough
+// positive gap makes DeFi too dear to buy.
 type Defi struct {
 	x             *Exchange
 	GapBps        float64

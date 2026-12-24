@@ -71,11 +71,12 @@ func run() error {
 	defer stop()
 
 	// Rate limits saved from the management API win over .env's.
-	settings := quoter.Settings{OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin, DefiQuotesPerMin: cfg.DefiQuotesPerMin}
+	settings := quoter.Settings{QuoteReserve: cfg.QuoteReserve, OrderRate: cfg.OrderRate, OrderRatePerMin: cfg.OrderRatePerMin, DefiQuotesPerMin: cfg.DefiQuotesPerMin}
 	saved, dropped, err := loadBooks(cfg.BooksFile, cfg.Params, &settings)
 	if err != nil {
 		return err
 	}
+	cfg.QuoteReserve = settings.QuoteReserve
 	cfg.OrderRate, cfg.OrderRatePerMin, cfg.DefiQuotesPerMin = settings.OrderRate, settings.OrderRatePerMin, settings.DefiQuotesPerMin
 	for _, w := range dropped {
 		log.Warn(w) // the file is rewritten without it the next time a book changes
@@ -136,12 +137,17 @@ func run() error {
 	dc.IDPrefix = cfg.IDPrefix
 	dc.OrderRate = cfg.OrderRate
 	dc.OrderRatePerMin = cfg.OrderRatePerMin
-	dc.DefiQuotesPerMin = cfg.DefiQuotesPerMin
+	dc.DefiQuotesPerMin, dc.QuoteReserve = cfg.DefiQuotesPerMin, cfg.QuoteReserve
 	dc.Defaults = cfg.Params
 	dc.CheckReference = reference.Check
 	dc.Subscribe = ticker.Add
 	dc.Suggest = reference.Suggest
 	dc.OnReference = v.onTick
+	if url := cfg.RobinhoodRPC; url != "off" {
+		dc.ReadTokenMultipliers = func(ctx context.Context, addresses []string) (map[string]reference.TokenMultiplier, error) {
+			return reference.ReadTokenMultipliers(ctx, url, addresses)
+		}
+	}
 	// Tokenized stocks price off Hyperliquid, not Coinbase. The public asset catalog says which
 	// listings are stocks. Paper mode uses production's catalog.
 	catalogURL := tm.Environments["production"].Catalog
@@ -407,6 +413,9 @@ func stockReferences(ctx context.Context, catalogURL string, listings []quoter.L
 			continue
 		}
 		out[i].Stock, out[i].Underlying = true, ""
+		if s.Chain == "robinhood" && s.Address != "" {
+			out[i].Token = &quoter.TokenContract{Chain: s.Chain, Address: s.Address}
+		}
 		if ticker, ok := s.Ticker(); ok {
 			out[i].Reference = reference.Hyperliquid(reference.StockDex + ":" + ticker)
 			out[i].Underlying = ticker

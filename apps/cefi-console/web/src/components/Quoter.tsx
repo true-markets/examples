@@ -27,7 +27,7 @@ import { Help, ShowHelp } from "./help.tsx";
 import { OpenPnlView } from "./OpenPnl.tsx";
 import { QuotingView } from "./Quoting.tsx";
 import { InventoryBar } from "./InventoryBar.tsx";
-import { unwind } from "../open-pnl.ts";
+import { unwind, vwapDecimals, vwapGap, vwapTitle, VWAP_UNKNOWN } from "../open-pnl.ts";
 import { DrawerSetting, PhoneScreen, usePhone, usePhonePane } from "./Phone.tsx";
 import type {
   QuoterBookSummary,
@@ -39,6 +39,8 @@ import type {
   QuoterFees,
   QuoterFeeRates,
   QuoterArbView,
+  QuoterCefiOffer,
+  QuoterStock,
   QuoterTopUp,
   QuoterTopUpView,
   QuoterTrade,
@@ -48,6 +50,7 @@ import type {
   QuoterParams,
   QuoterStatus,
   QuoterTarget,
+  QuoterVwap,
 } from "../../../shared/api.ts";
 import {
   useAddQuoterBook,
@@ -65,15 +68,16 @@ import {
   useSetQuoterReference,
   useUpdateQuoterParams,
 } from "../api.ts";
-import { describeBlend, describeSource, ReferenceEditor } from "./ReferenceEditor.tsx";
+import { describeBlend, describeSource, describeToken, ReferenceEditor } from "./ReferenceEditor.tsx";
 import { createColumnHelper, type ColumnDef, type ColumnFiltersState } from "@tanstack/react-table";
 import { DataTable, type ColMeta } from "../table/DataTable.tsx";
 import { useUi } from "../ui-state.tsx";
 import { BulkParams } from "./BulkParams.tsx";
 import { QuoterSettings } from "./QuoterSettings.tsx";
 import { Stack } from "./Balances.tsx";
-import { ago, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
-import { kindFacets, matchesKind } from "../trade-kinds.ts";
+import { ago, compact, price as fmtPrice, qty as fmtQty, quoteUnit, smallUsd, usd as fmtUsd } from "../format.ts";
+import { stockTone } from "../quoting.ts";
+import { kindFacets, kindName, matchesKind } from "../trade-kinds.ts";
 import { PositionMenu } from "./PositionActions.tsx";
 import { Button, cx, Empty, inputClass, Modal, Panel, selectClass, StatusBadge, SymbolLink } from "./ui.tsx";
 
@@ -649,6 +653,18 @@ function BooksPanel({ d, selected, onSelect }: { d: QuoterDeskStatus; selected?:
   );
 }
 
+function stockTitle(base: string, s: QuoterStock, topUpOn: boolean): string {
+  const against = s.basis === "topUpInventory" ? "the quoting inventory" : "the max position change (Quoting inventory isn't set)";
+  const kept = Number(s.kept ?? 0) > 0 ? ` over the ${fmtQty(s.kept!, 4)} it always keeps` : "";
+  const topUp = topUpOn ? `A top-up is due at ${s.lowPct}% and refills to ${s.refillPct}%.` : "Top-up is off, so only the bids refill it.";
+  return `${fmtQty(s.have, 4)} ${base} on CeFi${kept}, of ${fmtQty(s.target, 4)}: ${against}. ${topUp}`;
+}
+
+function cashTitle(quote: string, s: QuoterStock): string {
+  const against = s.basis === "maxQuoteAlloc" ? "Max quote to use" : `the value of ${s.basis === "topUpInventory" ? "the quoting inventory" : "the max position change"} (Max quote to use isn't set)`;
+  return `${fmtQty(s.have, 2)} ${quote} the book can bid with, of ${fmtQty(s.target, 2)}: ${against}. What its bids hold plus the free balance, which every book shares and counts in full`;
+}
+
 function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolean; onSelect: () => void }) {
   const pnl = netPnl(b);
   return (
@@ -670,14 +686,26 @@ function BookRow({ b, active, onSelect }: { b: QuoterBookSummary; active: boolea
         </span>
       </div>
       <div className="num mt-1 flex items-center gap-3 text-[11px] text-muted">
-        <span title={`The bids hold ${fmtQty(b.heldQuote, 2)} of ${fmtQty(b.budgetQuote, 2)} ${b.market.quoteSymbol}`}>
-          {b.market.quoteSymbol}
-          <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
-        </span>
-        <span title={`The asks hold ${fmtQty(b.heldBase, 4)} of ${fmtQty(b.budgetBase, 4)} ${b.market.baseSymbol}`}>
-          {b.market.baseSymbol}
-          <BudgetUse held={b.heldBase} budget={b.budgetBase} />
-        </span>
+        {b.cash ? (
+          <span className="whitespace-nowrap" title={`Cash: ${cashTitle(b.market.quoteSymbol, b.cash)}`}>
+            {b.market.quoteSymbol}
+            <StockPill s={b.cash} />
+          </span>
+        ) : (
+          <span title="Cash the book can bid with: shows once balances are in, against Max quote to use or the value of its target inventory. Set one of them">
+            {b.market.quoteSymbol} <span className="text-faint">—</span>
+          </span>
+        )}
+        {b.stock ? (
+          <span className="whitespace-nowrap" title={`Stock: ${stockTitle(b.market.baseSymbol, b.stock, !!b.topUp?.enabled)}`}>
+            {b.market.baseSymbol}
+            <StockPill s={b.stock} />
+          </span>
+        ) : (
+          <span title="Stock left on CeFi: shows once balances and the reference are in, against Quoting inventory or the max position change. Set one of them">
+            {b.market.baseSymbol} <span className="text-faint">—</span>
+          </span>
+        )}
         {b.stats.rejects > 0 && (
           <span className="text-sell" title="Rejects since the book started or its counts were last reset. Trades › Rejects shows each one">
             {b.stats.rejects} rejects
@@ -910,7 +938,7 @@ function SharedBalancesPanel({ d, onOpen }: { d: QuoterDeskStatus; onOpen: (symb
             One ledger for every book. <b>Balance</b> is your CeFi balance; <b>Trading</b> is what the quoter's orders hold; <b>Unused</b> is what's left for
             new orders
             {showOther ? "; Other orders is held by orders the quoter didn't place" : ""}. A book takes funds from it before each new order or modify, so two
-            books never spend the same balance. Read {d.balancesReadAt ? new Date(d.balancesReadAt).toLocaleTimeString() : "not yet"}; between reads it follows
+            books never spend the same balance. What&apos;s always kept is in Balance only. Read {d.balancesReadAt ? new Date(d.balancesReadAt).toLocaleTimeString() : "not yet"}; between reads it follows
             the books' own orders and fills live.
           </p>
         </Help>
@@ -999,7 +1027,7 @@ function BookCards({ s, paper }: { s: QuoterStatus; paper: boolean }) {
         <CardPair
           id="defi"
           cards={[
-            ...(s.topUp ? [{ key: "topup", label: "DeFi top-up", node: <TopUpCard s={s} v={s.topUp} /> }] : []),
+            ...(s.topUp ? [{ key: "topup", label: "Top-up", node: <TopUpCard s={s} v={s.topUp} /> }] : []),
             ...(s.arb ? [{ key: "arb", label: "DeFi arb", node: <ArbCard s={s} v={s.arb} /> }] : []),
           ]}
         />
@@ -1258,6 +1286,9 @@ function PositionCard({ s }: { s: QuoterStatus }) {
       title="Position"
       action={
         <span className="flex items-center gap-1">
+          <span className="num text-[11px] whitespace-nowrap text-faint" title={`Volume: ${fmtUsd(Number(p.volumeQuote))}, ${fmtQty(p.volumeBase)} ${base}`}>
+            ${compact(p.volumeQuote)} ·
+          </span>
           <span
             className="num text-[11px] whitespace-nowrap text-faint"
             title={`When this book's position started counting (${sinceText}): its first start, or the last reset. Carried across quoter restarts`}
@@ -1268,9 +1299,9 @@ function PositionCard({ s }: { s: QuoterStatus }) {
       }
     >
       {/* Six rows at most, like the cards beside it, so it fits their height without scrolling. */}
-      <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost`}>
+      <Row label="Change" title={`Bought minus sold since ${sinceText}, at its average cost, ${fmtPrice(p.avgCost)}`}>
         {signed(p.qty, 6)} {base}
-        {Number(p.qty) !== 0 && <span className="text-faint"> @ {fmtPrice(p.avgCost)}</span>}
+        {Number(p.qty) !== 0 && <span className="text-faint"> @ {shortPrice(p.avgCost)}</span>}
       </Row>
       <Row
         label="PnL"
@@ -1286,21 +1317,27 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           </>
         )}
       </Row>
-      {p.fees !== undefined && (
-        <Row label="After fees" title="Realized plus open, less fees">
-          {signedUsd(netPnl(p))}
-        </Row>
-      )}
-      {p.exit && (
-        <Row label="Exit PnL" title={exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null)}>
-          {signedUsd(Number(p.exit.pnl))}
-          {(Number(p.exit.qty) < Math.abs(Number(p.qty)) || p.exit.source === "top") && <span className="text-accent">*</span>}
-        </Row>
-      )}
-      {p.limit && Number(p.limit.max) > 0 && (
-        <Row label="Inventory" title="Inventory against the max position change">
+      <Row
+        label="Net / exit"
+        title={`Net: realized plus open, less fees.${p.exit ? " " + exitTitle(p.exit, Number(p.qty), s.reference ? Number(s.reference.mid) : null) : ""}`}
+      >
+        {signedUsd(netPnl(p))} <span className="text-faint">/</span>{" "}
+        {p.exit ? (
+          <>
+            {signedUsd(Number(p.exit.pnl))}
+            {(Number(p.exit.qty) < Math.abs(Number(p.qty)) || p.exit.source === "top") && <span className="text-accent">*</span>}
+          </>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
+      </Row>
+      {p.vwap !== undefined && <VwapRow label="VWAP total" v={p.vwap} s={s} late={!!p.vwap && Date.parse(p.vwap.since) - Date.parse(p.since) > 60_000} />}
+      {p.vwap24h && <VwapRow label="VWAP 24h" v={p.vwap24h} s={s} />}
+      {p.limit && (p.limit.target || Number(p.limit.max) > 0) && (
+        <Row label="Inventory" title={p.limit.target ? "What it has to quote with against the quoting inventory" : "Inventory against the max position change"}>
           <InventoryBar
-            lean={Number(p.qty) / Number(p.limit.max)}
+            lean={p.limit.ratio ?? Number(p.qty) / Number(p.limit.max)}
+            target={p.limit.target}
             max={Number(p.limit.max)}
             buyRoom={Number(p.limit.buyRoom)}
             sellRoom={Number(p.limit.sellRoom)}
@@ -1308,10 +1345,39 @@ function PositionCard({ s }: { s: QuoterStatus }) {
           />
         </Row>
       )}
-      <Row label="Volume" title={`${fmtQty(p.volumeBase)} ${base}`}>
-        {fmtUsd(Number(p.volumeQuote))}
-      </Row>
     </Card>
+  );
+}
+
+// A price in little room: cents from a dollar up, since its tooltip has the rest.
+function shortPrice(v: string): string {
+  return Number(v) >= 1 ? fmtPrice(v, 2) : fmtPrice(v, 6);
+}
+
+// What the book bought and sold at on average, after fees, and the gap between: green when it sold
+// above what it paid.
+// late: it counts from after the position does, so it gets a * and its tooltip says so.
+function VwapRow({ label, v, s, late }: { label: string; v: QuoterVwap | null; s: QuoterStatus; late?: boolean }) {
+  const units = useUnits();
+  const decimals = vwapDecimals(s.bestBid, s.bestAsk);
+  if (!v)
+    return (
+      <Row label={label} title={VWAP_UNKNOWN}>
+        <span className="text-faint">—</span>
+      </Row>
+    );
+  const gap = vwapGap(v);
+  return (
+    <Row label={label} title={vwapTitle(v, s.market.baseSymbol, decimals) + (late ? ". * Earlier fills weren't kept, so what was held then counts at its average cost" : "")}>
+      {v.buy ? shortPrice(v.buy.price) : "—"} <span className="text-faint">/</span> {v.sell ? shortPrice(v.sell.price) : "—"}
+      {gap && (
+        <span className={cx("ml-1.5", gap.usd > 0 ? "text-buy" : gap.usd < 0 ? "text-sell" : "text-faint")}>
+          {gap.usd > 0 ? "+" : gap.usd < 0 ? "−" : ""}
+          {units === "bps" ? `${Math.abs(gap.bps).toFixed(Math.abs(gap.bps) >= 100 ? 0 : 1)} bps` : smallUsd(gap.usd)}
+        </span>
+      )}
+      {late && <span className="text-accent">*</span>}
+    </Row>
   );
 }
 
@@ -1332,27 +1398,11 @@ function exitTitle(x: QuoterExit, position: number, mark: number | null): string
     .join("; ");
 }
 
-// How much of a budget the book's orders hold: green, yellow from 75%, red above 90%. Near the
-// top, the next order on that side may not fit.
-export function budgetTone(pct: number): "ok" | "warn" | "high" {
-  return pct > 90 ? "high" : pct >= 75 ? "warn" : "ok";
-}
+const PILL = "ml-1 inline-block min-w-11 rounded px-1 text-center text-[11px] font-medium";
+const TONE = { ok: "bg-buy-soft text-buy", warn: "bg-accent-soft text-accent", high: "bg-sell-soft text-sell" };
 
-function BudgetUse({ held, budget }: { held: string | undefined; budget: string | undefined }) {
-  const h = Number(held);
-  const b = Number(budget);
-  if (!(b > 0)) return <span className="ml-1 text-faint">—</span>;
-  const pct = (h / b) * 100;
-  const tone = budgetTone(pct);
-  const cls = { ok: "bg-buy-soft text-buy", warn: "bg-accent-soft text-accent", high: "bg-sell-soft text-sell" }[tone];
-  return (
-    <span
-      className={cx("ml-1 inline-block min-w-11 rounded px-1 text-center text-[11px] font-medium", cls)}
-      title={tone === "ok" ? "of the budget in use" : tone === "warn" ? "75% or more in use" : "over 90% in use: new orders on this side may not fit"}
-    >
-      {pct.toFixed(0)}%
-    </span>
-  );
+function StockPill({ s }: { s: QuoterStock }) {
+  return <span className={cx(PILL, TONE[stockTone(s)])}>{s.leftPct.toFixed(0)}%</span>;
 }
 
 function BalancesCard({ s }: { s: QuoterStatus }) {
@@ -1361,22 +1411,43 @@ function BalancesCard({ s }: { s: QuoterStatus }) {
   const quote = s.market.quoteSymbol;
   return (
     <Card title="Budget">
+      <Row label={`${quote} cash`} title={s.cash ? cashTitle(quote, s.cash) : "What the book can bid with, against Max quote to use or the value of its target inventory: shows once balances are in"}>
+        {s.cash ? (
+          <>
+            {fmtQty(s.cash.have, 2)} / {fmtQty(s.cash.target, 2)} <StockPill s={s.cash} />
+          </>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
+      </Row>
+      <Row label={`${quote} in bids`} title={`${quote} the bids hold now, out of what they may hold: the cash above less 0.5% kept back for fees`}>
+        {fmtQty(b.heldQuote, 2)} / {fmtQty(b.budgetQuote, 2)}
+      </Row>
       <Row
-        label={quote}
-        title={`${quote} the bids hold now, out of what they may hold: what they hold plus the shared free balance, capped by Max quote to use`}
+        label={`${base} stock`}
+        title={s.stock ? stockTitle(base, s.stock, !!s.topUp?.enabled) : "On CeFi, against Quoting inventory or the max position change: shows once balances and the reference are in"}
       >
-        {fmtQty(b.heldQuote, 2)} / {fmtQty(b.budgetQuote, 2)} <BudgetUse held={b.heldQuote} budget={b.budgetQuote} />
+        {s.stock ? (
+          <>
+            {fmtQty(s.stock.have, 4)} / {fmtQty(s.stock.target, 4)} <StockPill s={s.stock} />
+          </>
+        ) : (
+          <span className="text-faint">—</span>
+        )}
       </Row>
-      <Row label={base} title={`${base} the asks hold now, out of what they may hold`}>
-        {fmtQty(b.heldBase, 4)} / {fmtQty(b.budgetBase, 4)} <BudgetUse held={b.heldBase} budget={b.budgetBase} />
+      <Row label={`${base} in asks`} title={`${base} the asks hold now, out of what they may hold. Near all of it is normal when stock is low`}>
+        {fmtQty(b.heldBase, 4)} / {fmtQty(b.budgetBase, 4)}
       </Row>
-      <Row label={`Free ${quote}`} title="Unused in the ledger every book draws on">
-        {fmtUsd(Number(b.freeQuote))}
+      <Row label="Free" title={`Unused in the ledger every book draws on, less what's always kept${b.readAt ? `. Balances read ${new Date(b.readAt).toLocaleTimeString()}` : ""}`}>
+        {fmtUsd(Number(b.freeQuote))} <span className="text-faint">/</span> {fmtQty(b.freeBase, 4)} {base}
       </Row>
-      <Row label={`Free ${base}`} title="Unused in the ledger every book draws on">
-        {fmtQty(b.freeBase, 4)}
-      </Row>
-      <Row label="Read">{b.readAt ? new Date(b.readAt).toLocaleTimeString() : "not yet"}</Row>
+      {Number(b.keptBase ?? 0) > 0 || Number(b.keptQuote ?? 0) > 0 ? (
+        <Row label="Always kept" title="No order may use it: Always keep in USDC (quoter settings), and this book's Always keep">
+          {fmtUsd(Number(b.keptQuote ?? 0))} <span className="text-faint">/</span> {fmtQty(b.keptBase ?? "0", 4)} {base}
+        </Row>
+      ) : (
+        <Row label="Read">{b.readAt ? new Date(b.readAt).toLocaleTimeString() : "not yet"}</Row>
+      )}
     </Card>
   );
 }
@@ -2261,8 +2332,8 @@ function RateLimitItem({ d }: { d: QuoterDeskStatus }) {
   );
 }
 
-// DeFi quotes the top-ups asked for in the last minute, against their own limit (DeFi quotes share
-// one rate limit with every user of the gateway), and the 429s the gateway sent back anyway.
+// DeFi quotes the top-ups asked for in the last minute, against their own limit (each quote
+// costs RPC credits), and the 429s the gateway sent back anyway.
 function DefiQuotesItem({ d }: { d: QuoterDeskStatus }) {
   const q = d.defiQuotes;
   const asked = d.totals.reduce((n, x) => n + (x.stats.topUpQuotes ?? 0), 0);
@@ -2272,7 +2343,7 @@ function DefiQuotesItem({ d }: { d: QuoterDeskStatus }) {
   return (
     <span
       className={barItem}
-      title="DeFi quotes the books' top-ups asked the gateway for in the last minute, against the quoter's own limit (DeFi quotes per minute, in Quoter settings). The gateway's DeFi quotes share one rate limit with every True Markets user. Then how many quotes were asked for in all, and how many were bought."
+      title="DeFi quotes the books' top-ups asked the gateway for in the last minute, against the quoter's own limit (DeFi quotes per minute, in Quoter settings). Each costs RPC credits. Then how many quotes were asked for in all, and how many were bought."
     >
       <span className={cx(barLabel, "max-md:basis-full")}>DeFi quotes</span>
       <Usage used={q.usedMin} limit={q.perMin} unit="min" />
@@ -2343,7 +2414,12 @@ function ReferenceCard({ s }: { s: QuoterStatus }) {
             )}
           </div>
         ))}
-        {v && Number(v.tokenMultiplier) !== 1 && <div className="text-[11px] text-faint">× token multiplier {v.tokenMultiplier}</div>}
+        {v && (s.token || Number(v.tokenMultiplier) !== 1) && (
+          <div className="text-[11px] text-faint" title={s.token && describeToken(s.token)}>
+            × token multiplier {Number(Number(v.tokenMultiplier).toFixed(6))}
+            {s.token?.auto && " auto"}
+          </div>
+        )}
         {v?.problem && <div className="text-[11px] text-danger">{v.problem}</div>}
         {flagged.map((x) => (
           <div key={x.ref} className="text-[11px] text-accent">
@@ -2483,7 +2559,7 @@ function TakeSideRow({ t, base }: { t: QuoterTakeSide; base: string }) {
   );
 }
 
-// ---------- DeFi top-up ----------
+// ---------- top-up ----------
 
 // Decimals for a computed DeFi price: the book's own tick, read off its best ask (or the reference),
 // so 663.766955989 shows as 663.767 next to an ask of 671.983.
@@ -2493,21 +2569,25 @@ function priceDigits(s: QuoterStatus): number {
   return p && dot >= 0 ? Math.min(6, Math.max(2, p.length - dot - 1)) : 2;
 }
 
-// Where the book stands against the top-up, laid out like a Taking side: how short it is against
-// the trigger (the bar), the free pre-check, what a quote now would ask for, the last DeFi quote's
-// edge against what it needs, and one status line.
+function cefiOfferText(o: QuoterCefiOffer, base: string, digits: number): string {
+  if (o.blocker) return `On CeFi: ${o.blocker}`;
+  return `CeFi has ${o.full ? "all of it" : `${fmtQty(o.qty, 6)} ${base} of it`} at ${fmtPrice(Number(o.price), digits)}, taker fee included`;
+}
+
+// Where the book stands against the top-up, laid out like a Taking side: how much of its full
+// inventory is gone against the trigger (the bar), what's left, the price its asks are held to, what
+// a quote now would ask for, the last DeFi quote and the ask that would pay for it, and one status line.
 function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
   const base = s.market.baseSymbol;
-  const short = v.shortPct;
-  const fill = short === null || v.triggerPct <= 0 ? 0 : Math.max(0, Math.min(1, short / v.triggerPct));
+  const gone = v.gonePct;
+  const fill = gone === null || v.triggerPct <= 0 ? 0 : Math.max(0, Math.min(1, gone / v.triggerPct));
   const ready = v.enabled && !v.blocker;
-  const minEdge = Number(s.params.topUpMinEdgeBps ?? 0);
-  const refCheck = Number(s.params.topUpRefCheckBps ?? 0);
+  const maxPremium = Number(s.params.topUpMaxPremiumBps ?? 0);
   const digits = priceDigits(s);
-  const current = v.current?.kind ? undefined : v.current; // an arb's buy-back shows on the arb's card
+  const current = v.current?.kind?.startsWith("arb") ? undefined : v.current; // an arb's buy-back shows on the arb's card
   return (
     <Card
-      title={<span title="Buys the base asset back on DeFi when this book has sold it down, if it's well under the CeFi ask, then allocates it to CeFi">DeFi top-up</span>}
+      title={<span title="Buys more of the base asset on DeFi when CeFi is low on it or out of it, then allocates it to CeFi. With Also top up on CeFi on, it buys from the CeFi asks instead when they are cheaper. The asks are priced to pay for it">Top-up</span>}
       plain
       action={
         <span className="flex items-center gap-2">
@@ -2521,15 +2601,15 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
       ) : (
         <div className="num text-xs">
           <div className="flex items-baseline gap-2 whitespace-nowrap">
-            <span className="text-muted">Short</span>
+            <span className="text-muted">Gone</span>
             <span
               className={cx("min-w-0 truncate text-[10px] text-faint", !v.enabled && "line-through")}
-              title={v.enabled ? undefined : "off: turn on DeFi top-up in the parameters"}
+              title={v.enabled ? undefined : "off: turn on Top-up in the parameters"}
             >
               {v.listing ? `${v.listing.symbol} on ${v.listing.chain || "DeFi"}` : "DeFi"}
             </span>
             <span className="ml-auto">
-              {short === null ? "—" : `${Math.max(0, short).toFixed(0)}%`}{" "}
+              {gone === null ? "—" : `${gone.toFixed(0)}%`}{" "}
               <span className="text-faint">
                 / {v.triggerPct}% → {v.targetPct}%
               </span>
@@ -2537,15 +2617,21 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
           </div>
           <span
             className="mt-1 mb-1.5 block h-1.5 overflow-hidden rounded-full bg-raised"
-            title={`top-up starts at ${v.triggerPct}% of the max position change short and buys back to ${v.targetPct}%`}
+            title={`top-up starts once ${v.triggerPct}% of the quoting inventory is gone and buys until only ${v.targetPct}% is`}
           >
             <span className={cx("block h-full rounded-full", fill >= 1 ? (ready ? "bg-buy" : "bg-accent") : "bg-info")} style={{ width: `${fill * 100}%` }} />
           </span>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-[3px] [&_dd]:truncate">
-            <Row label="Ask over ref" title="The free pre-check: how far the CeFi best ask sits over the reference price. DeFi usually trades near the reference, so a quote is only asked for when this clears the pre-check">
-              {bps(v.askOverRefBps)} <span className="text-faint">/ {refCheck ? `${refCheck} bps` : "off"}</span>
+            <Row label="To quote with" title="How much of the base asset the account has on CeFi, over what it always keeps, against the quoting inventory">
+              {fmtQty(v.inventory, 6)} <span className="text-faint">/ {Number(v.full) > 0 ? fmtQty(v.full, 6) : "not set"}</span>
             </Row>
-            <Row label="Would buy" title="What a DeFi quote now would ask for: enough to bring the position back to the target, at the reference price">
+            <Row label="Asks from" title="What it costs to replace what an ask sells, plus the maker fee and the refill profit. The first ask is held to at least this once inventory is down to the top-up target">
+              {v.askFloor ? fmtPrice(Number(v.askFloor), digits) : <span className="text-faint">the usual spread</span>}
+            </Row>
+            <Row
+              label="Would buy"
+              title={`What a check now would ask for: enough to refill to the target, at the reference price${v.cefi ? `. ${cefiOfferText(v.cefi, base, digits)}` : ""}`}
+            >
               {v.plan ? (
                 <>
                   {fmtQty(v.plan.qty, 6)} <span className="text-faint">{fmtUsd(Number(v.plan.spend))}</span>
@@ -2560,11 +2646,19 @@ function TopUpCard({ s, v }: { s: QuoterStatus; v: QuoterTopUpView }) {
             >
               {v.last ? (
                 <>
-                  {Number(v.last.price) > 0 ? fmtPrice(Number(v.last.price), digits) : <span className="text-faint">failed</span>}{" "}
-                  {v.last.edgeBps !== null && (
+                  {v.last.source === "cefi" && v.last.cefi ? (
                     <>
-                      {bps(v.last.edgeBps, 0)} <span className="text-faint">/ {minEdge} bps</span>
+                      <span className="text-faint">CeFi</span> {fmtPrice(Number(v.last.cefi.price), digits)}
                     </>
+                  ) : Number(v.last.price) > 0 ? (
+                    fmtPrice(Number(v.last.price), digits)
+                  ) : (
+                    <span className="text-faint">failed</span>
+                  )}{" "}
+                  {v.last.askBps != null && (
+                    <span title="How far over the reference the ask that pays for it would sit, against the max ask premium">
+                      ask {bps(v.last.askBps, 0)} <span className="text-faint">/ {maxPremium} bps</span>
+                    </span>
                   )}
                 </>
               ) : (
@@ -2714,7 +2808,6 @@ function ArbGap({ v, ready, need, digits }: { v: QuoterArbView; ready: boolean; 
 // If it can't ask now (off, something in progress, nothing to size), the toast says why.
 function CheckNow({ symbol, what, enabled }: { symbol: string; what: "arb" | "topup"; enabled: boolean }) {
   const check = useCheckDefiNow();
-  const name = what === "arb" ? "arb" : "top-up";
   return (
     <Button
       size="xs"
@@ -2723,8 +2816,10 @@ function CheckNow({ symbol, what, enabled }: { symbol: string; what: "arb" | "to
       onClick={() => check.mutate({ symbol, what })}
       title={
         enabled
-          ? `Ask for a DeFi ${name} quote now, without waiting for the pre-check${what === "arb" ? ", the linger" : ""} or the check interval. It still trades only if the quote clears the edge after fees`
-          : `DeFi ${name} is off: turn it on in the parameters first`
+          ? what === "arb"
+            ? "Ask for a DeFi arb quote now, without waiting for the pre-check, the linger or the check interval. It still trades only if the quote clears the edge after fees"
+            : "Price a top-up now, without waiting for the check interval. It still buys only past the trigger, and within the max ask premium"
+          : `${what === "arb" ? "DeFi arb" : "Top-up"} is off: turn it on in the parameters first`
       }
     >
       Check now
@@ -2750,7 +2845,7 @@ function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string;
     <div className="num min-w-0 text-xs" title={t.result}>
       <div className="flex items-baseline gap-2 whitespace-nowrap">
         <span className={tone}>{t.stage}</span>
-        {t.kind && <span className="rounded bg-info-soft px-1 text-[10px] text-info">arb</span>}
+        {t.kind && <span className="rounded bg-info-soft px-1 text-[10px] text-info">{t.kind === "cefi top-up" ? "CeFi" : "arb"}</span>}
         <span className="min-w-0 truncate">
           {fmtQty(t.qty, 6)} {base} <span className="text-faint">@</span> {fmtPrice(Number(t.price), digits)}
         </span>
@@ -2766,10 +2861,12 @@ function TopUpLine({ t, base, digits, compact }: { t: QuoterTopUp; base: string;
                 <span title="Under the CeFi bid the arb sold at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps under the bid sold</span>
               ) : t.kind === "arb defi sell" ? (
                 <span title="Over the CeFi ask the arb bought at, after the CeFi taker fee and the DeFi fee">{t.edgeBps.toFixed(0)} bps over the ask bought</span>
+              ) : t.kind === "cefi top-up" ? (
+                <span title="Under the DeFi price, both fees included">{t.defiPrice ? `${t.edgeBps.toFixed(0)} bps under DeFi` : "DeFi couldn't sell"}</span>
               ) : (
                 <span title="Under the CeFi best ask, the fee included">{t.edgeBps.toFixed(0)} bps under ask</span>
               )}
-              {fee !== null && <span title="The DeFi venue's fee, in the quote currency: on the trade and in the book's fees">· fee {fmtUsd(fee)}</span>}
+              {fee !== null && <span title="The fee, in the quote currency: on the trade and in the book's fees">· fee {fmtUsd(fee)}</span>}
             </>
           )}
           {t.explorerUrl && (
@@ -3054,7 +3151,7 @@ function SummaryTable({
         meta: {
           label: "Top-up saved",
           align: "right",
-          title: "What DeFi top-ups saved over buying at the CeFi best ask, after their fee, in dollars. Top-ups are left out of every edge and mark-out figure here",
+          title: "What top-ups saved over the other place to buy, after their fee, in dollars: DeFi ones over the CeFi best ask, CeFi ones over DeFi. Top-ups are left out of every edge and mark-out figure here",
           filter: { kind: "range", unit: "$" },
         } satisfies ColMeta,
         cell: (c) => {
@@ -3148,7 +3245,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
           timeMs: Date.parse(t.time),
           symbol: t.symbol,
           side: t.side,
-          kind: t.kind,
+          kind: kindName(t.kind),
           level: t.level,
           qty: Number(t.qty),
           price: Number(t.price),
@@ -3209,7 +3306,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         size: 96,
         // maker takes every level; maker L0, L1... one each.
         filterFn: (row, _id, v: string[] | undefined) => matchesKind(row.original, v),
-        meta: { label: "Kind", title: "maker (with its ladder level), profit take or takeout", filter: { kind: "multi" } } satisfies ColMeta,
+        meta: { label: "Kind", title: "maker (with its ladder level), profit take, takeout, or a top-up with where it bought", filter: { kind: "multi" } } satisfies ColMeta,
         cell: (c) => {
           const t = c.row.original;
           return <span className={t.kind === "maker" ? "text-muted" : "text-accent"}>{t.kind === "maker" ? `maker L${t.level}` : t.kind}</span>;
@@ -3244,15 +3341,22 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         meta: {
           label: "Fair",
           align: "right",
-          title: "The reference mid at the fill; for a DeFi top-up, the CeFi best ask it was bought under",
+          title: "The reference mid at the fill; for a top-up, the price at the other place to buy: the CeFi best ask for a DeFi one, DeFi's for a CeFi one",
           filter: { kind: "range" },
         } satisfies ColMeta,
         cell: (c) => {
           const v = c.getValue();
           if (v !== null && c.row.original.benchmark)
             return (
-              <span className="text-faint" title="The CeFi best ask this DeFi top-up was bought under: its edge is what it saved over buying there">
-                <span className="mr-1 text-[10px] tracking-wider uppercase">ask</span>
+              <span
+                className="text-faint"
+                title={
+                  c.row.original.benchmark === "defi"
+                    ? "The DeFi price, fee included, this top-up on CeFi beat: its edge is what it saved over buying there"
+                    : "The CeFi best ask this top-up on DeFi was bought under: its edge is what it saved over buying there"
+                }
+              >
+                <span className="mr-1 text-[10px] tracking-wider uppercase">{c.row.original.benchmark === "defi" ? "defi" : "ask"}</span>
                 {fmtPrice(v)}
               </span>
             );
@@ -3267,12 +3371,12 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
         meta: {
           label: "Edge",
           align: "right",
-          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages. A DeFi top-up's is under the CeFi ask instead, and it's left out too`,
+          title: `${usd ? "Dollars" : "bps"} from fair value in our favor, at the fill. — when there was no reference price then, and the trade is left out of the averages. A top-up's is under the other place to buy instead, and it's left out too`,
           filter: { kind: "range", unit: usd ? "$" : undefined },
         } satisfies ColMeta,
         cell: (c) =>
           c.row.original.benchmark ? (
-            <span title="Under the CeFi best ask, before the DeFi fee: what this top-up saved over buying on the CeFi book. Left out of the edge averages">
+            <span title="Under the price in Fair, before its own fee: what this top-up saved over buying there. Left out of the edge averages">
               {money(c.getValue(), units)}
             </span>
           ) : (
@@ -3353,7 +3457,7 @@ function TradesTable({ id, trades, hz, onOpen }: { id: string; trades: QuoterTra
             const v = c.getValue();
             if (c.row.original.benchmark)
               return (
-                <span className="text-faint" title="A DeFi top-up refills inventory rather than taking a view, so it isn't marked out">
+                <span className="text-faint" title="A top-up refills inventory rather than taking a view, so it isn't marked out">
                   —
                 </span>
               );

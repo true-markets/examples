@@ -4,39 +4,48 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/shopspring/decimal"
 )
 
-// DeFi top-up: buying the base asset back on DeFi when the ladder has sold it down.
+// Top-up: buying more of the base asset, on DeFi or from the CeFi asks (topUpBook), when CeFi is running out of it.
 //
-// A book that keeps selling on CeFi runs out of the base asset: its position reaches the max
-// position change short, and its asks stop. If the same asset is cheaper on DeFi than on the CeFi
-// book, the quoter can buy it there and keep selling here. That's the trade: sell high on CeFi,
-// buy back low on DeFi.
+// A book can only show asks while the account has the base asset on CeFi. When that runs low, the
+// quoter buys more on DeFi and allocates it to CeFi, so both sides keep quoting. It has to pay for
+// itself: each refilled unit is offered at no less than what DeFi charges to replace it, plus the
+// maker fee and a profit (refillAskLocked). What the position sold at or cost doesn't come into it.
+// That's in the past, and refusing to buy over it only leaves the book with no asks in a rally.
 //
-// DeFi quotes are scarce. The gateway gets them from aggregators (0x, Kyber) whose rate limit every
-// True Markets user shares, so a top-up asks for one only when it's likely to buy:
+// Buying puts the account at the market's risk like any inventory: if the price falls before the
+// asks fill, the refill is sold for less than it cost. topUpInventory is what bounds that.
 //
-//  1. The position is at least topUpTriggerPct of the max position change short. Checked every
-//     second; costs nothing.
-//  2. The CeFi best ask is at least topUpRefCheckBps over the reference price. DeFi usually trades
-//     close to the reference, so a CeFi ask near it means DeFi can't be much cheaper. Costs nothing.
-//  3. topUpCheckSecs since this book's last quote, and room in the quote budget every book shares
+// DeFi quotes come from the True Markets router and cost RPC credits, so a top-up asks for one only
+// when it needs one:
+//
+//  1. At least topUpTriggerPct of topUpInventory is gone from CeFi, by the account's balance.
+//     Checked every second; costs nothing.
+//  2. topUpCheckSecs since this book's last quote, and room in the quote budget every book shares
 //     (DefiBudget).
-//  4. One quote, for enough to bring the position back to topUpTargetPct short (at most
-//     topUpMaxSize), paid in USDC set aside from every book until the balances show it spent.
-//  5. Buy only if the DeFi price, after its fee, is at least topUpMinEdgeBps under the CeFi best
-//     ask (and, with topUpBelowAvgSale, under what the short was sold at). Otherwise the quote is
-//     left unexecuted, which costs nothing.
-//  6. Follow the order until it settles on chain, count it as a fill on the book (position, PnL,
+//  3. One quote, for enough that only topUpTargetPct is gone (at most topUpMaxSize, and no more than
+//     topUpMaxLoss lets the day lose on buying back over what the asks sold for), paid in USDC set aside from every book until the balances show it
+//     spent.
+//  4. Buy only if the ask that pays for it, the DeFi price after its fee plus the maker fee and
+//     topUpMinProfitBps, is within topUpMaxPremiumBps of the reference. Otherwise the quote is left
+//     unexecuted, which costs nothing.
+//  5. Follow the order until it settles on chain, count it as a fill on the book (position, PnL,
 //     the trade journal), allocate what it bought to CeFi, follow that, and read balances again so
 //     the asks can use it.
 //
+// With topUpBook on, step 4 also prices the same buy from other people's asks on CeFi, and buys on
+// whichever is cheaper, or on CeFi when DeFi can't sell (topup_cefi.go).
+//
 // One top-up at a time per book. A stage that fails stops there and says so: the funds stay where
 // they are (in the wallet after a failed allocation, where the console's Balances panel moves them).
+// CeFi still looks empty then, so the book buys nothing more until that asset arrives, or someone
+// asks for a check now (stranded).
 
 // TopUpLevel is the level a top-up's fill carries in the journal: not part of the ladder.
 const TopUpLevel = -2
@@ -64,14 +73,15 @@ const (
 	topUpGiveUp       = 15 * time.Minute // stop following an order or allocation after this long
 	listingRetry      = time.Minute      // how long to wait before looking a DeFi listing up again
 	topUpHistory      = 20
-	minTopUpCheckSecs = 5
+	minTopUpCheckSecs = 2
 	minTopUpSpend     = 1 // dollars; the exchange's minimum order is $1, and DeFi gas makes less pointless
 )
 
 // TopUp is one top-up, from the quote it bought on to the allocation.
 type TopUp struct {
 	// Kind is "" for a top-up, ArbDefiBuyKind for an arb's buy-back or ArbDefiSellKind for its DeFi
-	// sale (arb.go), which run the same way from the DeFi order on. For an arb, CefiAsk is the CeFi
+	// sale (arb.go), which run the same way from the DeFi order on, or CefiTopUp for a top-up bought
+	// on the exchange's book (topup_cefi.go), whose OrderID is our own id for the IOC. For an arb, CefiAsk is the CeFi
 	// price its IOC traded at. For a sale, Spend is the USDC it brings after the fee, Qty the base
 	// it sells, and what's allocated is the USDC.
 	Kind         string           `json:"kind,omitempty"`
@@ -83,13 +93,20 @@ type TopUp struct {
 	Qty          decimal.Decimal  `json:"qty"`     // base asset: quoted, then what the order received
 	Price        decimal.Decimal  `json:"price"`   // before the fee: (spend - fee) / qty
 	Fee          decimal.Decimal  `json:"fee"`     // the DeFi venue's fee, in the quote currency
-	CefiAsk      decimal.Decimal  `json:"cefiAsk"` // the CeFi best ask it was measured against
+	CefiAsk      decimal.Decimal  `json:"cefiAsk"` // the CeFi best ask it was measured against; zero if there was none
 	EdgeBps      float64          `json:"edgeBps"` // how far under that ask
 	TxHash       string           `json:"txHash,omitempty"`
 	ExplorerURL  string           `json:"explorerUrl,omitempty"`
 	AllocationID string           `json:"allocationId,omitempty"`
 	Allocated    *decimal.Decimal `json:"allocated,omitempty"`
 	Result       string           `json:"result,omitempty"` // what happened, in a sentence
+	// DefiPrice is the DeFi price, all in, a CeFi top-up beat; EdgeBps is then how far under it, after
+	// both fees. nil when DeFi couldn't sell.
+	DefiPrice *decimal.Decimal `json:"defiPrice,omitempty"`
+	// A CeFi top-up's IOC: what it has filled, and the check that sent it.
+	filled, filledNotional decimal.Decimal
+	takerBps               float64
+	check                  *TopUpCheck
 	// The allocation, kept to make it again: a rejected one is retried once, after allocRetryWait.
 	allocListing DefiListing
 	allocAmount  decimal.Decimal
@@ -98,28 +115,42 @@ type TopUp struct {
 	checkedAt    time.Time
 }
 
-// TopUpCheck is the last DeFi quote a book asked for, and what it decided.
+// Where a top-up bought.
+const (
+	SourceDefi = "defi"
+	SourceCefi = "cefi"
+)
+
+// TopUpCheck is the last time a book priced a top-up, and what it decided.
 type TopUpCheck struct {
 	Time     time.Time       `json:"time"`
 	Spend    decimal.Decimal `json:"spend"`
 	Qty      decimal.Decimal `json:"qty"`
-	Price    decimal.Decimal `json:"price"` // all in; zero when the quote failed
+	Price    decimal.Decimal `json:"price"` // DeFi's, all in; zero when there was no quote
 	CefiAsk  decimal.Decimal `json:"cefiAsk"`
-	EdgeBps  *float64        `json:"edgeBps"`
+	EdgeBps  *float64        `json:"edgeBps"` // under the CeFi ask, for information; nil with no ask
+	AskBps   *float64        `json:"askBps"`  // the ask that pays for it, over the reference: what decides
 	Bought   bool            `json:"bought"`
 	Decision string          `json:"decision"` // bought, or why not
+	// With topUpBook on: what the CeFi asks would charge, and which of the two it chose ("" if neither).
+	Cefi   *CefiOffer `json:"cefi,omitempty"`
+	Source string     `json:"source,omitempty"`
 }
 
 // TopUpView is the book's top-up for the management screen.
 type TopUpView struct {
-	Enabled    bool         `json:"enabled"`
-	Available  bool         `json:"available"` // a DeFi venue is set up
-	Listing    *DefiListing `json:"listing,omitempty"`
-	ShortPct   *float64     `json:"shortPct"` // the position short, as a share of the max position change
-	TriggerPct float64      `json:"triggerPct"`
-	TargetPct  float64      `json:"targetPct"`
-	// AskOverRefBps is how far the CeFi best ask sits over the reference: the free pre-check.
-	AskOverRefBps *float64 `json:"askOverRefBps"`
+	Enabled   bool         `json:"enabled"`
+	Available bool         `json:"available"` // there's somewhere to buy: a DeFi venue is set up, or topUpBook is on
+	Listing   *DefiListing `json:"listing,omitempty"`
+	// GonePct is how much of the quoting inventory CeFi no longer has; nil when it can't be told.
+	GonePct    *float64 `json:"gonePct"`
+	TriggerPct float64  `json:"triggerPct"`
+	TargetPct  float64  `json:"targetPct"`
+	// Inventory is the base asset the account has on CeFi; Full is what counts as fully stocked.
+	Inventory decimal.Decimal `json:"inventory"`
+	Full      decimal.Decimal `json:"full"`
+	// AskFloor is the replacement cost price the first ask is held to now, or nil.
+	AskFloor *decimal.Decimal `json:"askFloor,omitempty"`
 	// Blocker is why no quote goes out now ("" means one would). NextCheckAt is when the check
 	// interval next allows one.
 	Blocker     string       `json:"blocker"`
@@ -128,6 +159,7 @@ type TopUpView struct {
 	Last        *TopUpCheck  `json:"last,omitempty"`
 	History     []TopUp      `json:"history"`
 	Plan        *topUpPlanJS `json:"plan,omitempty"` // what a quote now would ask for
+	Cefi        *CefiOffer   `json:"cefi,omitempty"` // what the CeFi asks would charge for the plan now, with topUpBook on
 }
 
 type topUpPlanJS struct {
@@ -141,13 +173,20 @@ type topUpState struct {
 	listingErr string
 	listingAt  time.Time
 	lastQuote  time.Time
-	force      bool // check now: the next step asks for a quote without the pre-check or the interval
+	force      bool // check now: the next step asks for a quote without waiting for the interval
 	current    *TopUp
 	last       *TopUpCheck
 	history    []TopUp
 	aside      decimal.Decimal // set aside in the ledger for the current top-up or arb
 	asideAsset string          // what: USDC, or the base an arb's DeFi sale draws on ("" is USDC)
 	releaseAt  time.Time       // give it back once balances are read after this
+	// premiumBps is how far over the reference a refill last cost, all in: DeFi's last quote, or the
+	// CeFi asks when they were the cheaper; nil before either.
+	premiumBps *float64
+	// readAfter is the last time something was bought: balances read before it don't show it yet.
+	readAfter time.Time
+	// stranded is base bought on DeFi that hasn't reached CeFi and isn't being followed any more.
+	stranded decimal.Decimal
 }
 
 // allocRetryWait is how long a rejected allocation waits before its one retry: long enough for
@@ -160,13 +199,13 @@ var minSpend = decimal.NewFromInt(minTopUpSpend)
 // --- the decision ----------------------------------------------------------------------------------
 
 type topUpInput struct {
-	Params    Params // in base units
-	Position  decimal.Decimal
+	Params    Params          // in base units
+	Inventory decimal.Decimal // of the base asset on CeFi, over what the book always keeps
+	Position  decimal.Decimal // and its cost: a top-up that closes a short books the difference
+	AvgCost   decimal.Decimal
+	Day       decimal.Decimal // realized over the last 24 hours, after fees
 	RefMid    decimal.Decimal
-	BestAsk   *decimal.Decimal
 	FreeQuote decimal.Decimal
-	AvgCost   decimal.Decimal // what the short was sold at, on average
-	Force     bool            // check now: no pre-check against the reference
 }
 
 type topUpPlan struct {
@@ -174,43 +213,52 @@ type topUpPlan struct {
 	Spend decimal.Decimal // quote currency to spend on it, at the reference price
 }
 
-// planTopUp decides whether a book needs a top-up and whether a DeFi quote is worth asking for,
-// using only what's free to know. It returns the plan, the position's short share of the max
-// position change, the CeFi ask over the reference, and what stands in the way ("" if nothing).
-func planTopUp(in topUpInput) (plan *topUpPlan, shortPct, askOverRef *float64, blocker string) {
+// inventoryGone is how much of the quoting inventory is gone, in percent: 0 at full or over, 100 at
+// none. nil when the book has no quoting inventory set.
+func inventoryGone(p Params, inventory decimal.Decimal) *float64 {
+	if !p.TopUpInventory.IsPositive() {
+		return nil
+	}
+	gone := one.Sub(inventory.Div(p.TopUpInventory)).Mul(decimal.NewFromInt(100)).InexactFloat64()
+	gone = min(max(gone, 0), 100)
+	return &gone
+}
+
+// planTopUp decides whether a book needs a top-up, using only what's free to know. It returns the
+// plan, how much of the quoting inventory is gone, and what stands in the way ("" if nothing).
+func planTopUp(in topUpInput) (plan *topUpPlan, gonePct *float64, blocker string) {
 	p := in.Params
-	if in.BestAsk != nil && in.RefMid.IsPositive() {
-		v := in.BestAsk.Sub(in.RefMid).Div(in.RefMid).Mul(tenK).InexactFloat64()
-		askOverRef = &v
+	if !in.RefMid.IsPositive() {
+		return nil, nil, "no reference price"
 	}
-	if !p.MaxPosition.IsPositive() {
-		return nil, nil, askOverRef, "needs a max position change: the trigger and target are shares of it"
+	gonePct = inventoryGone(p, in.Inventory)
+	if gonePct == nil {
+		return nil, nil, "set Quoting inventory (topUpInventory): the trigger and target are shares of it"
 	}
-	pct := in.Position.Neg().Div(p.MaxPosition).Mul(decimal.NewFromInt(100)).InexactFloat64()
-	shortPct = &pct
-	switch {
-	case pct < p.TopUpTriggerPct:
-		return nil, shortPct, askOverRef, fmt.Sprintf("position %.0f%% short, under the %.0f%% trigger", max(pct, 0), p.TopUpTriggerPct)
-	case in.BestAsk == nil:
-		return nil, shortPct, askOverRef, "no CeFi ask to compare DeFi with"
-	case !in.RefMid.IsPositive():
-		return nil, shortPct, askOverRef, "no reference price"
-	case !in.Force && p.TopUpRefCheckBps > 0 && *askOverRef < p.TopUpRefCheckBps:
-		// The short sold well over the reference is worth a quote too: buying back on DeFi near the
-		// reference takes that profit (see judgeQuote).
-		avgOver := 0.0
-		if in.AvgCost.IsPositive() {
-			avgOver = in.AvgCost.Sub(in.RefMid).Div(in.RefMid).Mul(tenK).InexactFloat64()
-		}
-		if avgOver < p.TopUpRefCheckBps {
-			return nil, shortPct, askOverRef, fmt.Sprintf("CeFi ask only %.0f bps and the average sale %.0f bps over the reference (pre-check needs %.0f)", *askOverRef, avgOver, p.TopUpRefCheckBps)
-		}
+	if *gonePct < p.TopUpTriggerPct {
+		return nil, gonePct, fmt.Sprintf("%.0f%% of the quoting inventory gone, under the %.0f%% trigger", *gonePct, p.TopUpTriggerPct)
 	}
-	// Buy back from where the position is to the target.
-	target := p.MaxPosition.Mul(decimal.NewFromFloat(p.TopUpTargetPct / 100)).Neg()
-	qty := target.Sub(in.Position)
+	// Refill from what's there to the target.
+	qty := p.TopUpInventory.Mul(decimal.NewFromFloat(1 - p.TopUpTargetPct/100)).Sub(in.Inventory)
 	if p.TopUpMaxSize.IsPositive() {
 		qty = decimal.Min(qty, p.TopUpMaxSize)
+	}
+	least := minSpend.Div(in.RefMid)
+	if p.TopUpMaxLoss.IsPositive() {
+		// What the day can still lose, and what each unit loses: the price over what the asks sold for.
+		left := p.TopUpMaxLoss.Add(in.Day)
+		if !left.IsPositive() {
+			return nil, gonePct, fmt.Sprintf("this book has lost $%s in the last 24 hours; top-ups wait past $%s (Max top-up loss a day)", in.Day.Neg().StringFixed(2), p.TopUpMaxLoss)
+		}
+		if each := in.RefMid.Sub(in.AvgCost); in.Position.IsNegative() && each.IsPositive() {
+			short := in.Position.Neg()
+			if afford := left.Div(each); decimal.Min(qty, short).GreaterThan(afford) {
+				qty = afford
+			}
+			if qty.LessThan(least) {
+				return nil, gonePct, fmt.Sprintf("buying back at %s what sold at %s would lose more than the $%s left of the Max top-up loss a day", in.RefMid.StringFixed(4), in.AvgCost.StringFixed(4), left.StringFixed(2))
+			}
+		}
 	}
 	spend := qty.Mul(in.RefMid)
 	if spend.GreaterThan(in.FreeQuote) {
@@ -219,52 +267,73 @@ func planTopUp(in topUpInput) (plan *topUpPlan, shortPct, askOverRef *float64, b
 	}
 	if spend.LessThan(minSpend) {
 		if in.FreeQuote.LessThan(minSpend) {
-			return nil, shortPct, askOverRef, "no free USDC to pay for a top-up"
+			return nil, gonePct, "no free USDC to pay for a top-up (what's kept in USDC doesn't count)"
 		}
 		// Short by less than $1's worth: buy the $1 minimum, a hair past the target.
-		spend, qty = minSpend, minSpend.Div(in.RefMid)
+		spend, qty = minSpend, least
 	}
-	return &topUpPlan{Qty: qty, Spend: spend.Round(2)}, shortPct, askOverRef, ""
+	return &topUpPlan{Qty: qty, Spend: spend.Round(2)}, gonePct, ""
 }
 
-// judgeQuote decides on a DeFi quote: buy, or why not. edge is how far the DeFi price sits under
-// the CeFi best ask, in bps of the DeFi price. The edge is met either way:
-//   - under the CeFi ask by TopUpMinEdgeBps: cheaper than buying the base back on CeFi, or
-//   - under what the short sold at by TopUpMinEdgeBps, and not over the CeFi ask: it takes the
-//     short's profit, at no worse a price than CeFi's.
-func judgeQuote(q DefiQuote, ask decimal.Decimal, p Params, position, avgCost decimal.Decimal) (edge *float64, reason string) {
+// payingAsk is the ask that pays for a unit bought at price: price plus the maker fee and the
+// refill profit.
+func payingAsk(price decimal.Decimal, p Params, makerFeeBps float64) decimal.Decimal {
+	return price.Mul(one.Add(decimal.NewFromFloat(p.TopUpMinProfitBps + makerFeeBps).Div(tenK)))
+}
+
+// bpsOver is how far x is over base, in bps of base.
+func bpsOver(x, base decimal.Decimal) float64 {
+	return x.Sub(base).Div(base).Mul(tenK).InexactFloat64()
+}
+
+// judgeQuote decides on a DeFi quote: buy, or why not. It buys when the ask that pays for it is
+// near enough the reference to be worth showing. askBps is how far over the reference that is.
+func judgeQuote(q DefiQuote, refMid decimal.Decimal, p Params, makerFeeBps float64) (askBps *float64, reason string) {
 	price := q.Price()
-	if price.IsPositive() && ask.IsPositive() {
-		v := ask.Sub(price).Div(price).Mul(tenK).InexactFloat64()
-		edge = &v
+	if price.IsPositive() && refMid.IsPositive() {
+		v := bpsOver(payingAsk(price, p, makerFeeBps), refMid)
+		askBps = &v
 	}
 	switch {
 	case !q.Executable:
-		return edge, "the gateway returned a quote it can't execute"
+		return askBps, "the gateway returned a quote it can't execute"
 	case len(q.Issues) > 0:
-		return edge, "the gateway flagged the quote: " + strings.Join(q.Issues, "; ")
+		return askBps, "the gateway flagged the quote: " + strings.Join(q.Issues, "; ")
 	case !price.IsPositive():
-		return edge, "the quote buys nothing"
-	case !ask.IsPositive():
-		return edge, "no CeFi ask to compare with"
-	case *edge < p.TopUpMinEdgeBps && !(*edge >= 0 && underAvgSale(price, position, avgCost) >= p.TopUpMinEdgeBps):
-		why := fmt.Sprintf("DeFi %s is %.0f bps under the CeFi ask %s", price.StringFixed(4), *edge, ask)
-		if position.IsNegative() && avgCost.IsPositive() {
-			why += fmt.Sprintf(" and %.0f bps under the average sale %s", underAvgSale(price, position, avgCost), avgCost.StringFixed(4))
-		}
-		return edge, fmt.Sprintf("%s; needs %.0f", why, p.TopUpMinEdgeBps)
-	case p.TopUpBelowAvgSale && position.IsNegative() && avgCost.IsPositive() && !price.LessThan(avgCost):
-		return edge, fmt.Sprintf("DeFi %s isn't under the average sale price %s", price.StringFixed(4), avgCost.StringFixed(4))
+		return askBps, "the quote buys nothing"
+	case !refMid.IsPositive():
+		return askBps, "no reference price"
+	case *askBps > p.TopUpMaxPremiumBps:
+		return askBps, fmt.Sprintf("DeFi %s needs an ask %.0f bps over the reference to pay for it; the most allowed is %.0f", price.StringFixed(4), *askBps, p.TopUpMaxPremiumBps)
 	}
-	return edge, ""
+	return askBps, ""
 }
 
-// underAvgSale is how far price sits under what a short sold at, in bps of price; 0 when not short.
-func underAvgSale(price, position, avgCost decimal.Decimal) float64 {
-	if !position.IsNegative() || !avgCost.IsPositive() || !price.IsPositive() {
-		return 0
+// refillAskLocked is what the top-up asks of the ladder (p in base units): the least the first ask
+// may be priced at, and whether to thin the asks out. The floor holds from the top-up target down,
+// not only from the trigger: a refill stops at the target, so everything it bought sells at a price
+// that pays for its replacement. Above the target the stock came from the bids, and sells as usual.
+//
+// The replacement cost between checks is the reference plus the last check's premium. The max ask
+// premium caps the floor: when DeFi is dearer than that nothing is refilled, and an ask far off the
+// market would only run into the exchange's price band.
+func (e *Engine) refillAskLocked(p Params) (floor decimal.Decimal, thin bool) {
+	if (e.defi == nil && !p.TopUpBook) || !p.TopUp || e.ref == nil {
+		return decimal.Zero, false
 	}
-	return avgCost.Sub(price).Div(price).Mul(tenK).InexactFloat64()
+	gone := inventoryGone(p, e.workingStockLocked(p))
+	if gone == nil || *gone < p.TopUpTargetPct {
+		return decimal.Zero, false
+	}
+	premium := 0.0
+	if e.topUp.premiumBps != nil {
+		premium = *e.topUp.premiumBps
+	}
+	over := func(bps float64) decimal.Decimal {
+		return e.ref.Mid.Mul(one.Add(decimal.NewFromFloat(bps).Div(tenK)))
+	}
+	floor = payingAsk(over(premium), p, e.feesLocked(p).MakerBps)
+	return decimal.Min(floor, over(p.TopUpMaxPremiumBps)), *gone >= p.TopUpTriggerPct
 }
 
 // --- the loop ---------------------------------------------------------------------------------------
@@ -272,7 +341,7 @@ func underAvgSale(price, position, avgCost decimal.Decimal) float64 {
 // runTopUps steps the book's top-up once a second, apart from the quote loop: DeFi calls take
 // seconds, and the quotes mustn't wait on them.
 func (e *Engine) runTopUps(ctx context.Context) {
-	tick := time.NewTicker(topUpTick)
+	tick := time.NewTicker(e.topUpTick)
 	defer tick.Stop()
 	for {
 		select {
@@ -296,8 +365,12 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 	switch {
 	case cur == nil:
 		e.checkTopUp(ctx)
-		e.stepArb(ctx) // waits its turn if the top-up just took the slot
-	case time.Since(cur.checkedAt) < topUpPollEvery:
+		if e.defi != nil {
+			e.stepArb(ctx) // waits its turn if the top-up just took the slot
+		}
+	case cur.Stage == StageBuyingCefi:
+		e.followCefiTopUp(cur)
+	case time.Since(cur.checkedAt) < e.topUpPoll:
 	case cur.Stage == StageBuying || cur.Stage == StageSellingOnDefi:
 		e.followTopUpOrder(ctx, cur)
 	case cur.Stage == StageAllocating && cur.AllocationID == "":
@@ -311,11 +384,12 @@ func (e *Engine) stepTopUp(ctx context.Context) {
 
 // topUpInputLocked gathers what planTopUp needs.
 func (e *Engine) topUpInputLocked() topUpInput {
-	in := topUpInput{Position: e.pos.qty, BestAsk: e.bestAsk, FreeQuote: e.ledger.Free(e.market.QuoteAssetID), AvgCost: e.pos.avgCost}
+	in := topUpInput{Position: e.pos.qty, AvgCost: e.pos.avgCost, Day: e.pos.day.total(time.Now()), FreeQuote: e.ledger.Free(e.market.QuoteAssetID)}
 	if e.ref != nil {
 		in.RefMid = e.ref.Mid
 	}
 	in.Params = e.params.InBase(in.RefMid)
+	in.Inventory = e.workingStockLocked(in.Params)
 	return in
 }
 
@@ -323,35 +397,50 @@ func (e *Engine) topUpInputLocked() topUpInput {
 func (e *Engine) topUpBlockerLocked() string {
 	st := &e.topUp
 	switch {
-	case e.defi == nil:
+	case e.defi == nil && !e.params.TopUpBook:
 		return "no DeFi venue: needs an API key (or paper mode)"
 	case !e.params.TopUp:
 		return "off"
 	case st.current != nil:
-		return "a DeFi " + st.current.label() + " is in progress"
+		return "a " + st.current.name() + " is in progress"
 	case e.arb.run != nil:
 		return "an arb is " + arbStage(e.arb.run.side)
 	case e.arb.freeing != nil:
 		return "an arb is " + StageFreeingBase
-	case st.listing == nil && st.listingErr != "":
+	case st.listing == nil && st.listingErr != "" && !e.params.TopUpBook:
 		return st.listingErr
 	}
 	if halt, _ := e.haltReasonLocked(); halt != "" {
 		return "book not quoting: " + halt
 	}
+	switch {
+	case st.stranded.IsPositive():
+		return fmt.Sprintf("%s %s from an earlier DeFi buy may not have reached CeFi: allocate it from the console's Balances panel, or check now to buy more anyway", st.stranded, e.market.BaseSymbol)
+	case !e.ledger.ReadAt().After(st.readAfter):
+		return "waiting for balances to show the last buy"
+	}
 	return ""
+}
+
+// strandLocked marks a failed top-up or arb as having bought base that isn't on CeFi, as far as is
+// known. CeFi's inventory goes on looking low, and buying again each time would pile it up.
+func (e *Engine) strandLocked(cur *TopUp) {
+	if cur.Kind != ArbDefiSellKind {
+		e.topUp.stranded = e.topUp.stranded.Add(cur.Qty)
+	}
 }
 
 func (e *Engine) checkTopUp(ctx context.Context) {
 	e.mu.Lock()
 	st := &e.topUp
-	if e.defi == nil || !e.params.TopUp {
+	fromBook := e.params.TopUpBook
+	if (e.defi == nil && !fromBook) || !e.params.TopUp {
 		st.force = false
 		e.mu.Unlock()
 		return
 	}
 	// Find the DeFi listing once (and again a minute after a failure).
-	if st.listing == nil && time.Since(st.listingAt) > listingRetry {
+	if e.defi != nil && st.listing == nil && time.Since(st.listingAt) > listingRetry {
 		st.listingAt = time.Now()
 		e.mu.Unlock()
 		l, err := e.defi.Listing(ctx, e.market)
@@ -362,25 +451,54 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 			st.listing, st.listingErr = &l, ""
 		}
 	}
-	if e.topUpBlockerLocked() != "" || st.listing == nil {
+	in := e.topUpInputLocked()
+	if gone := inventoryGone(in.Params, in.Inventory); st.stranded.IsPositive() && gone != nil && *gone < in.Params.TopUpTriggerPct {
+		st.stranded = decimal.Zero // it arrived, or the book was restocked some other way
+	}
+	if e.topUpBlockerLocked() != "" || (st.listing == nil && !fromBook) {
 		e.mu.Unlock()
 		return
 	}
-	in := e.topUpInputLocked()
 	force := st.force
 	st.force = false
-	in.Force = force
-	plan, _, _, blocker := planTopUp(in)
+	plan, _, blocker := planTopUp(in)
 	if blocker != "" || (!force && time.Since(st.lastQuote) < time.Duration(e.params.TopUpCheckSecs)*time.Second) {
 		if force {
-			e.eventLocked("info", "DeFi top-up: check now didn't ask for a quote: "+blocker)
+			e.eventLocked("info", "Top-up: check now didn't ask for a quote: "+blocker)
 		}
 		e.mu.Unlock()
 		return
 	}
-	if ok, _ := e.defiBudget.Take(); !ok {
+	noDefi := "" // why DeFi can't be asked
+	switch {
+	case e.defi == nil:
+		noDefi = "no DeFi venue"
+	case st.listing == nil:
+		noDefi = st.listingErr
+	default:
+		if ok, _ := e.defiBudget.Take(); !ok {
+			noDefi = "no DeFi quote left in the budget"
+		}
+	}
+	if noDefi != "" {
+		// Without DeFi, the CeFi asks may still do. If not, look again next second: it's free.
+		why := noDefi
+		if fromBook {
+			offer := e.cefiOfferLocked(plan.Qty)
+			if offer.Blocker == "" {
+				st.lastQuote = time.Now()
+				st.last = &TopUpCheck{Time: time.Now(), Spend: plan.Spend, Cefi: &offer}
+				e.judgeCefiLocked(st.last, offer)
+				check := st.last
+				e.mu.Unlock()
+				e.buyOnCefi(ctx, offer, check)
+				return
+			}
+			e.notePremiumLocked(offer.Price)
+			why += "; " + offer.Blocker
+		}
 		if force {
-			e.eventLocked("info", "DeFi top-up: check now didn't ask for a quote: no DeFi quote left in the budget")
+			e.eventLocked("info", "Top-up: check now didn't buy: "+why)
 		}
 		e.mu.Unlock()
 		return
@@ -398,35 +516,68 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	e.mu.Lock()
 	check := &TopUpCheck{Time: time.Now(), Spend: spend}
 	if e.bestAsk != nil {
-		check.CefiAsk = *e.bestAsk // measured against the ask now, not when the quote was asked for
+		check.CefiAsk = *e.bestAsk // the ask now, not when the quote was asked for
 	}
 	st.last = check
+	var offer CefiOffer
+	if fromBook {
+		offer = e.cefiOfferLocked(plan.Qty) // the asks now, likewise
+		o := offer
+		check.Cefi = &o
+	}
 	if err != nil {
 		e.releaseAsideLocked()
 		check.Decision = "quote failed: " + err.Error()
+		st.lastQuote = afterRefusal(st.lastQuote, err, e.params.TopUpCheckSecs)
 		if isRateLimitErr(err) {
 			d := e.defiBudget.Limited()
 			e.eventLocked("warn", fmt.Sprintf("DeFi quote rate limited (%v); every book's top-ups wait %s", err, d))
 		} else {
-			e.eventLocked("warn", "DeFi top-up: "+check.Decision)
+			e.eventLocked("warn", "Top-up: "+check.Decision)
+		}
+		if fromBook && offer.Blocker == "" {
+			e.judgeCefiLocked(check, offer)
+			e.mu.Unlock()
+			e.buyOnCefi(ctx, offer, check)
+			return
 		}
 		e.mu.Unlock()
 		return
 	}
 	check.Qty, check.Price = q.Receive, q.Price()
-	edge, reason := judgeQuote(q, check.CefiAsk, e.params, e.pos.qty, e.pos.avgCost)
-	check.EdgeBps = edge
+	edge := 0.0
+	if check.CefiAsk.IsPositive() && check.Price.IsPositive() {
+		edge = bpsOver(check.CefiAsk, check.Price)
+		check.EdgeBps = &edge
+	}
+	ref := decimal.Zero
+	if e.ref != nil {
+		ref = e.ref.Mid // likewise the reference now
+	}
+	e.notePremiumLocked(check.Price)
+	askBps, reason := judgeQuote(q, ref, e.params, e.feesLocked(e.params).MakerBps)
+	check.AskBps = askBps
+	halt, _ := e.haltReasonLocked()
+	if fromBook && halt == "" && offer.Blocker == "" && (reason != "" || (offer.Full && offer.Price.LessThan(check.Price))) {
+		e.judgeCefiLocked(check, offer)
+		e.mu.Unlock()
+		e.buyOnCefi(ctx, offer, check)
+		return
+	}
+	if reason == "" && halt != "" {
+		reason = "book not quoting: " + halt // the reference it's judged by may be stale
+	}
 	if reason != "" {
 		e.releaseAsideLocked()
 		check.Decision = reason
-		e.eventLocked("info", "DeFi top-up: not buying: "+reason)
+		e.eventLocked("info", "Top-up: not buying: "+reason)
 		e.mu.Unlock()
 		return
 	}
-	check.Bought, check.Decision = true, "bought"
+	check.Bought, check.Decision, check.Source = true, "bought", SourceDefi
 	cur := &TopUp{
 		OrderID: q.OrderID, Stage: StageBuying, StartedAt: time.Now(), checkedAt: time.Now(),
-		Spend: q.Spend, Qty: q.Receive, Fee: q.Fee, CefiAsk: check.CefiAsk, EdgeBps: *edge,
+		Spend: q.Spend, Qty: q.Receive, Fee: q.Fee, CefiAsk: check.CefiAsk, EdgeBps: edge,
 	}
 	cur.Price = cur.priceBeforeFee()
 	st.current = cur
@@ -438,13 +589,22 @@ func (e *Engine) checkTopUp(ctx context.Context) {
 	defer e.mu.Unlock()
 	if err != nil {
 		e.releaseAsideLocked()
-		check.Bought, check.Decision = false, "execute failed: "+err.Error()
+		check.Bought, check.Decision, check.Source = false, "execute failed: "+err.Error(), ""
 		e.finishTopUpLocked(cur, StageFailed, "DeFi order not executed: "+err.Error())
 		return
 	}
 	e.stats.TopUps++
-	e.eventLocked("take", fmt.Sprintf("DeFi top-up: buying %s %s for %s %s on %s, %.0f bps under the CeFi ask %s",
-		cur.Qty.StringFixed(6), e.market.BaseSymbol, cur.Spend.StringFixed(2), QuoteUnit(e.market.QuoteSymbol), chainName(listing), cur.EdgeBps, cur.CefiAsk))
+	e.eventLocked("take", fmt.Sprintf("Top-up: buying %s %s for %s %s on DeFi (%s); an ask %.0f bps over the reference pays for it",
+		cur.Qty.StringFixed(6), e.market.BaseSymbol, cur.Spend.StringFixed(2), QuoteUnit(e.market.QuoteSymbol), chainName(listing), *askBps))
+}
+
+// judgeCefiLocked puts the ask that pays for a CeFi buy on the check: what decides, as for DeFi.
+func (e *Engine) judgeCefiLocked(check *TopUpCheck, offer CefiOffer) {
+	v := bpsOver(payingAsk(offer.Price, e.params, e.feesLocked(e.params).MakerBps), e.ref.Mid)
+	check.AskBps = &v
+	if e.bestAsk != nil {
+		check.CefiAsk = *e.bestAsk
+	}
 }
 
 func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
@@ -454,6 +614,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 	switch {
 	case err != nil && time.Since(cur.StartedAt) > topUpGiveUp:
 		e.releaseAsideLocked()
+		e.strandLocked(cur)
 		e.finishTopUpLocked(cur, StageFailed, "lost track of the DeFi order ("+err.Error()+"); check it in the console")
 		e.mu.Unlock()
 		return
@@ -475,6 +636,7 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 	case !o.Done():
 		if time.Since(cur.StartedAt) > topUpGiveUp {
 			e.releaseAsideLocked()
+			e.strandLocked(cur)
 			e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("DeFi order still %s after %s; check it in the console", o.Status, topUpGiveUp))
 		}
 		e.mu.Unlock()
@@ -523,12 +685,13 @@ func (e *Engine) followTopUpOrder(ctx context.Context, cur *TopUp) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err != nil {
+		e.strandLocked(cur)
 		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("%s but allocating it failed (%v); the %s is in the wallet: allocate it from the console's Balances panel", did, err, asset))
 		return
 	}
 	cur.AllocationID, cur.checkedAt = a.ID, time.Now()
 	cur.allocListing, cur.allocAmount = listing, amount
-	e.eventLocked("info", fmt.Sprintf("DeFi %s: %s at %s; allocating the %s to CeFi", cur.label(), did, cur.Price.StringFixed(4), asset))
+	e.eventLocked("info", fmt.Sprintf("%s: %s at %s; allocating the %s to CeFi", cur.title(), did, cur.Price.StringFixed(4), asset))
 	if a.Done() {
 		e.allocationDoneLocked(cur, a)
 	}
@@ -543,6 +706,7 @@ func (e *Engine) followAllocation(ctx context.Context, cur *TopUp) {
 	case err == nil && a.Done():
 		e.allocationDoneLocked(cur, a)
 	case time.Since(cur.StartedAt) > topUpGiveUp:
+		e.strandLocked(cur)
 		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocation still not done after %s; check it in the console's Balances panel", topUpGiveUp))
 	case err != nil && isRateLimitErr(err):
 		e.defiBudget.Limited()
@@ -562,6 +726,7 @@ func (e *Engine) reallocate(ctx context.Context, cur *TopUp) {
 	defer e.mu.Unlock()
 	cur.checkedAt = time.Now()
 	if err != nil {
+		e.strandLocked(cur)
 		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocating the %s again failed (%v); it is in the wallet: allocate it from the console's Balances panel", l.Symbol, err))
 		return
 	}
@@ -590,18 +755,21 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 		// the fills have settled.
 		if a.Status == "rejected" && !cur.allocRetried && cur.allocListing.AssetID != "" {
 			cur.allocRetried, cur.AllocationID, cur.retryAt = true, "", time.Now().Add(allocRetryWait)
-			e.eventLocked("warn", fmt.Sprintf("DeFi %s: allocation %s; trying the %s again in %s, once recent CeFi fills have settled", cur.label(), why, asset, allocRetryWait))
+			e.eventLocked("warn", fmt.Sprintf("%s: allocation %s; trying the %s again in %s, once recent CeFi fills have settled", cur.title(), why, asset, allocRetryWait))
 			return
 		}
+		e.strandLocked(cur)
 		e.finishTopUpLocked(cur, StageFailed, fmt.Sprintf("allocation %s; the %s is in the wallet: allocate it from the console's Balances panel", why, asset))
 		return
 	}
 	// What came from DeFi is in CeFi now: lift any hold-back on it, and read balances now rather
 	// than at the next 10-second read, so the orders can use it.
+	e.topUp.readAfter = time.Now()
 	if cur.Kind == ArbDefiSellKind {
 		e.ledger.Trust(e.market.QuoteAssetID)
 	} else {
 		e.ledger.Trust(e.market.BaseAssetID)
+		e.ledger.Bought(e.market.BaseAssetID, cur.Qty) // on CeFi, until a balance read shows it
 	}
 	if cur.Kind == ArbDefiSellKind {
 		usd := cur.Spend.Truncate(2)
@@ -612,11 +780,14 @@ func (e *Engine) allocationDoneLocked(cur *TopUp, a Allocation) {
 	}
 	qty := cur.Qty
 	cur.Allocated = &qty
-	edge := fmt.Sprintf("%.0f bps under the CeFi ask", cur.EdgeBps)
+	edge := "with no CeFi ask to compare with"
+	if cur.CefiAsk.IsPositive() {
+		edge = fmt.Sprintf("%.0f bps %s the CeFi ask", math.Abs(cur.EdgeBps), map[bool]string{true: "over", false: "under"}[cur.EdgeBps < 0])
+	}
 	if cur.Kind == ArbDefiBuyKind {
 		edge = fmt.Sprintf("%.0f bps under the CeFi bid it sold at, after fees", cur.EdgeBps)
 	}
-	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s, %s, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), edge))
+	e.finishTopUpLocked(cur, StageDone, fmt.Sprintf("bought %s %s at %s on DeFi, %s, and allocated it to CeFi", qty, e.market.BaseSymbol, cur.Price.StringFixed(4), edge))
 }
 
 // applyTopUpFillLocked counts a settled top-up on the book like a fill: position, PnL and the trade
@@ -646,6 +817,17 @@ func (t *TopUp) label() string {
 	return "top-up"
 }
 
+// name is what the events call it.
+func (t *TopUp) name() string {
+	if t.isArb() {
+		return "DeFi arb"
+	}
+	return "top-up"
+}
+
+// title is the name at the start of an event.
+func (t *TopUp) title() string { return strings.Replace(t.name(), "top-up", "Top-up", 1) }
+
 func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	fee := cur.Fee
 	side, kind, benchmark := Buy, TopUpKind, BenchmarkCefiAsk
@@ -657,14 +839,18 @@ func (e *Engine) applyTopUpFillLocked(cur *TopUp) {
 	}
 	f := Fill{ExternalID: cur.OrderID, Side: side, Level: TopUpLevel, Price: cur.Price, Qty: cur.Qty, Time: time.Now(), Fee: &fee}
 	e.pos.apply(side, f.Qty, f.Price)
-	e.pos.fees = e.pos.fees.Add(fee)
+	e.pos.addFee(side, fee)
 	e.stats.Fills++
-	if e.journal != nil {
+	switch {
+	case e.journal == nil:
+	case !cur.CefiAsk.IsPositive():
+		e.journal.AddUnpriced(e.market, f) // no CeFi ask when it was bought: nothing to measure it against
+	default:
 		e.journal.AddDefi(e.market, f, cur.CefiAsk, kind, benchmark)
 	}
 	e.topUp.releaseAt = time.Now()
 	e.ledger.MarkDirty()
-	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (DeFi %s, fee %s %s)", side, f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
+	e.eventLocked("fill", fmt.Sprintf("%s %s %s @ %s (%s on DeFi, fee %s %s)", side, f.Qty, e.market.BaseSymbol, f.Price.StringFixed(4), cur.label(), fee.StringFixed(4), e.market.QuoteSymbol))
 }
 
 func (e *Engine) releaseAsideLocked() {
@@ -693,14 +879,14 @@ func (e *Engine) finishTopUpLocked(cur *TopUp, stage, result string) {
 	if stage == StageFailed {
 		kind = "warn"
 	}
-	e.eventLocked(kind, "DeFi "+cur.label()+" "+stage+": "+result)
+	e.eventLocked(kind, cur.title()+" "+stage+": "+result)
 }
 
 // topUpViewLocked is the book's top-up for the management screen.
 func (e *Engine) topUpViewLocked() *TopUpView {
 	st := &e.topUp
 	v := &TopUpView{
-		Enabled: e.params.TopUp, Available: e.defi != nil, Listing: st.listing,
+		Enabled: e.params.TopUp, Available: e.defi != nil || e.params.TopUpBook, Listing: st.listing,
 		TriggerPct: e.params.TopUpTriggerPct, TargetPct: e.params.TopUpTargetPct,
 		History: append([]TopUp{}, st.history...),
 	}
@@ -714,15 +900,22 @@ func (e *Engine) topUpViewLocked() *TopUpView {
 		v.Current = &c
 	}
 	in := e.topUpInputLocked()
-	plan, shortPct, askOverRef, blocker := planTopUp(in)
-	v.ShortPct, v.AskOverRefBps = shortPct, askOverRef
+	plan, gonePct, blocker := planTopUp(in)
+	v.GonePct, v.Inventory, v.Full = gonePct, in.Inventory, in.Params.TopUpInventory
+	if floor, _ := e.refillAskLocked(in.Params); floor.IsPositive() {
+		v.AskFloor = &floor
+	}
 	if b := e.topUpBlockerLocked(); b != "" {
 		blocker = b
-	} else if st.listing == nil {
+	} else if st.listing == nil && !e.params.TopUpBook {
 		blocker = "looking up the DeFi listing"
 	}
 	if plan != nil {
 		v.Plan = &topUpPlanJS{Qty: plan.Qty, Spend: plan.Spend}
+		if e.params.TopUp && e.params.TopUpBook {
+			offer := e.cefiOfferLocked(plan.Qty)
+			v.Cefi = &offer
+		}
 	}
 	if blocker == "" {
 		next := st.lastQuote.Add(time.Duration(e.params.TopUpCheckSecs) * time.Second)
@@ -731,12 +924,24 @@ func (e *Engine) topUpViewLocked() *TopUpView {
 		case time.Now().Before(next):
 			v.NextCheckAt = &next
 			blocker = fmt.Sprintf("next check in %ds", int(time.Until(next).Seconds()+0.999))
+		case e.defi == nil:
+			blocker = "no DeFi venue"
+		case st.listing == nil:
+			blocker = st.listingErr
 		case budget.PausedMs > 0:
 			blocker = fmt.Sprintf("DeFi quotes rate limited (%s)", (time.Duration(budget.PausedMs) * time.Millisecond).Round(time.Second))
 		case budget.PerMin <= 0:
 			blocker = "DeFi quotes per minute is 0 (quoter settings)"
 		case budget.UsedMin >= budget.PerMin:
 			blocker = "DeFi quote budget used up this minute"
+		}
+		// DeFi can't be asked, but the CeFi asks can still be bought.
+		if v.Cefi != nil && blocker != "" && v.NextCheckAt == nil {
+			if v.Cefi.Blocker == "" {
+				blocker = ""
+			} else {
+				blocker += "; " + v.Cefi.Blocker
+			}
 		}
 	}
 	v.Blocker = blocker
@@ -751,10 +956,10 @@ func chainName(l DefiListing) string {
 }
 
 // CheckDefiNow asks for a DeFi quote on the book's next step, for the arb ("arb") or the top-up
-// ("topup"), without waiting for the free pre-check against the reference, the arb's linger or the
-// check interval. The quote still decides: it trades only if the DeFi price pays after fees, as any
-// check. It says why not when it can't ask now: the feature off, something in progress, nothing to
-// size (a top-up still needs the position short of its trigger), or no quote left in the budget.
+// ("topup"), without waiting for the arb's free pre-check and linger or the check interval. The
+// quote still decides: it trades only if the DeFi price pays after fees, as any check. It says why
+// not when it can't ask now: the feature off, something in progress, nothing to size (a top-up
+// still needs inventory down to its trigger), or no quote left in the budget.
 func (e *Engine) CheckDefiNow(what string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -769,15 +974,19 @@ func (e *Engine) CheckDefiNow(what string) error {
 			}
 		}
 	case "topup":
+		stranded := e.topUp.stranded
+		e.topUp.stranded = decimal.Zero // its blocker says check now buys more anyway
 		if blocker = e.topUpBlockerLocked(); blocker == "" {
-			in := e.topUpInputLocked()
-			in.Force = true
-			_, _, _, blocker = planTopUp(in)
+			_, _, blocker = planTopUp(e.topUpInputLocked())
+		}
+		if blocker != "" {
+			e.topUp.stranded = stranded
 		}
 	default:
 		return fmt.Errorf("check now is for arb or topup, not %q", what)
 	}
-	if b := e.defiBudget.Status(); blocker == "" && (b.PausedMs > 0 || b.UsedMin >= b.PerMin) {
+	cefiToo := what == "topup" && e.params.TopUpBook // it can buy without a DeFi quote
+	if b := e.defiBudget.Status(); blocker == "" && !cefiToo && (b.PausedMs > 0 || b.UsedMin >= b.PerMin) {
 		blocker = "no DeFi quote left in the budget"
 	}
 	if blocker != "" {
@@ -788,6 +997,6 @@ func (e *Engine) CheckDefiNow(what string) error {
 	} else {
 		e.topUp.force = true
 	}
-	e.eventLocked("info", "DeFi "+map[string]string{"arb": "arb", "topup": "top-up"}[what]+": check now asked for")
+	e.eventLocked("info", map[string]string{"arb": "DeFi arb", "topup": "Top-up"}[what]+": check now asked for")
 	return nil
 }

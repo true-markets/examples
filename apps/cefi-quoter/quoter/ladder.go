@@ -33,12 +33,17 @@ type OtherBest struct {
 type LadderInput struct {
 	Reference   decimal.Decimal // fair value, from the reference feed
 	Params      Params
-	Position    decimal.Decimal // base bought minus base sold since start
+	Exposure    Exposure        // how far off its inventory the book is, and how far it may go
 	BudgetQuote decimal.Decimal // quote the bids may hold in total
 	BudgetBase  decimal.Decimal // base the asks may hold in total
 	Fees        FeeRates        // what a fill pays: see fees.go
 	OtherBid    OtherBest       // the best bid and ask without ours, for the setter check
 	OtherAsk    OtherBest
+	// AskFloor is the least the first ask may be priced at, zero for none: what it costs to replace
+	// what the ask sells (see topup.go). The levels behind it keep their distance from it.
+	AskFloor decimal.Decimal
+	// ThinAsks caps each ask at half the budget, to make the last of the inventory go further.
+	ThinAsks bool
 }
 
 // Ladder is the target book for one cycle.
@@ -49,17 +54,22 @@ type Ladder struct {
 	Asks    []Target
 }
 
-var tenK = decimal.NewFromInt(10_000)
+var (
+	tenK = decimal.NewFromInt(10_000)
+	two  = decimal.NewFromInt(2)
+)
 
 // BuildLadder turns the reference price into a ladder of bids and asks.
 //
-//  1. Skew: when we hold inventory, shift the mid toward getting flat. Long means a lower mid,
-//     so our asks get hit more readily and our bids less. Scaled by position / maxPosition (the max position change).
+//  1. Skew: shift the mid toward the inventory the book should have. Over it means a lower mid,
+//     so our asks get hit more readily and our bids less. Scaled by how far off it is (Exposure).
 //  2. Levels: level i sits spreadBps × levelSpreadMult^i plus the maker fee from the mid, sized
 //     quoteSize × levelSizeMult^i. Spread is the edge after the fee.
 //  3. Setter: when a setter fill pays less than a maker fill (a setter rebate), the first level
 //     may move in by up to the difference to set the best price. See setterPrice.
-//  4. Caps, inside out, so the inner levels get funded first: stop a side when its position
+//  4. Replacement cost: with the top-up on and inventory down, the asks move out to where a
+//     sale pays for the refill (AskFloor), and shrink as it runs low (ThinAsks).
+//  5. Caps, inside out, so the inner levels get funded first: stop a side when its position
 //     limit or its budget runs out.
 func BuildLadder(in LadderInput) Ladder {
 	p := in.Params
@@ -67,24 +77,23 @@ func BuildLadder(in LadderInput) Ladder {
 	if !in.Reference.IsPositive() {
 		return out
 	}
-	if p.MaxPosition.IsPositive() && p.SkewBps > 0 {
-		ratio := in.Position.Div(p.MaxPosition).InexactFloat64()
-		ratio = math.Max(-1, math.Min(1, ratio))
-		out.SkewBps = p.SkewBps * ratio
+	if in.Exposure.Ratio != 0 && p.SkewBps > 0 {
+		out.SkewBps = p.SkewBps * in.Exposure.Ratio
 		out.Mid = in.Reference.Mul(one.Sub(decimal.NewFromFloat(out.SkewBps).Div(tenK)))
 	}
 
-	// How much more each side may add to the position before hitting the limit. A buy grows a
-	// long; a sell grows a short.
-	var buyRoom, sellRoom *decimal.Decimal
-	if p.MaxPosition.IsPositive() {
-		b := decimal.Max(p.MaxPosition.Sub(in.Position), decimal.Zero)
-		s := decimal.Max(p.MaxPosition.Add(in.Position), decimal.Zero)
-		buyRoom, sellRoom = &b, &s
+	out.Bids = buildSide(Buy, out.Mid, p, in.Fees, in.OtherBid, in.Exposure.BuyRoom, in.BudgetQuote)
+	askMid := out.Mid
+	if in.AskFloor.IsPositive() {
+		// The mid the first ask would need to land on the floor, so every level and the setter
+		// check move with it.
+		askMid = decimal.Max(askMid, in.AskFloor.Div(priceAt(Sell, one, p.SpreadBps+in.Fees.MakerBps)))
 	}
-
-	out.Bids = buildSide(Buy, out.Mid, p, in.Fees, in.OtherBid, buyRoom, in.BudgetQuote)
-	out.Asks = buildSide(Sell, out.Mid, p, in.Fees, in.OtherAsk, sellRoom, in.BudgetBase)
+	if in.ThinAsks {
+		p.QuoteSize = decimal.Min(p.QuoteSize, decimal.Max(in.BudgetBase.Div(two), MinSize(askMid)))
+		p.LevelSizeMult = min(p.LevelSizeMult, 1)
+	}
+	out.Asks = buildSide(Sell, askMid, p, in.Fees, in.OtherAsk, in.Exposure.SellRoom, in.BudgetBase)
 	return out
 }
 

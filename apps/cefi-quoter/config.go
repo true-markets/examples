@@ -11,6 +11,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/true-markets/examples/apps/cefi-quoter/paper"
 	"github.com/true-markets/examples/apps/cefi-quoter/quoter"
+	"github.com/true-markets/examples/apps/cefi-quoter/reference"
 )
 
 // Config is everything set at start-up. It comes from the environment, and from a .env file next
@@ -30,9 +31,14 @@ type Config struct {
 	OrderRate       int    // most new orders and modifies in any second, across every book
 	OrderRatePerMin int    // and in any minute
 	FIX             FIXConfig
-	// DefiQuotesPerMin is the most DeFi quotes the top-ups may ask for in any minute, across
-	// every book. The gateway's DeFi quotes share one rate limit with every True Markets user.
+	// DefiQuotesPerMin is the most DeFi quotes the top-ups and arbs may ask for in any minute, across
+	// every book. Each costs RPC credits.
 	DefiQuotesPerMin int
+	// QuoteReserve is the USDC no book may touch.
+	QuoteReserve decimal.Decimal
+
+	// RobinhoodRPC is where Robinhood tokens' share multipliers are read from; "off" doesn't.
+	RobinhoodRPC string
 
 	AdminAddr  string
 	AdminToken string
@@ -119,11 +125,13 @@ func loadConfig() (Config, error) {
 		Transport:        get("ORDER_TRANSPORT", "rest"),
 		OrderRate:        getInt("ORDER_RATE_LIMIT", 90),
 		OrderRatePerMin:  getInt("ORDER_RATE_LIMIT_PER_MIN", 1800),
-		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 4),
+		DefiQuotesPerMin: getInt("DEFI_QUOTES_PER_MIN", 30),
+		QuoteReserve:     getDec("QUOTE_RESERVE", "0"),
 		PaperDefiGapBps:  getFloat("PAPER_DEFI_GAP_BPS", 0),
 		PaperStuckBidBps: getFloat("PAPER_STUCK_BID_BPS", 0),
 		PaperStuckAskBps: getFloat("PAPER_STUCK_ASK_BPS", 0),
 		PaperStuckUSD:    getDec("PAPER_STUCK_USD", "200"),
+		RobinhoodRPC:     get("ROBINHOOD_RPC_URL", reference.RobinhoodRPC),
 		AdminAddr:        get("ADMIN_ADDR", "127.0.0.1:4860"),
 		AdminToken:       get("ADMIN_TOKEN", ""),
 		LogLevel:         get("LOG_LEVEL", "info"),
@@ -153,17 +161,20 @@ func loadConfig() (Config, error) {
 			TakerFeeBps:         getFloat("TAKER_FEE_BPS", 0),
 			SetterFeeBps:        getFloat("SETTER_FEE_BPS", 0),
 			TopUp:               getBool("TOPUP", false),
+			TopUpBook:           getBool("TOPUP_BOOK", false),
 			TopUpTriggerPct:     getFloat("TOPUP_TRIGGER_PCT", 80),
 			TopUpTargetPct:      getFloat("TOPUP_TARGET_PCT", 30),
-			TopUpMinEdgeBps:     getFloat("TOPUP_MIN_EDGE_BPS", 100),
-			TopUpRefCheckBps:    getFloat("TOPUP_REF_CHECK_BPS", 50),
-			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 30),
+			TopUpInventory:      getDec("TOPUP_INVENTORY", "0"),
+			TopUpMinProfitBps:   getFloat("TOPUP_MIN_PROFIT_BPS", 20),
+			TopUpMaxPremiumBps:  getFloat("TOPUP_MAX_PREMIUM_BPS", 50),
+			TopUpCheckSecs:      getInt("TOPUP_CHECK_SECS", 10),
 			TopUpMaxSize:        getDec("TOPUP_MAX_SIZE", "0"),
-			TopUpBelowAvgSale:   getBool("TOPUP_BELOW_AVG_SALE", false),
+			TopUpMaxLoss:        getDec("TOPUP_MAX_LOSS", "5"),
+			MinInventory:        getDec("MIN_INVENTORY", "0"),
 			Arb:                 getBool("ARB", false),
 			ArbMaxUsd:           getDec("ARB_MAX_USD", "100"),
 			ArbMinEdgeBps:       getFloat("ARB_MIN_EDGE_BPS", 30),
-			ArbCheckSecs:        getInt("ARB_CHECK_SECS", 30),
+			ArbCheckSecs:        getInt("ARB_CHECK_SECS", 10),
 			ArbLingerSecs:       getInt("ARB_LINGER_SECS", 10),
 		},
 	}

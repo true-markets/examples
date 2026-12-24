@@ -68,7 +68,7 @@ func TestLadderLevelsAndSkew(t *testing.T) {
 
 	// Long half the limit with 10bps of skew: the mid drops 5bps.
 	p.MaxPosition, p.SkewBps = d("0.01"), 10
-	l = BuildLadder(LadderInput{Reference: d("50000"), Params: p, Position: d("0.005"), BudgetQuote: d("1000000"), BudgetBase: d("100")})
+	l = BuildLadder(LadderInput{Reference: d("50000"), Params: p, Exposure: exposureOf(p, d("0.005"), d("0")), BudgetQuote: d("1000000"), BudgetBase: d("100")})
 	if l.SkewBps != 5 || !l.Mid.Equal(d("49975")) {
 		t.Fatalf("skew %v mid %s", l.SkewBps, l.Mid)
 	}
@@ -78,7 +78,7 @@ func TestLadderCaps(t *testing.T) {
 	p := testParams()
 	p.MaxPosition = d("0.0025")
 	// Long 0.002: only 0.0005 more may be bought, and 0.0045 sold before the short limit.
-	l := BuildLadder(LadderInput{Reference: d("50000"), Params: p, Position: d("0.002"), BudgetQuote: d("1000000"), BudgetBase: d("100")})
+	l := BuildLadder(LadderInput{Reference: d("50000"), Params: p, Exposure: exposureOf(p, d("0.002"), d("0")), BudgetQuote: d("1000000"), BudgetBase: d("100")})
 	if len(l.Bids) != 1 || !l.Bids[0].Qty.Equal(d("0.0005")) {
 		t.Fatalf("bids capped by position: %+v", l.Bids)
 	}
@@ -293,7 +293,7 @@ func TestParamsMerge(t *testing.T) {
 	if _, err := p.Merge([]byte(`{"nope": 1}`)); err == nil {
 		t.Fatal("unknown key accepted")
 	}
-	if len(Schema()) != 38 {
+	if len(Schema()) != 41 {
 		t.Fatalf("schema has %d params", len(Schema()))
 	}
 	// Every param sits in a section; a group tag carries on to the fields after it.
@@ -304,7 +304,7 @@ func TestParamsMerge(t *testing.T) {
 		}
 		groups[s.Key] = s.Group
 	}
-	if groups["modifyThresholdBps"] != "Ladder" || groups["minRequoteMs"] != "Safety and pacing" || groups["topUpCheckSecs"] != "DeFi top-up" || groups["arbLingerSecs"] != "DeFi arb" || groups["arbCheckSecs"] != "DeFi arb" {
+	if groups["modifyThresholdBps"] != "Ladder" || groups["minRequoteMs"] != "Safety and pacing" || groups["topUpCheckSecs"] != "Top-up" || groups["arbLingerSecs"] != "DeFi arb" || groups["arbCheckSecs"] != "DeFi arb" {
 		t.Fatalf("groups: %v", groups)
 	}
 }

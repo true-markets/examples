@@ -157,6 +157,7 @@ func Plan(in PlanInput) []Step {
 		}
 	}
 
+	steps = spreadCreates(steps, in.Orders)
 	sort.SliceStable(steps, func(i, j int) bool {
 		if steps[i].group != steps[j].group {
 			return steps[i].group < steps[j].group
@@ -164,6 +165,42 @@ func Plan(in PlanInput) []Step {
 		return steps[i].outward && !steps[j].outward
 	})
 	return steps
+}
+
+// spreadCreates moves each new order that would share a price with another of ours on its side out
+// to the next free tick. Clamping can put several levels on one price, and thin asks are the same
+// size, so two new orders could be identical: the exchange was seen refusing one of such a pair as
+// a "Duplicate order". It goes by price alone, since a size may still be cut to the funds left.
+func spreadCreates(steps []Step, orders []Order) []Step {
+	taken := map[Side]map[string]bool{Buy: {}, Sell: {}}
+	for _, o := range orders {
+		taken[o.Side][o.Price.String()] = true
+		taken[o.Side][o.EffectivePrice().String()] = true
+	}
+	for _, s := range steps {
+		if s.Kind == Modify {
+			taken[s.Side][s.Price.String()] = true
+		}
+	}
+	out := steps[:0]
+	for _, s := range steps {
+		if s.Kind == Create {
+			for s.Qty.IsPositive() && taken[s.Side][s.Price.String()] {
+				tick := IncrementsFor(s.Price).Tick
+				if s.Side == Buy {
+					s.Price, s.Qty = FormatBid(s.Price.Sub(tick), s.Qty)
+				} else {
+					s.Price, s.Qty = FormatAsk(s.Price.Add(tick), s.Qty)
+				}
+			}
+			if !s.Price.IsPositive() || !s.Qty.IsPositive() {
+				continue
+			}
+			taken[s.Side][s.Price.String()] = true
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // clampLimits finds the highest a bid may go and the lowest an ask may go: one tick inside our own

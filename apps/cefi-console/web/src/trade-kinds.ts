@@ -2,8 +2,15 @@
 // and so on one level each, and the take kinds themselves.
 
 export interface KindRow {
-  kind: string; // maker, profit take, takeout or defi top-up
+  kind: string; // maker, profit take, takeout or a top-up, as kindName has it
   level: number;
+}
+
+// A trade's kind as shown: a top-up is one thing, with where it bought after it.
+export function kindName(kind: string): string {
+  if (kind === "defi top-up") return "top-up (DeFi)";
+  if (kind === "cefi top-up") return "top-up (CeFi)";
+  return kind;
 }
 
 export const levelKind = (level: number) => `maker L${level}`;

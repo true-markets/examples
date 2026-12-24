@@ -88,7 +88,7 @@ func (e *Engine) AddManualFills(fills []ManualFill, dryRun bool) (ManualResult, 
 		}
 		e.pos.apply(f.Side, f.Qty, f.Price)
 		if f.Fee != nil {
-			e.pos.fees = e.pos.fees.Add(*f.Fee)
+			e.pos.addFee(f.Side, *f.Fee)
 		}
 		if e.journal != nil {
 			e.journal.AddManual(e.market, f, mf.ID, mf.Liquidity)

@@ -1,4 +1,5 @@
-import type { QuoterDeskStatus } from "../../shared/api.ts";
+import type { QuoterDeskStatus, QuoterVwap } from "../../shared/api.ts";
+import { decimalsOf, price as fmtPrice, qty as fmtQty } from "./format.ts";
 
 // What makes up the quoter's open PnL, one row per book. A book's open PnL is its own position
 // (its fills since it started or was last reset) marked to its reference mid:
@@ -31,6 +32,10 @@ export interface OpenPnlRow {
   fees: number | null;
   // Realized plus open, less fees.
   net: number;
+  // Average buy and sell prices after fees, since `since` and over the last day; null when unknown.
+  vwap: QuoterVwap | null;
+  vwap24h: QuoterVwap | null;
+  vwapDecimals: number;
   // Exit PnL: what closing the position now would come to against the exchange's book; null when
   // flat or with nothing to price it against.
   exit: {
@@ -46,9 +51,9 @@ export interface OpenPnlRow {
     levels: number;
     topOnly: boolean;
   } | null;
-  // The inventory against the max position change: lean is position over max (−1 the limit short,
-  // +1 long), used its size, left how much further it may go the way it's going.
-  inventory: { lean: number; used: number; left: number; leftUsd: number | null; max: number; buyRoom: number; sellRoom: number } | null;
+  // How far the inventory is from what it should be (QuoterPositionLimit): lean from −1 to +1, used its
+  // size, left how much further it may go the way it's going.
+  inventory: { target: boolean; lean: number; used: number; left: number; leftUsd: number | null; max: number; buyRoom: number; sellRoom: number } | null;
 }
 
 export interface OpenPnlTotal {
@@ -102,10 +107,12 @@ export function openPnl(d: QuoterDeskStatus): OpenPnl {
     let inventory: OpenPnlRow["inventory"] = null;
     if (b.limit) {
       const max = Number(b.limit.max);
-      // Long uses up what it may still buy; short, what it may still sell.
-      const left = Number(position >= 0 ? b.limit.buyRoom : b.limit.sellRoom);
-      const lean = max > 0 ? position / max : 0;
+      const target = b.limit.target === true;
+      const lean = b.limit.ratio ?? (max > 0 ? position / max : 0);
+      // Over uses up what it may still buy; under, what it may still sell.
+      const left = Number((target ? lean : position) >= 0 ? b.limit.buyRoom : b.limit.sellRoom);
       inventory = {
+        target,
         lean,
         used: Math.abs(lean),
         left,
@@ -132,6 +139,9 @@ export function openPnl(d: QuoterDeskStatus): OpenPnl {
       realized,
       fees,
       net: realized + open - (fees ?? 0),
+      vwap: b.vwap ?? null,
+      vwap24h: b.vwap24h ?? null,
+      vwapDecimals: vwapDecimals(b.bestBid, b.bestAsk),
       exit:
         x && !flat
           ? {
@@ -156,4 +166,27 @@ export function openPnl(d: QuoterDeskStatus): OpenPnl {
     return { quote: t.quote, open, realized, fees, net: realized + open - (fees ?? 0) };
   });
   return { rows, totals };
+}
+
+// How far a book's average sale is above its average buy, in the quote currency per unit and in
+// bps of the buy; null until it has done both.
+export function vwapGap(v: QuoterVwap): { usd: number; bps: number } | null {
+  const buy = Number(v.buy?.price);
+  const sell = Number(v.sell?.price);
+  if (!(buy > 0) || !(sell > 0)) return null;
+  return { usd: sell - buy, bps: ((sell - buy) / buy) * 10_000 };
+}
+
+// The decimals to show a VWAP with: one past the book's own prices, up to 4 from a dollar up.
+export function vwapDecimals(...prices: (string | null | undefined)[]): number {
+  return Math.max(2, ...prices.map((p) => Math.min(decimalsOf(p ?? "") + 1, Number(p) >= 1 ? 4 : 10)));
+}
+
+export const VWAP_UNKNOWN = "Not known: the quoter's saved state doesn't go back to every fill counted here. Reset the PnL to start it again";
+
+// A VWAP's tooltip: how much was bought and sold, at what, and since when.
+export function vwapTitle(v: QuoterVwap, base: string, decimals: number): string {
+  const from = new Date(v.since).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const side = (name: string, x: QuoterVwap["buy"]) => (x ? `${name} ${fmtQty(x.qty)} ${base} at ${fmtPrice(x.price, decimals)}` : `nothing ${name}`);
+  return `Average buy / sell price after fees, top-ups included, since ${from}: ${side("bought", v.buy)}, ${side("sold", v.sell)}`;
 }

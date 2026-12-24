@@ -1,4 +1,4 @@
-import type { QuoterArbView, QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterTakeSide, QuoterTopUpSummary } from "../../shared/api.ts";
+import type { QuoterArbView, QuoterBookSummary, QuoterDeskStatus, QuoterOrder, QuoterStock, QuoterTakeSide, QuoterTopUpSummary } from "../../shared/api.ts";
 
 // What each book is quoting against the exchange, one row per book: the exchange's best bid and
 // ask (EBBO), the book's own best bid and ask and how many quotes it rests each side, the skew on
@@ -26,6 +26,10 @@ export interface QuotingRow {
   bboBid: number | null;
   bboAsk: number | null;
   bboMid: number | null;
+  // The book's reference mid, as in Open PnL, and how far the BBO mid sits from it in bps of it:
+  // + is over the mark.
+  mark: number | null;
+  driftBps: number | null;
   bboSpread: number | null;
   bboSpreadBps: number | null;
   myBid: number | null;
@@ -87,7 +91,8 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
   const bboMid = bboBid !== null && bboAsk !== null ? (bboBid + bboAsk) / 2 : null;
   // Spreads and distances in bps of the EBBO mid, or the book's own mid without one.
   const mid = num(b.mid);
-  const base = bboMid ?? mid ?? num(b.reference);
+  const mark = num(b.reference);
+  const base = bboMid ?? mid ?? mark;
   const bps = (v: number) => (base ? (v / base) * 10_000 : null);
   const bboSpread = bboBid !== null && bboAsk !== null ? bboAsk - bboBid : null;
   const quoteSpread = myBid !== null && myAsk !== null ? myAsk - myBid : null;
@@ -100,6 +105,8 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
     bboBid,
     bboAsk,
     bboMid,
+    mark,
+    driftBps: bboMid !== null && mark !== null ? (bboMid / mark - 1) * 10_000 : null,
     bboSpread,
     bboSpreadBps: bboSpread === null ? null : bps(bboSpread),
     myBid,
@@ -122,15 +129,25 @@ export function quotingRow(b: QuoterBookSummary): QuotingRow {
   };
 }
 
-// A book's DeFi top-up for the quoting table: a bar of how short it is (0 to 1 of the max position
-// change) with the trigger marked, and one short line of what it's doing.
+// How far the BBO mid may sit from the mark, in bps, before it's tinted, and before it's tinted more.
+export const DRIFT_BPS = 10;
+export const DRIFT_FAR_BPS = 25;
+
+export function driftTone(bps: number | null): "none" | "over" | "farOver" | "under" | "farUnder" {
+  if (bps === null || Math.abs(bps) < DRIFT_BPS) return "none";
+  const far = Math.abs(bps) >= DRIFT_FAR_BPS;
+  return bps > 0 ? (far ? "farOver" : "over") : far ? "farUnder" : "under";
+}
+
+// A book's top-up for the quoting table: a bar of how much of its quoting inventory is gone (0 to 1)
+// with the trigger marked, and one short line of what it's doing.
 //   off      top-ups are off for the book
-//   below    not short enough to start
+//   below    enough inventory left
 //   checking past the trigger: asking DeFi on its interval, or held back (the tooltip says why)
 //   active   a buy under way
 export interface TopUpGauge {
   state: "off" | "below" | "checking" | "active";
-  short: number; // 0..1
+  gone: number; // 0..1
   trigger: number; // 0..1
   text: string;
   title: string;
@@ -138,34 +155,42 @@ export interface TopUpGauge {
   rank: number | undefined;
 }
 
-const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
+// The color of a book's stock in the book list: green down to where a top-up refills to, yellow from
+// there to the trigger, red at or under it.
+export function stockTone(s: QuoterStock): "ok" | "warn" | "high" {
+  // Rounded against the refill level: a refill lands a hair to either side of it.
+  return s.leftPct <= s.lowPct ? "high" : Math.round(s.leftPct) < s.refillPct ? "warn" : "ok";
+}
+
+const stageVerb: Record<string, string> = { quoting: "quoting", "buying on DeFi": "buying", "buying on CeFi": "buying", "selling on DeFi": "selling", allocating: "allocating" };
 
 export function topUpGauge(t: QuoterTopUpSummary, now = Date.now()): TopUpGauge {
-  const short = Math.max(0, Math.min(1, (t.shortPct ?? 0) / 100));
+  const gone = Math.max(0, Math.min(1, (t.gonePct ?? 0) / 100));
   const trigger = Math.max(0, Math.min(1, t.triggerPct / 100));
-  const shortText = t.shortPct === null ? "not short" : `${Math.round(t.shortPct)}% short, trigger ${t.triggerPct}%`;
-  const lines = [shortText];
+  const goneText = t.gonePct === null ? "inventory not known" : `${Math.round(t.gonePct)}% of the quoting inventory gone, trigger ${t.triggerPct}%`;
+  const lines = [goneText];
   if (t.blocker) lines.push(t.blocker);
   if (t.last) {
     const ago = Math.max(0, Math.round((now - Date.parse(t.last.time)) / 1000));
     lines.push(`Last quote ${ago}s ago: ${t.last.decision}`);
   }
   const title = lines.join("\n");
-  if (!t.enabled) return { state: "off", short, trigger, text: "off", title: "DeFi top-up is off for this book", rank: undefined };
+  if (!t.enabled) return { state: "off", gone, trigger, text: "off", title: "Top-up is off for this book", rank: undefined };
   if (t.current && stageVerb[t.current.stage]) {
     const qty = Number(t.current.qty);
-    return { state: "active", short, trigger, text: `${stageVerb[t.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 2 };
+    return { state: "active", gone, trigger, text: `${stageVerb[t.current.stage]}${qty > 0 ? ` ${trimQty(qty)}` : ""}…`, title, rank: 2 };
   }
-  if (t.shortPct === null || t.shortPct < t.triggerPct) return { state: "below", short, trigger, text: "not short enough", title, rank: short - trigger };
+  if (t.gonePct === null) return { state: "below", gone, trigger, text: t.blocker || "inventory not known", title, rank: gone - trigger };
+  if (t.gonePct < t.triggerPct) return { state: "below", gone, trigger, text: "stocked", title, rank: gone - trigger };
   const next = t.nextCheckAt ? Math.ceil((Date.parse(t.nextCheckAt) - now) / 1000) : null;
-  const edge = t.last?.edgeBps;
+  const ask = t.last?.askBps;
   let text: string;
-  if (edge !== null && edge !== undefined) {
-    text = `${edge < 0 ? "−" : ""}${Math.abs(Math.round(edge))} / ${t.minEdgeBps} bps${next !== null && next > 0 ? ` · ${next}s` : ""}`;
+  if (ask !== null && ask !== undefined) {
+    text = `ask ${ask < 0 ? "−" : "+"}${Math.abs(Math.round(ask))} / ${t.maxPremiumBps} bps${next !== null && next > 0 ? ` · ${next}s` : ""}`;
   } else {
     text = t.blocker || "checking";
   }
-  return { state: "checking", short, trigger, text, title, rank: 1 + (short - trigger) };
+  return { state: "checking", gone, trigger, text, title, rank: 1 + (gone - trigger) };
 }
 
 // A book's DeFi arb for the quoting table, on the side nearer an arb: a bar of how far the CeFi bid

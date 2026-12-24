@@ -76,6 +76,11 @@ type BlendConfig struct {
 	// TokenMultiplier is how many shares one token of the book represents: the blended price of a
 	// share times this is the book's fair value. 1 for a plain one-share token.
 	TokenMultiplier decimal.Decimal `json:"tokenMultiplier"`
+	// AutoTokenMultiplier takes TokenMultiplier from the token's contract, for a token that has one
+	// (see tokenmult.go). Left out, a book still on 1 does, and one set to something else doesn't.
+	AutoTokenMultiplier *bool `json:"autoTokenMultiplier,omitempty"`
+	// TokenMultiplierAt is when TokenMultiplier was read from the contract; nil if it never was.
+	TokenMultiplierAt *time.Time `json:"tokenMultiplierAt,omitempty"`
 }
 
 // Single is a blend of one source: the reference as it was before blends.

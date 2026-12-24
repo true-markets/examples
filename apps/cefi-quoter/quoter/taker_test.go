@@ -17,7 +17,8 @@ func takeParams() Params {
 // A book 0.008 BTC long (80% of the limit), bought at 49,900, with fair value at 50,000.
 func longBook(bid string) takeInput {
 	return takeInput{
-		Params: takeParams(), Mid: d("50000"), Position: d("0.008"), AvgCost: d("49900"),
+		Exposure: exposureOf(takeParams(), d("0.008"), d("0")),
+		Params:   takeParams(), Mid: d("50000"), Position: d("0.008"), AvgCost: d("49900"),
 		BestBid: dp(bid), BestAsk: dp("50100"), BidQty: d("1"), AskQty: d("1"),
 		FreeBase: d("1"), FreeQuote: d("100000"),
 	}
@@ -25,7 +26,7 @@ func longBook(bid string) takeInput {
 
 func TestProfitTakeEdgeFallsAsThePositionFills(t *testing.T) {
 	// At 80% of the limit the profit take needs 25 - 0.8*(25-2) = 6.6 bps.
-	if got := takeThreshold(takeParams(), Sell, d("0.008")); got < 6.59 || got > 6.61 {
+	if got := takeThreshold(takeParams(), Sell, longBook("50025")); got < 6.59 || got > 6.61 {
 		t.Fatalf("threshold %v, want 6.6", got)
 	}
 	// A bid 5 bps over fair isn't enough; 7 bps is.
@@ -80,7 +81,8 @@ func TestTakeSizesUpToTheMinimum(t *testing.T) {
 
 func TestTakeoutIsOffByDefaultAndTapers(t *testing.T) {
 	flat := takeInput{
-		Params: takeParams(), Mid: d("50000"), BestBid: dp("49900"), BestAsk: dp("49850"), // ask 30 bps under fair
+		Exposure: exposureOf(takeParams(), d("0"), d("0")),
+		Params:   takeParams(), Mid: d("50000"), BestBid: dp("49900"), BestAsk: dp("49850"), // ask 30 bps under fair
 		BidQty: d("1"), AskQty: d("1"), FreeBase: d("1"), FreeQuote: d("100000"),
 	}
 	if got := decideTake(flat); got != nil {
@@ -92,6 +94,7 @@ func TestTakeoutIsOffByDefaultAndTapers(t *testing.T) {
 	}
 	// At 70% long, takeout needs 25 + 0.5*30 = 40 bps: 30 isn't enough.
 	flat.Position, flat.AvgCost = d("0.007"), d("50000")
+	flat.Exposure = exposureOf(flat.Params, flat.Position, d("0"))
 	if got := decideTake(flat); got != nil {
 		t.Fatalf("built past the soft cap on too little edge: %+v", got)
 	}

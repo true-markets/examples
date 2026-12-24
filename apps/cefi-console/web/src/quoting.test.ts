@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QuoterArbView, QuoterBookSummary, QuoterOrder, QuoterTakeSide } from "../../shared/api.ts";
-import { arbGauge, gauge, quotingRow, topUpGauge } from "./quoting.ts";
+import { arbGauge, driftTone, gauge, quotingRow, stockTone, topUpGauge } from "./quoting.ts";
 
 const quote = (side: "BUY" | "SELL", level: number, price: string): QuoterOrder => ({
   externalId: `${side}-${level}`,
@@ -58,6 +58,19 @@ describe("quotingRow", () => {
   });
 });
 
+describe("the BBO mid against the mark", () => {
+  it("is measured in bps of the reference, not the skewed mid", () => {
+    const r = quotingRow(book({ reference: "100", mid: "99", bestBid: "100.2", bestAsk: "100.4" }));
+    expect(r.mark).toBe(100);
+    expect(r.driftBps).toBeCloseTo(30, 6);
+    expect(quotingRow(book({ bestBid: "100" })).driftBps).toBeNull();
+  });
+
+  it("is tinted by side from 10 bps, and more from 25", () => {
+    expect([null, 9.9, -9.9, 10, 25, -10, -68].map(driftTone)).toEqual(["none", "none", "none", "over", "farOver", "under", "farUnder"]);
+  });
+});
+
 describe("gauge", () => {
   it("measures the edge against what a take needs", () => {
     const g = gauge(take("SELL", 3, 12));
@@ -76,9 +89,16 @@ describe("gauge", () => {
   });
 });
 
+describe("stockTone", () => {
+  it("is green to the refill level, yellow to the trigger, then red", () => {
+    const s = { have: "1", target: "2", basis: "maxPosition" as const, lowPct: 20, refillPct: 70 };
+    expect([100, 70, 69.6, 69, 20.1, 20, 0].map((leftPct) => stockTone({ ...s, leftPct }))).toEqual(["ok", "ok", "ok", "warn", "warn", "high", "high"]);
+  });
+});
+
 describe("topUpGauge", () => {
   const now = Date.parse("2026-12-04T12:00:00Z");
-  const base = { enabled: true, shortPct: 92, triggerPct: 80, minEdgeBps: 100, blocker: "" };
+  const base = { enabled: true, gonePct: 92, triggerPct: 80, maxPremiumBps: 50, blocker: "" };
 
   it("is off when the book's top-up is", () => {
     const g = topUpGauge({ ...base, enabled: false }, now);
@@ -87,23 +107,27 @@ describe("topUpGauge", () => {
     expect(g.rank).toBeUndefined();
   });
 
-  it("says when the book isn't short enough, without counting buys", () => {
-    const g = topUpGauge({ ...base, shortPct: 47 }, now);
-    expect(g).toMatchObject({ state: "below", text: "not short enough", short: 0.47, trigger: 0.8 });
+  it("says when there's enough inventory left", () => {
+    const g = topUpGauge({ ...base, gonePct: 47 }, now);
+    expect(g).toMatchObject({ state: "below", text: "stocked", gone: 0.47, trigger: 0.8 });
   });
 
-  it("shows the last quote's edge against what it needs, and the next check", () => {
+  it("says why when the inventory can't be told", () => {
+    expect(topUpGauge({ ...base, gonePct: null, blocker: "set Quoting inventory" }, now)).toMatchObject({ state: "below", text: "set Quoting inventory" });
+  });
+
+  it("shows the last quote's ask against the most allowed, and the next check", () => {
     const g = topUpGauge(
       {
         ...base,
         blocker: "next check in 18s",
         nextCheckAt: "2026-12-04T12:00:18Z",
-        last: { time: "2026-12-04T11:59:48Z", spend: "10", qty: "0.08", price: "125.5", cefiAsk: "125.1", edgeBps: -31.4, bought: false, decision: "not buying" },
+        last: { time: "2026-12-04T11:59:48Z", spend: "10", qty: "0.08", price: "125.5", cefiAsk: "125.1", edgeBps: -31.4, askBps: 71.4, bought: false, decision: "not buying" },
       },
       now,
     );
     expect(g.state).toBe("checking");
-    expect(g.text).toBe("−31 / 100 bps · 18s");
+    expect(g.text).toBe("ask +71 / 50 bps · 18s");
     expect(g.title).toContain("Last quote 12s ago: not buying");
   });
 
